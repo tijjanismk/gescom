@@ -2378,3 +2378,49 @@ serveur qu'on ne trouve plus.
 **Pas pris** : un écran de démarrage propre à Équipe ; le lien sur le
 poste qui garde la base ; enregistrer une adresse muette « pour plus
 tard ».
+
+## D59 — Un réglage illisible arrête, une mise à jour installe par-dessus (24/12/2026)
+
+Le lot 0 de la revue générale du 20/11/2026 (F1, F12, G1, G2, G4, G9) :
+ce qui perdait ou cachait des données chez un client installé.
+
+**Tranché par le propriétaire** :
+
+1. **`mettre-a-jour-poste.ps1` installe par-dessus**, il ne désinstalle
+   plus. Révise sa demande du 01/11 (désinstaller puis installer).
+   Pourquoi : un installeur refusé par Windows après la désinstallation
+   laissait la boutique sans Gescom.
+2. **L'installeur du serveur n'écrit plus `serveur.json` lui-même**, et
+   s'arrête avant de rien changer si celui en place ne se lit pas.
+
+**Décidé en codant** :
+
+3. **Absent, lu, illisible : trois cas** (`noyau::fichier_reglage`). Seul
+   « absent » autorise les défauts. Pourquoi : le même repli muet
+   existait à cinq endroits ; en corriger un déplaçait la base vide.
+4. **Un `serveur.json` illisible arrête aussi le serveur lancé sans
+   `--base`** (raccourci, fenêtre) : sinon il servirait la base du poste
+   sur 40000 à la place de celle du service.
+5. **Le service s'arrête proprement** sur un contenu illisible (Windows ne
+   le relance pas en boucle) ; il se laisse relancer si le fichier est
+   seulement tenu par un autre programme.
+6. **`poste.json` abîmé : l'écran le dit**, avec « Réessayer » et « Régler
+   ce poste à nouveau ». L'ancien fichier est gardé, renommé
+   `poste-illisible-<date>.json`. Pourquoi pas un simple refus : une
+   boutique seule doit pouvoir repartir sans technicien.
+7. **Tables, colonnes, puis index** (`persistance::schema_en_deux`), sur
+   les deux moteurs.
+8. **Le refus nomme la base qui servait jusqu'ici.** Un client dont le
+   réglage était déjà illisible a ses ventes dans la base par défaut,
+   `gescom.db` à côté de `serveur.json` ; corriger seulement le chemin
+   ouvrirait une base vide. Le serveur, l'installeur, le script et le
+   guide le disent.
+
+**Le risque nommé** : sur une caisse, « Régler ce poste à nouveau » puis
+« Ce poste garde la base » en ferait un poste principal sur une base vide,
+comme au premier démarrage. L'écran ne rappelle pas encore l'ancien rôle,
+que le navigateur connaît (`pont.ts`) : au propriétaire de dire s'il le
+veut.
+
+**Pas pris** : le même refus pour `equipe.json` (il ne porte que des
+choses qu'on redemande à l'écran).

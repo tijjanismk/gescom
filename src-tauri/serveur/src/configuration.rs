@@ -13,6 +13,8 @@
 
 use std::path::{Path, PathBuf};
 
+use gescom_noyau::fichier_reglage::{self, Illisible, Objet};
+
 /// La variable qui remplace le chemin, en debogage seulement.
 pub const VARIABLE: &str = "GESCOM_SERVEUR_JSON";
 
@@ -41,21 +43,72 @@ pub fn chemin() -> Option<PathBuf> {
     }
 }
 
+/// Le reglage du serveur : absent (`None`), lu, ou une erreur qui le dit.
+/// Un fichier illisible n'est JAMAIS pris pour un fichier absent : les
+/// defauts mettraient le serveur sur une base vide (revue du 20/11/2026,
+/// G2).
+pub fn lire_reglage() -> Result<Option<Objet>, Illisible> {
+    match chemin() {
+        Some(c) => fichier_reglage::lire(&c),
+        None => Ok(None),
+    }
+}
+
+/// Ce qu'on dit quand le serveur s'arrete sur un reglage illisible.
+///
+/// Jusqu'au 24/12/2026, ce reglage etait ignore, et le serveur servait
+/// `gescom.db` a cote de lui : les ventes d'un client dans ce cas y sont.
+/// Lui dire de corriger le chemin, sans plus, le menerait sur une base
+/// vide. On nomme donc cette base quand elle existe.
+pub fn refus_illisible(e: &Illisible) -> String {
+    let avis = chemin()
+        .and_then(|c| Some(c.parent()?.join("gescom.db")))
+        .filter(|b| b.exists())
+        .map(|b| {
+            format!(
+                " ATTENTION : une base existe dans {0} ; c'est sans doute elle que le serveur servait jusqu'ici. \
+                 Dans le doute, l'appeler dans la clé base : \"base\": \"{1}\".",
+                b.display(),
+                b.to_string_lossy().replace('\\', "/")
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "{} Gescom Serveur ne démarre pas : il servirait une base qui n'est pas la vôtre. Rien n'a été \
+         effacé. Corriger ce fichier au Bloc-notes, puis relancer le service (sc start GescomServeur).{avis}",
+        e.message()
+    )
+}
+
 /// La base que sert le service de ce poste : la cle `base` de
 /// `serveur.json`, sinon `gescom.db` a cote de ce fichier (dans
 /// `C:\ProgramData\Gescom` sur un poste livre). `None` hors de Windows, et
 /// en debogage sans `GESCOM_SERVEUR_JSON` : un essai ne doit jamais viser
-/// la vraie base du service (D54, `--reprendre`).
-pub fn base_du_service() -> Option<String> {
+/// la vraie base du service (D54, `--reprendre`). Un reglage illisible est
+/// une erreur : on ne sait pas quelle base c'est.
+pub fn base_du_service() -> Result<Option<String>, String> {
     if cfg!(debug_assertions) && remplacement().is_none() {
-        return None;
+        return Ok(None);
     }
-    let fichier = chemin()?;
-    let ecrite = std::fs::read_to_string(&fichier).ok().and_then(|t| {
-        let v: serde_json::Value = serde_json::from_str(t.trim_start_matches('\u{feff}')).ok()?;
-        v.get("base").and_then(|b| b.as_str()).map(str::trim).filter(|b| !b.is_empty()).map(str::to_string)
-    });
-    ecrite.or_else(|| Some(fichier.parent()?.join("gescom.db").to_string_lossy().to_string()))
+    let Some(fichier) = chemin() else { return Ok(None) };
+    let ecrite = match fichier_reglage::lire(&fichier).map_err(|e| e.message().to_string())? {
+        Some(o) => fichier_reglage::base_ecrite(&o).map_err(|e| format!("{} : {e}.", fichier.display()))?,
+        None => None,
+    };
+    Ok(ecrite.or_else(|| Some(fichier.parent()?.join("gescom.db").to_string_lossy().to_string())))
+}
+
+/// `--ecrire-configuration` : le premier reglage, ecrit par l'installeur.
+/// NSIS l'ecrivait lui-meme, en ANSI : un dossier accentue donnait un
+/// fichier illisible. Jamais par-dessus un reglage en place.
+pub fn ecrire_premiere(base: &str, port: u16) -> Result<PathBuf, String> {
+    let chemin = ecriture_permise()?;
+    if chemin.exists() {
+        return Err(format!("{} existe déjà : il n'est pas remplacé.", chemin.display()));
+    }
+    let texte = serde_json::to_string_pretty(&serde_json::json!({ "base": base, "port": port })).map_err(|e| e.to_string())?;
+    ecrire(&chemin, &format!("{texte}\n"))?;
+    Ok(chemin)
 }
 
 /// `--restaurer` sans `--base` sur un ordinateur qui a Gescom Serveur
@@ -99,33 +152,12 @@ pub fn lire(chemin: &Path) -> Result<Option<String>, String> {
     }
 }
 
-/// Ecrit sans jamais laisser un fichier a moitie ecrit : d'abord un
-/// fichier temporaire a cote, puis on le renomme par-dessus l'ancien (un
-/// renommage dans le meme dossier est atomique sous Windows comme
-/// ailleurs). Une coupure de courant au mauvais moment laisse l'ancien
-/// fichier, ou le nouveau — jamais une moitie.
+/// Remplace le fichier d'un coup (`noyau::fichier_reglage::ecrire`).
 pub fn ecrire(chemin: &Path, contenu: &str) -> Result<(), String> {
-    if let Some(dossier) = chemin.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dossier)
-            .map_err(|e| format!("Dossier {} impossible à créer : {e}", dossier.display()))?;
-    }
-    let temporaire = chemin.with_extension(format!("json.{}.tmp", std::process::id()));
-    let ecrit = (|| -> std::io::Result<()> {
-        use std::io::Write;
-        let mut f = std::fs::File::create(&temporaire)?;
-        f.write_all(contenu.as_bytes())?;
-        f.sync_all()
-    })();
-    if let Err(e) = ecrit {
-        let _ = std::fs::remove_file(&temporaire);
-        return Err(format!("Écriture de {} impossible : {e}", temporaire.display()));
-    }
-    std::fs::rename(&temporaire, chemin).map_err(|e| {
-        let _ = std::fs::remove_file(&temporaire);
+    fichier_reglage::ecrire(chemin, contenu).map_err(|e| {
         format!(
-            "Remplacement de {} impossible : {e} (droits du dossier ? le service écrit sous LocalSystem, \
-             un serveur lancé à la main sous le compte de la session).",
-            chemin.display()
+            "{e} (droits du dossier ? le service écrit sous LocalSystem, un serveur lancé à la main sous \
+             le compte de la session)."
         )
     })
 }

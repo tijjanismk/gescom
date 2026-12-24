@@ -109,6 +109,46 @@ export function PageRolePoste({ onGarderBase, onCaisse }: PropsRole) {
   );
 }
 
+interface PropsIllisible {
+  /** Ce que Rust a dit : le fichier, et ce qui ne va pas. */
+  message: string;
+  onReessayer: () => void;
+  /** Choisir le rôle à nouveau : l'ancien fichier est gardé, renommé. */
+  onRegler: () => void;
+}
+
+/**
+ * `poste.json` existe mais ne se lit pas. Avant, le poste repartait comme
+ * neuf sans le dire, et le fichier était écrasé : on le dit, et c'est la
+ * personne qui décide.
+ */
+export function PageReglageIllisible({ message, onReessayer, onRegler }: PropsIllisible) {
+  return (
+    <Cadre>
+      <div className="text-center space-y-1">
+        <AlertTriangle className="h-9 w-9 mx-auto text-red-600" />
+        <h1 className="text-xl font-semibold">Le réglage de ce poste ne se lit pas</h1>
+        <p className="text-sm text-muted-foreground">
+          Les ventes et la base ne sont pas touchées. Seul le réglage de ce
+          poste (son rôle, l'adresse du serveur) est à refaire.
+        </p>
+      </div>
+      <div className="flex items-start gap-2 text-sm rounded-md bg-red-500/10 text-red-600 p-3">
+        <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+        <p className="break-words min-w-0">{message}</p>
+      </div>
+      <div className="flex gap-2">
+        <Button className="flex-1" onClick={onReessayer}>
+          <RotateCw className="h-4 w-4 mr-2" /> Réessayer
+        </Button>
+        <Button variant="outline" className="flex-1" onClick={onRegler}>
+          Régler ce poste à nouveau
+        </Button>
+      </div>
+    </Cadre>
+  );
+}
+
 interface PropsLocal {
   /** Le serveur de cette machine répond. */
   onPret: () => void;

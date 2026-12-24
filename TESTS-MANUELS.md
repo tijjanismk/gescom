@@ -210,6 +210,11 @@ jour, la créance d'un client. Fiche : `AI_CONTEXT/DECISIONS.md` § D54.*
 | L15 | Désinstaller **Gescom Serveur** | « La base, les sauvegardes et le journal sont conservés dans C:\ProgramData\Gescom » ; le dossier est entier | ☐ |
 | L16 | PostgreSQL sous le compte limité (section A15) : console → Sauvegarder maintenant | Refus qui nomme `GESCOM_PG_SAUVEGARDE`, variable système, redémarrer ; `setx /M GESCOM_PG_SAUVEGARDE "<adresse du propriétaire>"` **sans** redémarrer → toujours refusé ; après redémarrage de l'ordinateur → la copie se fait | ☐ |
 | L17 | Retirer la règle « Gescom serveur » du pare-feu, `sc stop` / `sc start` | Console, carte Réseau et `serveur.log` : la ligne `netsh … localport=40000-40100 …` à taper, plus aucun `outils\parefeu.ps1` ; la taper en administrateur → la règle revient | ☐ |
+| L18 | Installer Gescom Serveur sur une machine de test, base `D:/Données/gescom.db` (avec l'accent) | Le service démarre ; `D:\Données\gescom.db` existe ; `serveur.json` s'ouvre au Bloc-notes, accent correct | ☐ |
+| L19 | `sc stop`, écrire `"base": "D:\Gescom\gescom.db"` (un seul `\`) dans `serveur.json`, `sc start` | Le service s'arrête et ne revient pas en boucle ; `serveur.log` dit la ligne et la colonne ; la fenêtre Gescom Serveur : « Le réglage du serveur ne se lit pas » ; la caisse du poste n'ouvre **aucune** base | ☐ |
+| L20 | Dans cet état, relancer l'installeur du serveur | Il s'arrête : « Le réglage de Gescom Serveur ne se lit pas… Rien n'a été changé » | ☐ |
+| L21 | Sur une caisse, abîmer `poste.json` (effacer la dernière accolade), ouvrir Gescom | « Le réglage de ce poste ne se lit pas » ; **Régler ce poste à nouveau** redemande le rôle ; `poste-illisible-….json` est gardé à côté | ☐ |
+| L22 | Une version en place avec des ventes, `mettre-a-jour-poste.ps1` | Une seule entrée par programme dans Applications, version neuve, ventes là ; la copie de secours dans Documents contient la base, même quand elle est hors de `ProgramData` | ☐ |
 
 ---
 

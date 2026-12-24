@@ -308,6 +308,11 @@ pub fn migrer(conn: &Connection) -> Result<()> {
         "ALTER TABLE avance ADD COLUMN trop_verse_fiche_id TEXT",
         // D42 : l'avance etalee (vide = tout sur la prochaine paie).
         "ALTER TABLE avance ADD COLUMN mensualite INTEGER",
+        // D47 : le pret est une avance d'une autre nature. Oubliees ici
+        // jusqu'au 24/12/2026 (F1) : posees par `amorcage.rs` seul, elles
+        // manquaient a toute base SQLite deja installee.
+        "ALTER TABLE avance ADD COLUMN nature TEXT NOT NULL DEFAULT 'avance'",
+        "ALTER TABLE avance ADD COLUMN retenir_des TEXT",
         // Equipe, H-2 (D34) : un prospect est un client sans vente encore.
         "ALTER TABLE client ADD COLUMN statut TEXT NOT NULL DEFAULT 'client'",
         "ALTER TABLE client ADD COLUMN origine_prospect TEXT",

@@ -37,13 +37,22 @@ use crate::parametres;
 ///
 /// SQLite ignore ces largeurs — elles ne changent donc rien de son
 /// cote, et on garde UN seul fichier de schema.
+///
+/// Les tables seulement : les index viennent apres les colonnes ajoutees
+/// (`creer_index`, voir `persistance::schema_en_deux`).
 pub fn creer_schema(base: &mut Base) -> Resultat<()> {
-    let schema = include_str!("persistance/schema.sql");
+    let (tables, _) = crate::persistance::schema_en_deux();
     if base.est_postgres() {
-        base.executer_lot(&types_postgres(schema))
+        base.executer_lot(&types_postgres(&tables))
     } else {
-        base.executer_lot(schema)
+        base.executer_lot(&tables)
     }
+}
+
+/// Les index de `schema.sql`, une fois toutes les colonnes la.
+fn creer_index(base: &mut Base) -> Resultat<()> {
+    let (_, index) = crate::persistance::schema_en_deux();
+    base.executer_lot(&index)
 }
 
 /// Elargit les types entiers et flottants pour PostgreSQL.
@@ -649,6 +658,7 @@ pub fn amorcer(base: &mut Base) -> Resultat<bool> {
     acces_total_toujours_reaffirme(base);
     etiquette_magasin(base);
     cloisonnement(base);
+    creer_index(base)?;
     trigger_stock(base);
     migrations_de_donnees(base);
     // v3, D-5 : une base qui existait devient un dossier a son nom, et
@@ -1072,5 +1082,20 @@ mod tests_colonnes {
                 .collect();
             assert!(manque.is_empty(), "{nom} ajoute des colonnes que l'amorcage ne rejoue pas : {manque:?}");
         }
+    }
+
+    /// Et l'inverse : une base SQLite installee ne passe PAS par
+    /// l'amorcage. Une colonne posee ici seulement lui manque pour
+    /// toujours (F1 : `avance.nature`, les avances cassees a la mise a
+    /// jour).
+    #[test]
+    fn chaque_colonne_d_ici_est_ajoutee_aux_bases_sqlite_installees() {
+        let mut fichier = colonnes(include_str!("persistance/mod.rs"));
+        fichier.extend(colonnes(include_str!("persistance/v2.rs")));
+        let manque: Vec<_> = colonnes(include_str!("amorcage.rs"))
+            .into_iter()
+            .filter(|(t, c)| t != "{table}" && !t.is_empty() && t != "t" && !fichier.contains(&(t.clone(), c.clone())))
+            .collect();
+        assert!(manque.is_empty(), "persistance/ n'ajoute pas ces colonnes aux bases installees : {manque:?}");
     }
 }

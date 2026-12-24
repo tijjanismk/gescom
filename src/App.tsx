@@ -5,7 +5,7 @@ import { message } from "@tauri-apps/plugin-dialog";
 import { Layout } from "@/components/Layout";
 import { PageLogin, UtilisateurConnecte } from "@/pages/PageLogin";
 import { PageServeur } from "@/pages/PageServeur";
-import { PageRolePoste, PageServeurLocal, garderLaBase } from "@/pages/PageRolePoste";
+import { PageRolePoste, PageServeurLocal, garderLaBase, PageReglageIllisible } from "@/pages/PageRolePoste";
 import { ModalChangerMdp } from "@/components/ModalChangerMdp";
 import { AssistantDossier } from "@/pages/AssistantDossier";
 import { Dashboard } from "@/pages/Dashboard";
@@ -21,7 +21,7 @@ import { Caisse } from "@/pages/Caisse";
 import { Parametres } from "@/pages/Parametres";
 import {
   synchroniserConfig, ecouterCanal, enReseau,
-  surSessionPerdue, sessionUtilisable, serveurConfigure, noterPage, etatReseau,
+  surSessionPerdue, sessionUtilisable, serveurConfigure, noterPage, etatReseau, reglageIllisible,
 } from "@/lib/pont";
 import { Retours } from "@/pages/Retours";
 import { Relances } from "@/pages/Relances";
@@ -184,6 +184,8 @@ function App() {
   const [serveurLocalPret, setServeurLocalPret] = useState(false);
   // On a dit « caisse d'un autre poste » : l'ecran de branchement.
   const [brancherAilleurs, setBrancherAilleurs] = useState(false);
+  // poste.json ne se lit pas, et on a choisi de régler le poste à nouveau.
+  const [reglerANouveau, setReglerANouveau] = useState(false);
   const garderBase = async () => {
     await garderLaBase();
     setBrancherAilleurs(false);
@@ -194,7 +196,7 @@ function App() {
   // que la fenetre lance celui de cette machine, chaque appel echouait
   // en « Serveur injoignable » dans la console, pour rien.
   const modePont = etatReseau().mode;
-  const serveurJoint = pontPret && !brancherAilleurs
+  const serveurJoint = pontPret && !brancherAilleurs && !reglageIllisible()
     && (modePont === "poste" || (modePont === "monoposte" && serveurLocalPret));
 
   // Le jeton du serveur est la SOURCE.
@@ -446,8 +448,15 @@ function App() {
   // seul chemin, il ne faut pas qu'ils puissent coincer le poste.
   const modeReseau = etatReseau().mode;
   const brancher = () => { setBrancherAilleurs(false); setRevisionReseau((n) => n + 1); };
+  // poste.json abîmé (G9) : le dire, ne pas repartir comme un poste neuf.
+  const illisible = reglageIllisible();
+  if (illisible && !reglerANouveau) {
+    return <PageReglageIllisible message={illisible}
+                                 onReessayer={() => synchroniserConfig().finally(() => setRevisionReseau((n) => n + 1))}
+                                 onRegler={() => setReglerANouveau(true)} />;
+  }
   // Premier demarrage : le role se demande, il ne se devine pas.
-  if (brancherAilleurs || modeReseau === "a_choisir") {
+  if (brancherAilleurs || modeReseau === "a_choisir" || illisible) {
     // Une caisse venue de l'écran de connexion (D55) y revient si elle
     // ne change rien ; ailleurs, l'écran a déjà son retour.
     return brancherAilleurs

@@ -3569,3 +3569,40 @@ deux bases ont des ventes, le garde-fou de la marque, le refus de
   le bureau, dans `Gescom-1.13.2`, avec le script de mise à jour.
   **Pas installés** : le propriétaire ne veut pas encore de mise en
   production.
+
+## 24/12/2026 — le lot 0 de la revue générale (D59)
+
+Branche `correctif/lot-0-pertes-de-donnees`, partie de `main` (1.13.2).
+
+- **Pourquoi les tests ne voyaient pas F1** : toutes nos bases d'essai
+  sont neuves. `serveur/tests/ancienne_base.rs` part de la base que
+  chaque version laissait (`schemas_anciens/` : son schéma puis ses
+  propres migrations) et passe par le vrai programme. Avant correction :
+  une base 1.0 ou 1.1 ne démarrait plus (F12), celle du 28/10 n'avait ni `avance.nature` ni `retenir_des` (F1). Un
+  second test rejoue le client : une avance d'avant, la mise à jour, un
+  prêt. Et `amorcage.rs` compare désormais les listes de colonnes dans
+  les DEUX sens.
+- **G2, l'origine trouvée** : `FileWrite` de NSIS écrit en ANSI ; un
+  dossier accentué donnait un `serveur.json` illisible (essayé avec
+  makensis). C'est `gescom-serveur --ecrire-configuration` qui l'écrit,
+  et `--verifier-configuration` (0 ou 3) que l'installeur appelle, avec
+  le nouveau programme sorti dans un dossier temporaire, avant d'arrêter
+  l'ancien : un blocage par Windows se voit là aussi (G4).
+- **Vérifié une fois, hors du dépôt** : les 62 formes de base distinctes
+  tirées de toutes les révisions du schéma et des tags. Deux restent
+  incomplètes, celles des 10 et 20/08, d'avant la v1.0.0, jamais livrées.
+- **Une écriture non voulue sur ce poste** : à 06:41, un ancien
+  `gescom-serveur.exe` (recopié par la compilation de la fenêtre, voir
+  ALERTES) a ouvert la base `AppData\ml.gescom.app\gescom.db`, vide (0
+  vente, 0 article). Même effet que le raccourci de démarrage : une date
+  et une ligne de journal. La base du service, dans `ProgramData`, n'a
+  pas été touchée.
+- **Trouvé en passant** : `journal.annule_paiement_id` est dans
+  `schema.sql` par erreur (12/09) ; rien ne la lit ni ne l'écrit.
+- Vérifié sur le modèle NSIS de Tauri : `/S` installe par-dessus, dans le
+  dossier en place, sans désinstaller.
+- L'écran « Le réglage de ce poste ne se lit pas » vu dans un navigateur
+  (Tauri simulé) : régler à nouveau redemande le rôle, puis cherche le
+  serveur.
+- **Pas vu** : aucun installeur lancé, aucun service touché, cet écran
+  dans la vraie fenêtre.

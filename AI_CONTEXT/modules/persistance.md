@@ -16,8 +16,11 @@ le journal. Aucune règle métier — sauf les cinq contrôles d'anomalies.
 
 - `ouvrir_base(chemin) -> Result<Connection>` — pose
   `PRAGMA journal_mode=WAL` et `foreign_keys=ON`.
-- `initialiser_tables(&conn) -> Result<()>` — exécute `schema.sql`, puis
-  ~30 `ALTER TABLE … ` et `CREATE TABLE IF NOT EXISTS` idempotents.
+- `initialiser_tables(&conn) -> Result<()>` — les tables de `schema.sql`,
+  puis les `ALTER TABLE … ` et `CREATE TABLE IF NOT EXISTS` idempotents
+  (`mod.rs`, `v2.rs`), puis les index de `schema.sql` (D59).
+- `schema_en_deux() -> (String, String)` — tables, index. Un index tient
+  sur une ligne. Sert aussi à `amorcage.rs`.
 - `verifier_integrite(&conn) -> Result<Option<String>>` —
   `PRAGMA quick_check(1)`. `None` = sain.
 - `anomalies_metier(&conn) -> Vec<(String, i64)>` — cinq requêtes de

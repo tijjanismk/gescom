@@ -4,6 +4,9 @@
 ; Ce qu'il fait, dans l'ordre :
 ;   0. exige que Gescom (la caisse) soit ferme sur ce poste, et arrete tout
 ;      gescom-serveur.exe encore lance (D54) ;
+;   0b. essaie le nouveau serveur AVANT de retirer l'ancien : Windows le
+;      laisse-t-il tourner, et lit-il le serveur.json en place ? Sinon rien
+;      n'est change, et l'ancien serveur continue (revue du 20/11/2026) ;
 ;   1. copie gescom-serveur.exe et la fenetre gescom-serveur-fenetre.exe
 ;      (« Gescom Serveur », D25) dans Program Files ;
 ;   2. enregistre le certificat auto-signe comme editeur de confiance
@@ -150,6 +153,7 @@ Section "Serveur" SEC_SERVEUR
   ;    cote d'elle des qu'on l'arrete, sur la base du poste et le port
   ;    40000 — que le service doit prendre. Rien n'est encore change ici.
   Call ExigerGescomFerme
+  Call EssayerLeNouveauServeur
 
   ; Mise a jour : l'ancien service tient l'executable ; on le retire
   ; d'abord, sinon la copie echoue. Sans service en place, ces deux
@@ -187,12 +191,17 @@ Section "Serveur" SEC_SERVEUR
   ; 3. La configuration — jamais par-dessus une existante.
   CreateDirectory "$DossierConfig"
   ${IfNot} ${FileExists} "$DossierConfig\serveur.json"
-    Push $BaseTexte
-    Call EchapperJson
+    ; Par le serveur, pas par FileWrite : FileWrite ecrit en ANSI, et un
+    ; dossier accentue (« D:/Données ») donnait un fichier que le serveur ne
+    ; savait pas lire — il partait sur une base vide.
+    nsExec::ExecToStack '"$INSTDIR\gescom-serveur.exe" --ecrire-configuration --port $PortTexte --base "$BaseTexte"'
+    Pop $0
     Pop $1
-    FileOpen $0 "$DossierConfig\serveur.json" w
-    FileWrite $0 '{$\r$\n  "base": "$1",$\r$\n  "port": $PortTexte$\r$\n}$\r$\n'
-    FileClose $0
+    ${If} $0 != 0
+      MessageBox MB_ICONSTOP|MB_OK "Le réglage du serveur n'a pas pu être écrit dans $DossierConfig\serveur.json (code $0).$\r$\n$\r$\nLe service n'est pas installé : il démarrerait sur une base qui n'est pas la vôtre. Vérifier le disque, puis relancer cet installeur." /SD IDOK
+      SetErrorLevel 2
+      Abort "serveur.json n'a pas pu être écrit."
+    ${EndIf}
   ${EndIf}
 
   ; 4. Le pare-feu : sur la plage du serveur (D39), profils Domaine et
@@ -255,6 +264,34 @@ Function ExigerGescomFerme
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Gescom est ouvert sur ce poste. Le fermer (finir d'abord la vente en cours), puis cliquer Réessayer.$\r$\n$\r$\nAnnuler arrête l'installation : rien n'aura été changé." /SD IDCANCEL IDRETRY encore
       Quit
     ${EndIf}
+FunctionEnd
+
+; Le nouveau serveur, essaye depuis un dossier temporaire avant de toucher a
+; celui qui tourne. Codes de --verifier-configuration : 0 lisible ou absent,
+; 3 illisible ; tout le reste, Windows ne l'a pas laisse partir (Smart App
+; Control, antivirus).
+Function EssayerLeNouveauServeur
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\gescom-serveur.exe" "${SOURCE}\gescom-serveur.exe"
+  nsExec::ExecToStack '"$PLUGINSDIR\gescom-serveur.exe" --verifier-configuration'
+  Pop $0
+  Pop $1
+  ${If} $0 == 0
+    Return
+  ${ElseIf} $0 == 3
+    ; Jusqu'a D59, un reglage illisible etait ignore : le serveur servait
+    ; la base par defaut, et les ventes y sont peut-etre. Corriger le chemin
+    ; sans le savoir ouvrirait une autre base, vide.
+    StrCpy $2 ""
+    ${If} ${FileExists} "$DossierConfig\gescom.db"
+      StrCpy $2 "$\r$\n$\r$\nATTENTION : une base existe dans $DossierConfig\gescom.db. C'est sans doute elle que le serveur servait jusqu'ici, avec vos ventes. Dans le doute, l'appeler dans la ligne « base » plutôt qu'une autre."
+    ${EndIf}
+    MessageBox MB_ICONSTOP|MB_OK "Le réglage de Gescom Serveur ne se lit pas :$\r$\n   $DossierConfig\serveur.json$\r$\n$\r$\nRien n'a été changé. Installer maintenant mettrait le serveur sur une base qui n'est pas la vôtre.$\r$\n$\r$\nL'ouvrir au Bloc-notes et vérifier la ligne « base » : écrire / au lieu de \ dans le chemin, puis Enregistrer sous, Encodage UTF-8. Relancer ensuite cet installeur.$2" /SD IDOK
+  ${Else}
+    MessageBox MB_ICONSTOP|MB_OK "Windows n'a pas laissé démarrer le nouveau Gescom Serveur (code $0) : Smart App Control ou un antivirus, le plus souvent.$\r$\n$\r$\nRien n'a été changé : le serveur déjà en place continue." /SD IDOK
+  ${EndIf}
+  SetErrorLevel 2
+  Quit
 FunctionEnd
 
 ; La ligne que rend `gescom-serveur --reprendre … --installeur` (dans $1) :
@@ -354,32 +391,6 @@ Function ReprendreBasePoste
     DetailPrint "Base du poste : examen impossible (code $0), rien n'est copié."
     MessageBox MB_OK|MB_ICONEXCLAMATION "La base de ce poste n'a pas pu être comparée à celle de Gescom Serveur (code $0) : rien n'est copié, aucune base n'est touchée. Guide d'installation, chapitre 9." /SD IDOK
   ${EndIf}
-FunctionEnd
-
-; Un antislash dans une chaine JSON doit etre double.
-Function EchapperJson
-  Exch $0
-  Push $1
-  Push $2
-  Push $3
-  StrCpy $1 ""
-  StrCpy $2 0
-  boucle:
-    StrCpy $3 $0 1 $2
-    StrCmp $3 "" fin
-    StrCmp $3 "\" 0 +3
-      StrCpy $1 "$1\\"
-      Goto suite
-    StrCpy $1 "$1$3"
-    suite:
-    IntOp $2 $2 + 1
-    Goto boucle
-  fin:
-  StrCpy $0 $1
-  Pop $3
-  Pop $2
-  Pop $1
-  Exch $0
 FunctionEnd
 
 ; ---------------------------------------------------------------------

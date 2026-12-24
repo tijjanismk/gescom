@@ -98,7 +98,8 @@ l'exécutable — et, depuis le 27/10/2026, la fenêtre
 dans `Program Files\Gescom Serveur` ; `certutil -addstore`
 dans `Root` et `TrustedPublisher` ; écrit `%ProgramData%\Gescom\
 serveur.json` (base, port — une page de l'assistant, **jamais par-dessus
-une configuration existante**) ; `netsh advfirewall` sur la plage TCP 40000-40100 (« Gescom serveur ») et,
+une configuration existante** ; depuis D59, par
+`gescom-serveur --ecrire-configuration`, `FileWrite` écrivant en ANSI) ; `netsh advfirewall` sur la plage TCP 40000-40100 (« Gescom serveur ») et,
 depuis le 27/10, UDP 40000 (« Gescom serveur (recherche) », pour
 « Rechercher le serveur »), profils Domaine + Privé ;
 `gescom-serveur.exe --installer-service` ; au menu Démarrer, **« Gescom
@@ -158,6 +159,22 @@ la section A de [TESTS-MANUELS.md](../../TESTS-MANUELS.md), et
   développée) ; pour les crochets, le `installer.nsi` rendu par le
   dernier `tauri build` (`target/release/nsis/x64/`) avec l'`!include`
   ajouté après `${StrLoc}`, là où le modèle le met.
+
+## Un réglage illisible, et la mise à jour (24/12/2026, D59)
+
+- **Avant de rien changer**, `EssayerLeNouveauServeur` sort le nouveau
+  `gescom-serveur.exe` dans `$PLUGINSDIR` et lance
+  `--verifier-configuration` : 0, on continue ; 3, `serveur.json` ne se
+  lit pas ; autre chose, Windows a bloqué le programme. Dans les deux
+  derniers cas, l'installeur s'arrête et l'ancien serveur continue.
+- **`serveur.json` illisible** (`noyau::fichier_reglage`) : le service
+  écrit pourquoi dans `serveur.log` et s'arrête ; le serveur lancé sans
+  `--base` et `--reprendre` aussi (code 3) ; la fenêtre de la caisse ne
+  lance pas de serveur à sa place ; la fenêtre Gescom Serveur l'affiche.
+- **`outils/mettre-a-jour-poste.ps1`** ne désinstalle rien : chaque
+  installeur passe par-dessus. Il vérifie `serveur.json` d'abord, copie
+  la base là où elle est (avec `-wal` et `-shm`), attend `/sante`, et
+  remet l'ancien service en marche si l'installeur n'a pas pu partir.
 
 ## Ce que l'installeur ne fait pas
 

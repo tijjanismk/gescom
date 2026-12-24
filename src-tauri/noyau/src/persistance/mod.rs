@@ -101,9 +101,29 @@ pub fn anomalies_metier(conn: &Connection) -> Vec<(String, i64)> {
     }).collect()
 }
 
+/// `schema.sql` en deux : ce qui cree les tables, puis les index.
+///
+/// Un index peut viser une colonne ajoutee apres la naissance de la table
+/// (`idx_transfert_bon` sur `transfert.bon`, v1.2.1). Sur une base plus
+/// ancienne, la table existe deja, sans la colonne : l'index pose avec les
+/// tables echouait, et le serveur ne demarrait plus (revue du 20/11/2026,
+/// F12). L'ordre est donc : tables, colonnes ajoutees, index — ici comme
+/// dans `amorcage.rs`.
+///
+/// Un index tient sur UNE ligne dans `schema.sql` (teste plus bas).
+pub fn schema_en_deux() -> (String, String) {
+    let (index, tables): (Vec<&str>, Vec<&str>) = include_str!("schema.sql").lines().partition(|l| est_un_index(l));
+    (tables.join("\n"), index.join("\n"))
+}
+
+fn est_un_index(ligne: &str) -> bool {
+    let l = ligne.trim_start();
+    l.starts_with("CREATE INDEX") || l.starts_with("CREATE UNIQUE INDEX")
+}
+
 pub fn initialiser_tables(conn: &Connection) -> Result<()> {
-    let schema = include_str!("schema.sql");
-    conn.execute_batch(schema)?;
+    let (tables, index) = schema_en_deux();
+    conn.execute_batch(&tables)?;
 
     // ---- Migrations colonnes (idempotentes) ----
     conn.execute(
@@ -388,6 +408,9 @@ pub fn initialiser_tables(conn: &Connection) -> Result<()> {
     // ---- Multiposte (v2) ----
     v2::migrer(conn)?;
 
+    // ---- Les index, une fois toutes les colonnes la (F12) ----
+    conn.execute_batch(&index)?;
+
     Ok(())
 }
 /// La copie de securite qui precede l'entretien.
@@ -431,4 +454,19 @@ pub fn compacter(conn: &Connection) -> Result<u64> {
     let pages: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
     let taille: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
     Ok((pages * taille) as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chaque_index_tient_sur_une_ligne_et_quitte_les_tables() {
+        let (tables, index) = schema_en_deux();
+        assert!(index.lines().count() > 10);
+        for l in index.lines() {
+            assert!(l.trim_end().ends_with(';'), "un index sur plusieurs lignes couperait le schema : {l}");
+        }
+        assert!(!tables.contains("CREATE INDEX") && !tables.contains("CREATE UNIQUE INDEX"));
+    }
 }

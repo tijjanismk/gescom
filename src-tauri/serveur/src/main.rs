@@ -50,6 +50,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use gescom_noyau::fichier_reglage::{self, Illisible, Objet};
 use gescom_noyau::protocole::PORT_DEFAUT;
 use gescom_noyau::utils::maintenant_iso;
 use gescom_noyau::{amorcage, persistance, postes, sessions};
@@ -77,6 +78,10 @@ const VARIABLE_RELANCE: &str = "GESCOM_RELANCE";
 /// (`sc failure … restart/5000/…`, D12).
 #[cfg(windows)]
 const CODE_REDEMARRAGE: i32 = 75;
+
+/// `serveur.json` existe mais ne se lit pas. L'installeur lit ce code
+/// (`EssayerLeNouveauServeur`, `installeur_serveur.nsi`).
+const CODE_ILLISIBLE: i32 = 3;
 
 fn relance() -> bool {
     std::env::var(VARIABLE_RELANCE).is_ok_and(|v| v == "1")
@@ -113,8 +118,27 @@ fn main() {
             // Sous le gestionnaire de services : la configuration vient
             // du fichier, les arguments de la ligne de commande passent
             // devant s'ils sont donnes.
-            if let Some(c) = configuration::chemin() {
-                options.completer_depuis(&c);
+            //
+            // Un reglage illisible arrete le service (G2). Sans base
+            // donnee, il servirait celle par defaut, vide.
+            if let Err(e) = configuration::lire_reglage().and_then(|r| options.completer_depuis(r)) {
+                let passager = matches!(e, Illisible::Acces(_));
+                let message = configuration::refus_illisible(&e);
+                let sous_windows = service::executer(move |_| {
+                    journal_technique::ouvrir(Some(service::chemin_journal()), false);
+                    journal_technique::erreur(&message);
+                    if passager {
+                        // Tenu par un autre programme : Windows relancera
+                        // (D12), il sera peut-etre libre. Un contenu
+                        // illisible, lui, ne se corrige pas tout seul : on
+                        // rend la main, le service s'arrete proprement.
+                        std::process::exit(CODE_REDEMARRAGE);
+                    }
+                });
+                if let Err(e) = sous_windows {
+                    eprintln!("{e}");
+                }
+                std::process::exit(if passager { 1 } else { CODE_ILLISIBLE });
             }
             if options.base.is_none() {
                 options.base = Some(
@@ -140,6 +164,32 @@ fn main() {
         }
     }
 
+    // Ce que l'installeur demande avant de rien changer : le serveur.json
+    // en place se lit-il ? 0 : oui, ou il n'y en a pas.
+    if options.verifier_configuration {
+        let base = configuration::lire_reglage().and_then(|r| options.clone().completer_depuis(r));
+        if let Err(e) = base {
+            eprintln!("{}", e.message());
+            std::process::exit(CODE_ILLISIBLE);
+        }
+        println!("Réglage du serveur lisible.");
+        return;
+    }
+    if options.ecrire_configuration {
+        let Some(base) = options.base.as_deref().map(str::trim).filter(|b| !b.is_empty()) else {
+            eprintln!("Dire la base avec --base.");
+            std::process::exit(1);
+        };
+        match configuration::ecrire_premiere(base, options.port) {
+            Ok(c) => println!("Réglage écrit : {}", c.display()),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     // D54 : la base d'un poste seul, reprise par le serveur — HORS LIGNE,
     // comme la restauration. L'installeur l'appelle avant de demarrer le
     // service ; un technicien peut la taper.
@@ -161,7 +211,7 @@ fn main() {
             Some(b) => b,
             None => {
                 if let Some(conf) = configuration::chemin().filter(|c| c.exists()) {
-                    let service = configuration::base_du_service().map(|b| sans_mot_de_passe(&b));
+                    let service = configuration::base_du_service().ok().flatten().map(|b| sans_mot_de_passe(&b));
                     eprintln!(
                         "{}",
                         configuration::refus_restaurer_sans_base(fichier, &conf, service.as_deref(), &chemin_base_par_defaut())
@@ -205,6 +255,14 @@ fn main() {
             journal_technique::info(format!("Serveur non démarré : {raison}"));
             return;
         }
+        // G2 : ce poste a un Gescom Serveur dont le reglage ne se lit pas.
+        // Le service refuse de demarrer ; servir ici la base du poste a sa
+        // place, sur 40000, ferait vendre dans la mauvaise.
+        if let Err(e) = configuration::lire_reglage() {
+            journal_technique::ouvrir(Some(role_poste::dossier_donnees().join("gescom.log")), true);
+            journal_technique::erreur(format!("Serveur non démarré : {}", configuration::refus_illisible(&e)));
+            std::process::exit(CODE_ILLISIBLE);
+        }
     }
 
     // Lance a la main sans `--port` ni `--hote` : le port et l'ecoute de
@@ -212,8 +270,12 @@ fn main() {
     // de relancer le serveur. Rien d'autre n'y est lu : la base d'un
     // serveur lance a la main reste celle de ce poste (D24).
     if !options.port_donne && !options.hote_donne {
-        if let Some(c) = configuration::chemin() {
-            options.completer_reseau_depuis(&c);
+        match configuration::lire_reglage() {
+            Ok(Some(o)) => options.completer_reseau_depuis(&o),
+            Ok(None) => {}
+            // Ici la base est donnee sur la ligne de commande : il n'y a pas
+            // de mauvaise base a servir, seulement un port par defaut.
+            Err(e) => eprintln!("[configuration] {} Port par défaut.", e.message()),
         }
     }
 
@@ -234,7 +296,16 @@ fn commande_reprise(source: &str, options: &Options) -> i32 {
     use gescom_noyau::reprise;
     let source = std::path::Path::new(source);
     let base_donnee = options.base.is_some();
-    let Some(cible) = options.base.clone().or_else(configuration::base_du_service) else {
+    let du_service = match configuration::base_du_service() {
+        Ok(b) => b,
+        // `--base` donnee : le reglage du service ne compte pas.
+        Err(_) if base_donnee => None,
+        Err(e) => {
+            eprintln!("{e} On ne sait pas quelle base sert Gescom Serveur : rien n'est repris.");
+            return CODE_ILLISIBLE;
+        }
+    };
+    let Some(cible) = options.base.clone().or(du_service) else {
         eprintln!(
             "Dire la base du serveur avec --base : pas de Gescom Serveur sur ce système \
              (ou build de débogage sans GESCOM_SERVEUR_JSON)."
@@ -795,6 +866,10 @@ struct Options {
     service: bool,
     installer_service: bool,
     desinstaller_service: bool,
+    /// Dire si serveur.json se lit (code de sortie), puis s'arreter.
+    verifier_configuration: bool,
+    /// Ecrire le premier serveur.json (`--base`, `--port`), puis s'arreter.
+    ecrire_configuration: bool,
     /// Le port a-t-il ete donne sur la ligne de commande ? Sinon le
     /// fichier de configuration peut le fixer.
     port_donne: bool,
@@ -810,15 +885,17 @@ impl Options {
     /// { "base": "postgresql://gescom:***@127.0.0.1:5432/gescom",
     ///   "port": 40000, "sauvegardes": "D:\\Sauvegardes" }
     /// ```
-    fn completer_depuis(&mut self, chemin: &std::path::Path) {
-        let Ok(texte) = std::fs::read_to_string(chemin) else { return };
-        // Le Bloc-notes peut y laisser un BOM : on le retire avant de lire.
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(texte.trim_start_matches('\u{feff}')) else {
-            eprintln!("[configuration] {} illisible — ignoree", chemin.display());
-            return;
-        };
+    ///
+    /// Une cle `base` qui n'est pas un texte est une erreur, comme un
+    /// fichier illisible : on ne sert pas la base par defaut a sa place.
+    fn completer_depuis(&mut self, reglage: Option<Objet>) -> Result<(), Illisible> {
+        let Some(v) = reglage else { return Ok(()) };
+        let ecrite = fichier_reglage::base_ecrite(&v).map_err(|e| {
+            let ou = configuration::chemin().map(|c| c.display().to_string()).unwrap_or_default();
+            Illisible::Contenu(format!("{ou} est illisible : {e}."))
+        })?;
         if self.base.is_none() {
-            self.base = v.get("base").and_then(|b| b.as_str()).filter(|b| !b.trim().is_empty()).map(str::to_string);
+            self.base = ecrite;
         }
         if !self.port_donne {
             if let Some(p) = v.get("port").and_then(|p| p.as_u64()).and_then(|p| u16::try_from(p).ok()) {
@@ -836,17 +913,12 @@ impl Options {
                 self.hote = h.trim().to_string();
             }
         }
+        Ok(())
     }
 
     /// Le port et l'ecoute seulement, pour un serveur lance a la main sans
-    /// `--port` ni `--hote` (voir `main`). Un fichier absent ou illisible
-    /// ne change rien : les defauts restent.
-    fn completer_reseau_depuis(&mut self, chemin: &std::path::Path) {
-        let Ok(texte) = std::fs::read_to_string(chemin) else { return };
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(texte.trim_start_matches('\u{feff}')) else {
-            eprintln!("[configuration] {} illisible — ignoree", chemin.display());
-            return;
-        };
+    /// `--port` ni `--hote` (voir `main`).
+    fn completer_reseau_depuis(&mut self, v: &Objet) {
         if let Some(p) = v.get("port").and_then(|p| p.as_u64()).and_then(|p| u16::try_from(p).ok()) {
             self.port = p;
         }
@@ -875,6 +947,8 @@ impl Options {
             service: false,
             installer_service: false,
             desinstaller_service: false,
+            verifier_configuration: false,
+            ecrire_configuration: false,
             port_donne: false,
             hote_donne: false,
         };
@@ -899,6 +973,14 @@ impl Options {
                 }
                 "--desinstaller-service" => {
                     o.desinstaller_service = true;
+                    i += 1;
+                }
+                "--verifier-configuration" => {
+                    o.verifier_configuration = true;
+                    i += 1;
+                }
+                "--ecrire-configuration" => {
+                    o.ecrire_configuration = true;
                     i += 1;
                 }
                 "--hote" => {

@@ -136,6 +136,18 @@ function enregistrer() {
   }
 }
 
+/**
+ * Pourquoi `poste.json` ne se lit pas (abîmé par une coupure, retouché à
+ * la main), ou `null`. Le miroir du navigateur ne le remplace pas : l'écran
+ * le dit et propose de régler le poste à nouveau (revue du 20/11/2026, G9).
+ */
+let illisible: string | null = null;
+const REGLAGE_ILLISIBLE = "REGLAGE_ILLISIBLE : ";
+
+export function reglageIllisible(): string | null {
+  return illisible;
+}
+
 export function etatReseau(): EtatReseau {
   return { ...etat };
 }
@@ -184,6 +196,7 @@ export async function synchroniserConfig(): Promise<EtatReseau> {
       source?: string;
       serveur_caisse?: string | null;
     }>("lire_config_reseau");
+    illisible = null;
 
     const mode: ModeReseau =
       c.mode === "poste" ? "poste" : c.mode === "monoposte" ? "monoposte" : "a_choisir";
@@ -210,7 +223,10 @@ export async function synchroniserConfig(): Promise<EtatReseau> {
   } catch (e) {
     // Pas de pont Tauri (aperçu, test) : on reste sur ce que le
     // navigateur avait. Échouer ici empêcherait l'application de
-    // s'ouvrir pour un réglage qui, en monoposte, ne sert à rien.
+    // s'ouvrir pour un réglage qui, en monoposte, ne sert à rien. Même
+    // chose pour un fichier tenu un instant par un antivirus.
+    const texte = String(e);
+    illisible = texte.startsWith(REGLAGE_ILLISIBLE) ? texte.slice(REGLAGE_ILLISIBLE.length) : null;
     console.error("Configuration réseau :", e);
   }
   return { ...etat };
@@ -242,6 +258,8 @@ export function definirServeur(mode: ModeReseau, serveur: string) {
   // elle-même et le jeton périmé survit au changement.
   const change = mode !== etat.mode || neuf !== etat.serveur;
   etat = { ...etat, mode, serveur: neuf };
+  // Le rôle vient d'être écrit dans un poste.json neuf.
+  illisible = null;
   if (change) {
     etat.jeton = null;
     etat.posteId = null;

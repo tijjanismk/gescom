@@ -212,6 +212,22 @@ struct Etat {
     configuration: String,
     /// Le port n'est pas dans la plage que les caisses joignent (D39).
     hors_plage: bool,
+    /// serveur.json existe mais ne se lit pas : le service refuse de
+    /// demarrer (G2), le bouton « Demarrer » n'y changera rien.
+    illisible: bool,
+}
+
+/// Le fichier existe, et ce n'est pas un objet JSON en UTF-8. Recopie
+/// courte de `gescom_noyau::fichier_reglage` : la fenetre ne depend pas
+/// du noyau.
+fn illisible(lecture: &std::io::Result<Vec<u8>>) -> bool {
+    match lecture {
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        Ok(octets) => !std::str::from_utf8(octets)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(t.trim_start_matches('\u{feff}')).ok())
+            .is_some_and(|v| v.is_object()),
+    }
 }
 
 fn hors_plage(port: u16) -> bool {
@@ -224,10 +240,12 @@ fn hors_plage(port: u16) -> bool {
 async fn chercher_serveur(webview: tauri::Webview) -> Result<Etat, String> {
     depuis_la_page_locale(&webview)?;
     let chemin = chemin_configuration();
-    let (reglage, trouve) = tauri::async_runtime::spawn_blocking(move || {
-        let r = lire_reglage(std::fs::read_to_string(&chemin).ok().as_deref());
+    let (reglage, trouve, abime) = tauri::async_runtime::spawn_blocking(move || {
+        let lecture = std::fs::read(&chemin);
+        let abime = illisible(&lecture);
+        let r = lire_reglage(lecture.ok().and_then(|o| String::from_utf8(o).ok()).as_deref());
         let t = trouver(&r);
-        (r, t)
+        (r, t, abime)
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -241,6 +259,7 @@ async fn chercher_serveur(webview: tauri::Webview) -> Result<Etat, String> {
             service: String::new(),
             configuration: chemin_configuration().display().to_string(),
             hors_plage: hors_plage(c.port),
+            illisible: abime,
         });
     }
     let service = tauri::async_runtime::spawn_blocking(etat_service).await.map_err(|e| e.to_string())?;
@@ -251,6 +270,7 @@ async fn chercher_serveur(webview: tauri::Webview) -> Result<Etat, String> {
         service: service.to_string(),
         configuration: chemin_configuration().display().to_string(),
         hors_plage: hors_plage(reglage.port),
+        illisible: abime,
     })
 }
 
@@ -320,6 +340,16 @@ mod tests {
         assert_eq!(lire_reglage(Some("{\"port\":40003,\"hote\":\"192.168.1.20\"}")).hote, "192.168.1.20");
         assert_eq!(lire_reglage(Some("{\"port\":0}")).port, PORT_DEFAUT);
         assert_eq!(lire_reglage(Some("{\"port\":70000}")).port, PORT_DEFAUT);
+    }
+
+    #[test]
+    fn un_reglage_illisible_se_dit_un_reglage_absent_non() {
+        assert!(!illisible(&Err(std::io::ErrorKind::NotFound.into())));
+        assert!(illisible(&Err(std::io::ErrorKind::PermissionDenied.into())));
+        assert!(!illisible(&Ok("\u{feff}{\"port\":40000}".into())));
+        for mauvais in [&b""[..], b"[1]", b"{\"base\": \"D:\\Gescom\"}", b"{\"base\": \"Donn\xe9es\"}"] {
+            assert!(illisible(&Ok(mauvais.to_vec())));
+        }
     }
 
     #[test]

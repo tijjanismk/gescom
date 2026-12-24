@@ -125,6 +125,17 @@ d'ouverture.
 **Si un fichier `C:\ProgramData\Gescom\serveur.json` existe déjà**, la
 page de configuration est sautée : l'ancienne configuration est gardée.
 
+**Si ce fichier ne se lit pas**, l'installeur s'arrête et le dit : rien
+n'a été changé. L'ouvrir au Bloc-notes et vérifier la ligne `base` :
+dans un chemin, écrire `/` au lieu de `\`. Puis **Enregistrer sous**,
+Encodage **UTF-8**, et relancer l'installeur.
+
+> **Attention à la base qu'on y écrit.** Jusqu'à Gescom Serveur 0.3.2, un
+> réglage illisible était ignoré, et le serveur ouvrait
+> `C:\ProgramData\Gescom\gescom.db`. Si ce fichier existe, les ventes
+> sont sans doute dedans : écrire
+> `"base": "C:/ProgramData/Gescom/gescom.db"`, pas l'ancien chemin.
+
 ## 4.2 Chaque caisse
 
 1. Lancer `Gescom_1.12.0_x64-setup.exe` sur le poste.
@@ -370,6 +381,11 @@ caisse, puis Équipe. Faire une sauvegarde avant.
 Au premier démarrage après une mise à jour, **le serveur adapte la base
 tout seul** (nouvelles colonnes, nouvelles tables). Sur PostgreSQL sous
 le compte limité, relancer la commande `--compte-limite` (chapitre 6).
+
+**Tout en une fois**, avec le script `mettre-a-jour-poste.ps1` rangé à
+côté des trois installeurs : il copie d'abord les données dans
+**Documents**, puis installe par-dessus. Rien n'est désinstallé : si
+Windows refuse un installeur, l'ancienne version reste en place.
 
 ---
 

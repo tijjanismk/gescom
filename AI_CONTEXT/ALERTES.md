@@ -18,6 +18,23 @@ semblent vivantes.
   verts, rouges et bleus pas passés au crible (rouge 600 et vert 600
   frôlent 4,5:1 sur blanc) ; ni clavier ni zoom 200 % vérifiés.
 
+## Trouvé le 24/12/2026 en faisant le lot 0 (D59), pas fait
+
+- **Une base réglée mais introuvable naît vide.** `serveur.json` se lit,
+  mais désigne un disque débranché ou un dossier renommé : le serveur crée
+  la base au lieu de le dire. Le script de mise à jour, lui, s'arrête.
+- **G11 reste** : sur un poste seul, `mettre-a-jour-poste.ps1` demande de
+  fermer Gescom alors que c'est son serveur, sans fenêtre, qui tourne.
+- `journal.annule_paiement_id` : colonne de `schema.sql` sans usage.
+- **Compiler la fenêtre fausse les tests du serveur.** `cargo test
+  --package gescom` recopie `binaires/gescom-serveur…exe`, souvent vieux
+  et livré, sur `target/debug/gescom-serveur.exe` : `routes`, `reprise`…
+  jugent alors l'ancien code, et ce programme-là ignore
+  `GESCOM_DONNEES` et `GESCOM_SERVEUR_JSON` : il ouvre les VRAIS dossiers
+  du poste. Tester le serveur avant la fenêtre ; sinon effacer ce fichier
+  et recompiler. Ne jamais lancer `target/debug/gescom-serveur.exe` à la
+  main après avoir compilé la fenêtre.
+
 ## Reporté le 28/10/2026 (décision du propriétaire)
 
 - **Deux dossiers n'ont pas chacun leur société.** `parametres_societe`

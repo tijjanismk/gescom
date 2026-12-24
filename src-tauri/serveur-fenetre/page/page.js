@@ -49,6 +49,13 @@ async function chercher() {
     $("detail").textContent = "Personne ne répond à l'adresse " + e.adresse + " de ce poste." +
       (e.hors_plage ? " Ce port n'est pas dans la plage 40000-40100 : les caisses ne le joindraient pas." : "");
     $("service").textContent = SERVICE[e.service] || SERVICE.inconnu;
+    if (e.illisible) {
+      $("titre").textContent = "Le réglage du serveur ne se lit pas";
+      $("detail").textContent = "Gescom Serveur refuse de démarrer : il servirait une base qui n'est pas la vôtre. " +
+        "Vos données ne sont pas touchées. Ouvrir ce fichier au Bloc-notes et vérifier la ligne « base » : " +
+        "écrire / au lieu de \\ dans le chemin, puis Enregistrer sous, Encodage UTF-8. Avant de changer ce chemin, lire la fin du journal " +
+        "(%ProgramData%\\Gescom\\serveur.log) : il dit quelle base servait jusqu'ici.";
+    }
     $("btn-demarrer").hidden = !(e.service === "arrete" || e.service === "inconnu");
     $("btn-reessayer").hidden = false;
     $("configuration").textContent = "Réglage lu : " + e.configuration;

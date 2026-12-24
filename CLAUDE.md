@@ -64,9 +64,10 @@ npx tsc --noEmit ; node --test src/lib/*.test.ts   # l'écran, dont le garde-fou
 - Un module porté a son fichier `noyau/tests/<lot>_base.rs` : des
   scénarios qui vérifient **stock, caisse et créance après le geste**,
   et un dernier test « tout passe le détecteur » (`base.auditer(true)`).
-- Toute colonne ajoutée va dans `persistance/schema.sql` **et** dans la
-  liste idempotente d'`amorcage.rs` ; `tests/schema_commun.rs` compare
-  les deux chemins et nomme ce qui manque.
+- Toute colonne ajoutée va dans `persistance/schema.sql`, dans la liste
+  idempotente d'`amorcage.rs` **et** dans `persistance/v2.rs` (les bases
+  SQLite déjà installées ne passent que par là) ;
+  `tests/schema_commun.rs` compare les deux chemins et nomme ce qui manque.
 
 ## Après une séance
 

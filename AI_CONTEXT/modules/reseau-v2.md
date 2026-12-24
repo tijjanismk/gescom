@@ -78,6 +78,9 @@ même permission que la sauvegarde (D9).
 
 ## Le rôle du poste (25/10/2026, D22/D24 révisés)
 
+Un `poste.json` qui existe mais ne se lit pas n'est jamais écrasé (D59) :
+l'écran le dit, et « Régler ce poste à nouveau » le garde, renommé.
+
 `poste.json` porte `mode` : `monoposte` (**ce poste garde la base** :
 serveur ici, `127.0.0.1:40000`, ou le port de la plage 40000-40100 retenu (D39)), `poste` (caisse d'un autre poste, à
 l'adresse saisie), `a_choisir` (fichier neuf ou illisible : la fenêtre
