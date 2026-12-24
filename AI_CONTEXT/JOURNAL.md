@@ -3606,3 +3606,15 @@ Branche `correctif/lot-0-pertes-de-donnees`, partie de `main` (1.13.2).
   serveur.
 - **Pas vu** : aucun installeur lancé, aucun service touché, cet écran
   dans la vraie fenêtre.
+
+## 24/12/2026 (suite) — le lot 1 : l'import d'articles (D60)
+
+Branche `correctif/lot-1-import-articles`, partie du lot 0.
+
+- Reproduit d'abord : `Nom;Unite;Prix` ramenait le facteur du sac de 50 à
+  1. Six scénarios sur huit échouaient avant la correction.
+- Trouvé en plus de la revue : sans colonne Unite, une seconde unité
+  « unité » naissait sur l'article ; « TVA 1 » valait 100 % ; un facteur,
+  une TVA ou un stock illisible prenait sa valeur par défaut sans le dire.
+- Les deux versions (`Base` et la fenêtre) partagent `lire_ligne` ; les
+  règles sont pures, dans `coeur/import_csv.rs`.

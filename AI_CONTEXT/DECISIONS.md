@@ -2424,3 +2424,28 @@ veut.
 
 **Pas pris** : le même refus pour `equipe.json` (il ne porte que des
 choses qu'on redemande à l'écran).
+
+## D60 — L'import d'articles refuse au lieu de deviner (24/12/2026)
+
+Le lot 1 de la revue générale (F2, F3, F4), demandé par le propriétaire.
+La revue disait quoi refuser ; les choix de détail :
+
+1. **Une colonne absente ou une cellule vide ne s'écrit pas** : facteur,
+   TVA et unité d'un article existant restent. Pourquoi : un fichier
+   `Nom;Unite;Prix` faisait passer le sac de 50 kg à 1 kg, et la vente
+   d'un sac ne sortait plus qu'un kilo.
+2. **Sans unité écrite, la ligne vise l'unité de base.** Avant, elle en
+   créait une seconde, « unité ».
+3. **Une unité nouvelle sur un article existant exige son facteur.**
+4. **« 600,00 » se lit 600**, alors que la revue proposait de refuser toute
+   virgule : des centimes nuls n'ont qu'une lecture, et un tableur les
+   écrit souvent. « 12,500 », « 12,5 », « -500 » se refusent.
+5. **« TVA % » : à partir de 1, un pourcentage.** « 1 » valait 100 %.
+   Au-delà de 100, refus.
+6. **Le stock ne se juge qu'à la création** : un export peut en porter un
+   négatif, et celui d'un article existant n'est pas lu.
+7. **Un export sans ses titres refuse le fichier entier** (plus de huit
+   colonnes remplies).
+
+**Pas pris** : F5, un fichier enregistré par Excel en Windows-1252
+(« Caf� moulu ») ; il se lit à l'écran, avant le serveur.

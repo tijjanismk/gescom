@@ -16,13 +16,20 @@
 //! Un article à plusieurs unités de vente sort sur PLUSIEURS lignes de
 //! même nom, une par unité, distinguées par la colonne `Facteur`. La
 //! première (facteur 1) crée l'article ; les suivantes ajoutent leurs
-//! unités. Sans en-tête, l'ordre v1.3 s'applique et `Facteur` vaut 1.
+//! unités. Sans en-tête, l'ordre v1.3 s'applique (huit colonnes au plus :
+//! au-delà, c'est un export sans ses titres, refusé en entier).
+//!
+//! **Une colonne absente ou une cellule vide ne s'écrit pas** (revue du
+//! 20/11/2026, F2) : l'article existant garde son facteur, sa TVA, son
+//! unité. Un nombre qui peut se lire de deux façons refuse sa ligne
+//! (F3). Les règles : `coeur::import_csv`.
 //!
 //! Attention : `Prix achat` et `Stock` appartiennent à l'ARTICLE, pas à l'unité :
 //! ils sont répétés sur chaque ligne à l'export et seule la première
 //! est lue à l'import. Modifier le stock sur une ligne de pack dans
 //! Excel n'a donc aucun effet.
 
+use crate::coeur::import_csv::{self, viser_unite, Unite};
 use crate::utils::maintenant_iso;
 
 // `Facteur` ajoutee en v1.4 : sans elle, un article a plusieurs unites
@@ -294,16 +301,76 @@ pub(crate) fn champ<'a>(
     ch.get(i).map(|s| s.trim())
 }
 
-/// « 12 500 », « 12500 », « 12.500 » -> 12500
-pub fn parser_montant(v: &str) -> Option<i64> {
-    let nettoye: String = v.chars()
-        .filter(|c| c.is_ascii_digit())
-        .collect();
-    if nettoye.is_empty() { None } else { nettoye.parse().ok() }
+/// Ce qu'une ligne du fichier dit, jugé avant toute écriture. `None` : la
+/// colonne manque ou la cellule est vide, on n'y touche pas.
+struct LigneLue {
+    prix: i64,
+    /// Vide : l'unité de base d'un article existant, « unité » pour un neuf.
+    unite: String,
+    facteur: Option<f64>,
+    prix_achat: Option<i64>,
+    tva: Option<f64>,
+    /// Jugé par l'appelant, à la CRÉATION seulement : le stock d'un article
+    /// existant n'est pas lu, et un export peut en porter un négatif.
+    stock: Result<f64, String>,
 }
 
-pub fn parser_decimal(v: &str) -> Option<f64> {
-    v.replace(',', ".").trim().parse().ok()
+/// Lit les nombres d'une ligne, ou rend le refus de la ligne. Partagé par
+/// les deux versions de l'import : une seule lecture, une seule règle.
+fn lire_ligne(
+    ch: &[String],
+    cols: &std::collections::HashMap<String, usize>,
+    num: usize,
+    nom: &str,
+) -> Result<LigneLue, String> {
+    let brut = |cle: &str, position: Option<usize>| champ(ch, cols, cle, position).unwrap_or("");
+    let refus = |colonne: &str, valeur: &str, e: String| {
+        format!("Ligne {num} « {nom} » : {colonne} « {valeur} » refusé ({e}). Ligne ignorée.")
+    };
+
+    let p = brut("prix", Some(3));
+    let prix = match import_csv::lire_montant(p) {
+        Ok(Some(n)) if n > 0 => n,
+        Ok(_) => return Err(format!("Ligne {num} « {nom} » : prix illisible ou nul (« {p} »)")),
+        Err(e) => return Err(refus("Prix", p, e)),
+    };
+    let f = brut("facteur", None);
+    let pa = brut("prixachat", Some(4));
+    let tv = brut("tva", Some(5));
+    let st = brut("stock", Some(7));
+    Ok(LigneLue {
+        prix,
+        unite: brut("unite", Some(2)).to_string(),
+        facteur: import_csv::lire_facteur(f).map_err(|e| refus("Facteur", f, e))?,
+        prix_achat: import_csv::lire_montant(pa).map_err(|e| refus("Prix achat", pa, e))?,
+        tva: import_csv::lire_taux(tv).map_err(|e| refus("TVA %", tv, e))?,
+        stock: import_csv::lire_decimal(st).map(|s| s.unwrap_or(0.0)).map_err(|e| refus("Stock", st, e)),
+    })
+}
+
+/// Un fichier sans ligne de titres qui a plus de colonnes que l'ordre
+/// v1.3 : un export dont on a effacé la première ligne (F4). Son
+/// `Facteur` décalerait tout ; on refuse le fichier entier.
+fn refuser_export_sans_titres(lignes: &[&str]) -> Result<(), String> {
+    for (i, ligne) in lignes.iter().enumerate() {
+        let n = import_csv::colonnes_remplies(&decouper(ligne));
+        if n > import_csv::COLONNES_SANS_TITRES {
+            return Err(format!(
+                "Le fichier n'a pas sa ligne de titres : la ligne {} a {} colonnes, et sans titres on n'en lit que {}. \
+                 Remettre en première ligne : {}. Rien n'a été importé.",
+                i + 1,
+                n,
+                import_csv::COLONNES_SANS_TITRES,
+                ENTETE
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Le refus d'une ligne dont l'unité ne se devine pas (`viser_unite`).
+fn refus_unite(num: usize, nom: &str, e: String) -> String {
+    format!("Ligne {num} « {nom} » : {e}. Ligne ignorée.")
 }
 
 /// Importe un catalogue.
@@ -342,6 +409,9 @@ pub fn importer_articles_csv(
         a_traiter.push(premiere);
     }
     a_traiter.extend(lignes);
+    if !a_entete {
+        refuser_export_sans_titres(&a_traiter)?;
+    }
 
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     let mut crees = 0;
@@ -368,39 +438,14 @@ pub fn importer_articles_csv(
             continue;
         }
 
-        let brut_prix = champ(&ch, &cols, "prix", Some(3)).unwrap_or("");
-        let prix = match parser_montant(brut_prix) {
-            Some(p) if p > 0 => p,
-            _ => {
-                erreurs.push(format!(
-                    "Ligne {} « {} » : prix illisible ou nul (« {} »)",
-                    num, nom, brut_prix));
-                continue;
-            }
+        let lue = match lire_ligne(&ch, &cols, num, nom) {
+            Ok(l) => l,
+            Err(e) => { erreurs.push(e); continue; }
         };
-
+        let prix = lue.prix;
         let categorie = champ(&ch, &cols, "categorie", Some(1)).unwrap_or("");
-        let unite = {
-            let u = champ(&ch, &cols, "unite", Some(2)).unwrap_or("");
-            if u.is_empty() { "unité" } else { u }
-        };
-
-        // Facteur absent (fichier v1.3) = 1.0 : l'unite est la base.
-        let facteur = champ(&ch, &cols, "facteur", None)
-            .and_then(parser_decimal)
-            .filter(|f| *f > 0.0)
-            .unwrap_or(1.0);
-
-        let prix_achat = champ(&ch, &cols, "prixachat", Some(4))
-            .and_then(parser_montant);
-        let tva = champ(&ch, &cols, "tva", Some(5))
-            .and_then(parser_decimal)
-            .map(|t| if t > 1.0 { t / 100.0 } else { t })
-            .unwrap_or(0.0);
         let code_barre = champ(&ch, &cols, "codebarre", Some(6))
             .filter(|s| !s.is_empty());
-        let stock = champ(&ch, &cols, "stock", Some(7))
-            .and_then(parser_decimal).unwrap_or(0.0);
 
         // D36, lot D.11 : « Suivre le stock », jugee AVANT toute ecriture
         // de la ligne (categorie comprise).
@@ -410,12 +455,12 @@ pub fn importer_articles_csv(
         };
 
         // Article existant ? On compare sur le nom, insensible a la casse.
-        let existant: Option<(String, i64)> = tx.query_row(
-            "SELECT id, gere_en_stock FROM article WHERE lower(nom) = lower(?1)",
-            rusqlite::params![nom], |r| Ok((r.get(0)?, r.get(1)?)),
+        let existant: Option<(String, i64, String)> = tx.query_row(
+            "SELECT id, gere_en_stock, unite_base FROM article WHERE lower(nom) = lower(?1)",
+            rusqlite::params![nom], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         ).ok();
         match (&existant, suivi) {
-            (Some((_, actuel)), Some(voulu)) if maj && (*actuel != 0) != voulu => {
+            (Some((_, actuel, _)), Some(voulu)) if maj && (*actuel != 0) != voulu => {
                 erreurs.push(refus_changement_suivi(num, nom, *actuel != 0));
                 continue;
             }
@@ -424,7 +469,29 @@ pub fn importer_articles_csv(
             // `parametres:modifier`, voir la version `Base`).
             _ => {}
         }
-        let existant = existant.map(|(id, _)| id);
+        // L'unite visee, et le stock d'un article neuf : juges avant toute
+        // ecriture, comme le reste.
+        let (existant, visee) = match existant {
+            Some((id, _, base)) if maj => {
+                let connues: Vec<String> = tx
+                    .prepare("SELECT libelle FROM unite_vente WHERE article_id = ?1 ORDER BY facteur")
+                    .and_then(|mut st| {
+                        let l = st.query_map(rusqlite::params![id], |r| r.get(0))?.collect();
+                        l
+                    })
+                    .map_err(|e| e.to_string())?;
+                match viser_unite(&connues, &base, &lue.unite, lue.facteur) {
+                    Ok(u) => (Some(id), Some(u)),
+                    Err(e) => { erreurs.push(refus_unite(num, nom, e)); continue; }
+                }
+            }
+            autre => (autre.map(|(id, ..)| id), None),
+        };
+        let stock = match (&existant, lue.stock) {
+            (Some(_), _) => 0.0,
+            (None, Ok(s)) => s,
+            (None, Err(e)) => { erreurs.push(e); continue; }
+        };
 
         // Categorie : creee si absente.
         let cat_id: Option<String> = if categorie.is_empty() {
@@ -454,9 +521,9 @@ pub fn importer_articles_csv(
                 tx.execute(
                     "UPDATE article SET categorie_id = COALESCE(?1, categorie_id),
                         dernier_prix_achat = COALESCE(?2, dernier_prix_achat),
-                        taux_tva_defaut = ?3, modifie_le = ?4
+                        taux_tva_defaut = COALESCE(?3, taux_tva_defaut), modifie_le = ?4
                      WHERE id = ?5",
-                    rusqlite::params![cat_id, prix_achat, tva, now, art_id],
+                    rusqlite::params![cat_id, lue.prix_achat, lue.tva, now, art_id],
                 ).map_err(|e| e.to_string())?;
 
                 if let Some(cb) = code_barre {
@@ -474,26 +541,31 @@ pub fn importer_articles_csv(
                 // silence : l'article a plusieurs unites sort sur
                 // plusieurs lignes de meme nom, et seule la premiere
                 // trouvait sa cible.
-                let touchees = tx.execute(
-                    "UPDATE unite_vente
-                     SET prix_reference = ?1, facteur = ?2,
-                         code_barre = COALESCE(?3, code_barre), modifie_le = ?4
-                     WHERE article_id = ?5 AND lower(libelle) = lower(?6)",
-                    rusqlite::params![prix, facteur, code_barre, now, art_id, unite],
-                ).unwrap_or(0);
-
-                if touchees == 0 {
-                    tx.execute(
-                        "INSERT INTO unite_vente
-                         (id, article_id, libelle, facteur, prix_reference,
-                          code_barre, actif,
-                          cree_le, modifie_le, cree_par, modifie_par, origine)
-                         VALUES (?1,?2,?3,?4,?5,?6,1,?7,?8,'import','import','import')",
-                        rusqlite::params![
-                            uuid::Uuid::new_v4().to_string(), art_id,
-                            unite, facteur, prix, code_barre, now, now
-                        ],
-                    ).map_err(|e| e.to_string())?;
+                match visee {
+                    Some(Unite::Nouvelle { libelle, facteur }) => {
+                        tx.execute(
+                            "INSERT INTO unite_vente
+                             (id, article_id, libelle, facteur, prix_reference,
+                              code_barre, actif,
+                              cree_le, modifie_le, cree_par, modifie_par, origine)
+                             VALUES (?1,?2,?3,?4,?5,?6,1,?7,?8,'import','import','import')",
+                            rusqlite::params![
+                                uuid::Uuid::new_v4().to_string(), art_id,
+                                libelle, facteur, prix, code_barre, now, now
+                            ],
+                        ).map_err(|e| e.to_string())?;
+                    }
+                    // Le facteur ne change que si la ligne en donne un (F2).
+                    Some(Unite::Connue { libelle, facteur }) => {
+                        tx.execute(
+                            "UPDATE unite_vente
+                             SET prix_reference = ?1, facteur = COALESCE(?2, facteur),
+                                 code_barre = COALESCE(?3, code_barre), modifie_le = ?4
+                             WHERE article_id = ?5 AND libelle = ?6",
+                            rusqlite::params![prix, facteur, code_barre, now, art_id, libelle],
+                        ).map_err(|e| e.to_string())?;
+                    }
+                    None => {}
                 }
 
                 majs += 1;
@@ -504,6 +576,8 @@ pub fn importer_articles_csv(
                 // D36 : suivi par defaut ; « non » le cree hors des
                 // ecrans de stock, et l'Historique le dit.
                 let suivre = suivi.unwrap_or(true);
+                let unite = if lue.unite.is_empty() { "unité" } else { lue.unite.as_str() };
+                let facteur = lue.facteur.unwrap_or(1.0);
                 tx.execute(
                     "INSERT INTO article
                      (id, nom, categorie_id, unite_base, gere_en_stock, attributs,
@@ -512,8 +586,8 @@ pub fn importer_articles_csv(
                       taux_tva_defaut)
                      VALUES (?1,?2,?3,?4,?10,'{}',?5,?6,1,?7,?8,'import','import','import',?9)",
                     rusqlite::params![
-                        art_id, nom, cat_id, unite, prix_achat, code_barre,
-                        now, now, tva, suivre as i64
+                        art_id, nom, cat_id, unite, lue.prix_achat, code_barre,
+                        now, now, lue.tva.unwrap_or(0.0), suivre as i64
                     ],
                 ).map_err(|e| e.to_string())?;
                 if !suivre {
@@ -822,6 +896,9 @@ pub fn importer_articles_csv_sur_base(
         a_traiter.push(premiere);
     }
     a_traiter.extend(lignes);
+    if !a_entete {
+        refuser_export_sans_titres(&a_traiter)?;
+    }
 
     let mut tx = base.transaction().map_err(|e| e.0)?;
     let mut crees = 0;
@@ -855,34 +932,24 @@ pub fn importer_articles_csv_sur_base(
         }
         let nom = nom.split_whitespace().collect::<Vec<_>>().join(" ");
         let nom = nom.as_str();
-        let brut_prix = champ(&ch, &cols, "prix", Some(3)).unwrap_or("");
-        let prix = match parser_montant(brut_prix) {
-            Some(p) if p > 0 => p,
-            _ => {
-                erreurs.push(format!("Ligne {} « {} » : prix illisible ou nul (« {} »)", num, nom, brut_prix));
+        let lue = match lire_ligne(&ch, &cols, num, nom) {
+            Ok(l) => l,
+            Err(e) => {
+                erreurs.push(e);
                 continue;
             }
         };
+        // `lue.tva` vide ou absente : un article cree prend le taux du
+        // dossier (D43), un article existant garde le sien.
+        let prix = lue.prix;
         let categorie = champ(&ch, &cols, "categorie", Some(1)).unwrap_or("");
-        let unite = {
-            let u = champ(&ch, &cols, "unite", Some(2)).unwrap_or("");
-            if u.is_empty() { "unité" } else { u }
-        };
-        let facteur = champ(&ch, &cols, "facteur", None).and_then(parser_decimal).filter(|f| *f > 0.0).unwrap_or(1.0);
-        let prix_achat = champ(&ch, &cols, "prixachat", Some(4)).and_then(parser_montant);
-        // Colonne vide ou absente : `None` — un article cree prend le taux
-        // du dossier (D43), un article existant garde le sien.
-        let tva = champ(&ch, &cols, "tva", Some(5))
-            .filter(|s| !s.is_empty())
-            .and_then(parser_decimal)
-            .map(|t| if t > 1.0 { t / 100.0 } else { t });
         let code_barre = champ(&ch, &cols, "codebarre", Some(6)).filter(|s| !s.is_empty()).map(|s| s.to_string());
-        let stock = champ(&ch, &cols, "stock", Some(7)).and_then(parser_decimal).unwrap_or(0.0);
         // D45 : « Seuil », par son nom seulement ; vide = celui du
         // dossier (ou celui que l'article a deja). Illisible : refusee.
         let seuil = match champ(&ch, &cols, "seuil", None).filter(|s| !s.is_empty()) {
             None => None,
-            Some(brut) => match parser_decimal(brut).ok_or_else(|| "illisible".to_string())
+            Some(brut) => match import_csv::lire_decimal(brut)
+                .and_then(|s| s.ok_or_else(|| "illisible".to_string()))
                 .and_then(|s| crate::coeur::stock::verifier_seuil(s).map(|_| s))
             {
                 Ok(s) => Some(s),
@@ -902,17 +969,6 @@ pub fn importer_articles_csv_sur_base(
                 continue;
             }
         };
-
-        // D44 : le meme article et la meme unite deux fois dans le fichier.
-        let cle_ligne = (normaliser_nom(nom), unite.to_lowercase());
-        if let Some(premiere) = vus.get(&cle_ligne) {
-            erreurs.push(format!(
-                "Ligne {} « {} » : même article et même unité que la ligne {} — doublon dans le fichier, ligne ignorée.",
-                num, nom, premiere
-            ));
-            continue;
-        }
-        vus.insert(cle_ligne, num);
 
         let existant = connus.get(&normaliser_nom(nom)).map(|c| (c.id.clone(), c.nom.clone(), c.gere_en_stock, c.actif));
         if let Some((_, nom_connu, _, false)) = &existant {
@@ -936,6 +992,57 @@ pub fn importer_articles_csv_sur_base(
             }
             _ => {}
         }
+
+        // L'unite visee, et le stock d'un article neuf : juges avant toute
+        // ecriture, comme le reste.
+        let visee = match &existant {
+            Some((id, ..)) if maj || cree_ici => {
+                let base_article = tx
+                    .lire_une("SELECT unite_base FROM article WHERE id = ?1", &parametres![id.clone()], |r| r.get::<String>(0))
+                    .map_err(|e| e.0)?
+                    .unwrap_or_default();
+                let connues = tx
+                    .lire_plusieurs(
+                        "SELECT libelle FROM unite_vente WHERE article_id = ?1 ORDER BY facteur",
+                        &parametres![id.clone()],
+                        |r| r.get::<String>(0),
+                    )
+                    .map_err(|e| e.0)?;
+                match viser_unite(&connues, &base_article, &lue.unite, lue.facteur) {
+                    Ok(u) => Some(u),
+                    Err(e) => {
+                        erreurs.push(refus_unite(num, nom, e));
+                        continue;
+                    }
+                }
+            }
+            _ => None,
+        };
+        let stock = match (&existant, lue.stock) {
+            (Some(_), _) => 0.0,
+            (None, Ok(s)) => s,
+            (None, Err(e)) => {
+                erreurs.push(e);
+                continue;
+            }
+        };
+
+        // D44 : le meme article et la meme unite deux fois dans le fichier.
+        // L'unite VISEE : une cellule vide et « kg » designent la meme.
+        let libelle_vise = match &visee {
+            Some(Unite::Connue { libelle, .. } | Unite::Nouvelle { libelle, .. }) => libelle.as_str(),
+            None if lue.unite.is_empty() => "unité",
+            None => lue.unite.as_str(),
+        };
+        let cle_ligne = (normaliser_nom(nom), libelle_vise.to_lowercase());
+        if let Some(premiere) = vus.get(&cle_ligne) {
+            erreurs.push(format!(
+                "Ligne {} « {} » : même article et même unité que la ligne {} — doublon dans le fichier, ligne ignorée.",
+                num, nom, premiere
+            ));
+            continue;
+        }
+        vus.insert(cle_ligne, num);
 
         // D44 : un code-barre deja porte par un AUTRE article.
         let code_pris = code_barre.as_ref().and_then(|cb| {
@@ -1002,7 +1109,7 @@ pub fn importer_articles_csv_sur_base(
                         seuil_alerte = COALESCE(CAST(?6 AS DOUBLE PRECISION), seuil_alerte),
                         modifie_le = ?4
                      WHERE id = ?5",
-                    &parametres![cat_id, prix_achat, tva, now.clone(), art_id.clone(), seuil],
+                    &parametres![cat_id, lue.prix_achat, lue.tva, now.clone(), art_id.clone(), seuil],
                 )
                 .map_err(|e| e.0)?;
                 if let Some(ref cb) = code_barre {
@@ -1014,24 +1121,29 @@ pub fn importer_articles_csv_sur_base(
                     codes.insert(cb.clone(), art_id.clone());
                 }
                 // Une unite absente est CREEE, pas ignoree.
-                let touchees = tx
-                    .executer(
-                        "UPDATE unite_vente
-                         SET prix_reference = ?1, facteur = ?2,
-                             code_barre = COALESCE(CAST(?3 AS TEXT), code_barre), modifie_le = ?4
-                         WHERE article_id = ?5 AND LOWER(libelle) = LOWER(?6)",
-                        &parametres![prix, facteur, code_barre.clone(), now.clone(), art_id.clone(), unite],
-                    )
-                    .map_err(|e| e.0)?;
-                if touchees == 0 {
-                    tx.executer(
-                        "INSERT INTO unite_vente
-                         (id, article_id, libelle, facteur, prix_reference, code_barre, actif,
-                          cree_le, modifie_le, cree_par, modifie_par, origine)
-                         VALUES (?1,?2,?3,?4,?5,CAST(?6 AS TEXT),1,?7,?7,'import','import','import')",
-                        &parametres![uuid::Uuid::new_v4().to_string(), art_id, unite, facteur, prix, code_barre, now.clone()],
-                    )
-                    .map_err(|e| e.0)?;
+                match visee {
+                    Some(Unite::Nouvelle { libelle, facteur }) => {
+                        tx.executer(
+                            "INSERT INTO unite_vente
+                             (id, article_id, libelle, facteur, prix_reference, code_barre, actif,
+                              cree_le, modifie_le, cree_par, modifie_par, origine)
+                             VALUES (?1,?2,?3,?4,?5,CAST(?6 AS TEXT),1,?7,?7,'import','import','import')",
+                            &parametres![uuid::Uuid::new_v4().to_string(), art_id, libelle, facteur, prix, code_barre, now.clone()],
+                        )
+                        .map_err(|e| e.0)?;
+                    }
+                    // Le facteur ne change que si la ligne en donne un (F2).
+                    Some(Unite::Connue { libelle, facteur }) => {
+                        tx.executer(
+                            "UPDATE unite_vente
+                             SET prix_reference = ?1, facteur = COALESCE(CAST(?2 AS DOUBLE PRECISION), facteur),
+                                 code_barre = COALESCE(CAST(?3 AS TEXT), code_barre), modifie_le = ?4
+                             WHERE article_id = ?5 AND libelle = ?6",
+                            &parametres![prix, facteur, code_barre, now.clone(), art_id, libelle],
+                        )
+                        .map_err(|e| e.0)?;
+                    }
+                    None => {}
                 }
                 if !cree_ici {
                     majs += 1;
@@ -1042,6 +1154,8 @@ pub fn importer_articles_csv_sur_base(
                 // D36 : suivi par defaut ; « non » le cree hors des
                 // ecrans de stock, et l'Historique le dit.
                 let suivre = suivi.unwrap_or(true);
+                let unite = if lue.unite.is_empty() { "unité" } else { lue.unite.as_str() };
+                let facteur = lue.facteur.unwrap_or(1.0);
                 tx.executer(
                     "INSERT INTO article
                      (id, nom, categorie_id, unite_base, gere_en_stock, attributs,
@@ -1049,8 +1163,8 @@ pub fn importer_articles_csv_sur_base(
                       cree_le, modifie_le, cree_par, modifie_par, origine, taux_tva_defaut, seuil_alerte)
                      VALUES (?1,?2,CAST(?3 AS TEXT),?4,?9,'{}',CAST(?5 AS BIGINT),CAST(?6 AS TEXT),1,?7,?7,'import','import','import',?8,CAST(?10 AS DOUBLE PRECISION))",
                     &parametres![
-                        art_id.clone(), nom, cat_id, unite, prix_achat, code_barre.clone(), now.clone(),
-                        tva.unwrap_or(tva_du_dossier), suivre as i64, seuil
+                        art_id.clone(), nom, cat_id, unite, lue.prix_achat, code_barre.clone(), now.clone(),
+                        lue.tva.unwrap_or(tva_du_dossier), suivre as i64, seuil
                     ],
                 )
                 .map_err(|e| e.0)?;

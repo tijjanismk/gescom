@@ -30,7 +30,10 @@ et `lire_stock_article_depots` *(jamais appelées)*.
 qu'elle soit) se lit par ses noms seulement : colonne inconnue, en
 double, ou `Nom`/`Prix` manquante → tout le fichier refusé, rien
 d'écrit (`catalogue_csv::lire_entete`, 01/11/2026 ; même règle pour les
-fournisseurs, `Nom` exigé). Sans en-tête, l'ordre v1.3.
+fournisseurs, `Nom` exigé). Sans en-tête, l'ordre v1.3, huit colonnes au
+plus : au-delà, un export sans ses titres, tout le fichier refusé (D60).
+Une colonne absente ou une cellule vide ne s'écrit pas ; les nombres se
+jugent dans `coeur::import_csv`, par `lire_ligne`, commune aux deux versions.
 
 **codebarre.rs** — `generer_code_barre`,
 `generer_codes_barres_manquants`, `definir_code_barre`,

@@ -116,8 +116,17 @@ Sachets;;paquet;100;;;;;non`}
               non. Vide, un nouvel article suit son stock. Une autre valeur
               rejette la ligne, comme une valeur qui changerait le réglage
               d'un article déjà présent : cela se fait dans Articles</li>
-            <li>· Les prix acceptent les espaces et les points :
-              « 12 500 » et « 12.500 » donnent 12500</li>
+            <li>· Les prix sont en francs entiers : « 12500 », « 12 500 » et
+              « 12.500 » donnent 12500. Un prix qui peut se lire de deux
+              façons (« 12,500 ») ou négatif refuse sa ligne</li>
+            <li>· Une colonne absente ou une cellule vide ne change rien à
+              un article déjà présent</li>
+            <li>· <strong>Facteur</strong> (facultative) : combien d'unités
+              de base contient l'unité de la ligne (50 pour un sac de
+              50 kg). Obligatoire pour ajouter une unité à un article déjà
+              présent</li>
+            <li>· Garder la première ligne, celle des titres : un export
+              sans ses titres est refusé</li>
             <li>· Une catégorie inconnue est créée automatiquement</li>
             <li>· Un article de même nom est mis à jour, jamais dupliqué —
               sans tenir compte des majuscules ni des espaces en trop

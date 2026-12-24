@@ -19,10 +19,6 @@ pub fn exporter_articles_csv(
 pub use gescom_noyau::catalogue_csv::decouper;
 #[allow(unused_imports)]
 pub use gescom_noyau::catalogue_csv::normaliser_entete;
-#[allow(unused_imports)]
-pub use gescom_noyau::catalogue_csv::parser_montant;
-#[allow(unused_imports)]
-pub use gescom_noyau::catalogue_csv::parser_decimal;
 #[tauri::command]
 pub fn importer_articles_csv(
     etat: State<EtatApp>,

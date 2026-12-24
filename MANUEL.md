@@ -851,7 +851,17 @@ Sucre;Alimentaire;kg;1500;1200;18;;50;oui
 Recharge 1000;Services;unite;1000;950;;;;non
 ```
 
-Seuls le **nom** et le **prix** sont obligatoires. **Suivre le stock**
+Seuls le **nom** et le **prix** sont obligatoires. **Une colonne absente
+ou une cellule vide ne change rien** à un article qui existe : un fichier
+`Nom;Unite;Prix` ne met à jour que les prix. Pour ajouter une unité à un
+article (un sac de 50 kg), la colonne **Facteur** dit combien d'unités de
+base elle contient (50).
+
+Les prix sont en francs entiers : `12500`, `12 500` ou `12.500`. Un prix
+négatif, ou qui peut se lire de deux façons (`12,500`), refuse sa ligne.
+**Garder la ligne des titres** : un export dont on l'a effacée est refusé.
+
+ **Suivre le stock**
 (oui / non) est facultatif : vide, un nouvel article suit son stock.
 L'import ne change pas ce réglage sur un article qui existe déjà. Une catégorie
 inconnue est créée. Une **TVA vide** laisse son taux à un article qui

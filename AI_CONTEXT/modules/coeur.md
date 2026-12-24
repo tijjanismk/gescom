@@ -118,6 +118,14 @@ toujours la sortie. Ne pas les remplacer par des codes.
   versions de `catalogue_csv::importer_articles_csv`. L'en-tête du
   fichier, lui, se juge dans `catalogue_csv::lire_entete` (01/11/2026).
 
+### import_csv.rs (D60)
+- `lire_montant`, `lire_decimal`, `lire_facteur`, `lire_taux` —
+  `Result<Option<_>, String>` : vide → `None`, ambigu ou négatif → refus.
+- `viser_unite(connues, base, demandée, facteur) -> Result<Unite, String>` :
+  l'unité d'un article existant ; sans unité écrite, celle de base ; une
+  nouvelle exige son facteur.
+- `colonnes_remplies`, `COLONNES_SANS_TITRES` (8).
+
 ### tiers.rs
 - `code_client_suivant`, `FOURNISSEUR_DIVERS`,
   `verifier_achat_sans_fournisseur`, `refuser_si_fournisseur_divers`,
