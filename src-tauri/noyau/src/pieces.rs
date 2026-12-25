@@ -316,6 +316,16 @@ pub struct LignePieceInput {
     pub taux_tva: f64,
 }
 
+/// D68 : pas de TVA sur une piece client quand la boutique l'a coupee.
+/// L'avoir fait exception : il rend la TVA d'une vente d'avant.
+fn verifier_tva_piece(boutique: Option<i64>, type_piece: &str, lignes: &[LignePieceInput]) -> Result<(), String> {
+    use crate::coeur::tva::{exiger_sans_tva, TAUX_A_ZERO};
+    if type_piece == "avoir_client" {
+        return Ok(());
+    }
+    lignes.iter().try_for_each(|l| exiger_sans_tva(boutique, l.taux_tva, TAUX_A_ZERO))
+}
+
 /// D27 : quantite positive, prix positif ou nul, remise entre 0 et 100.
 /// Une piece sans ligne reste permise (avoir accorde, K7).
 fn verifier_lignes_piece(lignes: &[LignePieceInput]) -> Result<(), String> {
@@ -365,6 +375,7 @@ pub fn creer_piece_sur(
     date_piece: Option<String>,
 ) -> Result<serde_json::Value, String> {
     verifier_lignes_piece(&lignes)?;
+    verifier_tva_piece(crate::assistant::tva_boutique(conn), &type_piece, &lignes)?;
     let auteur = crate::argent::id_utilisateur_courant_pub(&conn);
     let depot = depot_de_piece(&conn, depot_id);
     let now = maintenant_iso();
@@ -2861,6 +2872,7 @@ pub fn creer_piece_colonnes_sur_base(
     date_piece: Option<String>,
 ) -> Result<serde_json::Value, String> {
     verifier_lignes_piece(&lignes)?;
+    verifier_tva_piece(crate::assistant::tva_boutique_sur(base), &type_piece, &lignes)?;
     let colonnes = colonnes.map(|c| crate::coeur::documents::valider_colonnes(&c)).transpose()?;
     let dossier = base.dossier().to_string();
     let auteur = id_utilisateur_courant_sur(base);

@@ -2618,3 +2618,32 @@ Le lot 6 de la revue générale (G3, G5, H3).
 fichier, et la version livrée de Tauri (2.11.5) refuse toute commande à une
 page qui n'est pas celle de l'application. À revérifier si l'on déclare un
 jour une permission `remote`.
+
+## D68 — « Non, pas de TVA » la coupe vraiment (25/12/2026)
+
+**Signalé puis tranché par le propriétaire le 25/12/2026** : « meme si
+desactive c'est repris sur les vente pos » ; à la question « Non doit-il
+couper la TVA sur toutes les nouvelles ventes ? » : « Oui, partout ».
+Change D43 (point 5), où la réponse ne fixait que le taux des nouveaux
+articles : le comptoir suivait toujours l'article.
+
+1. **« Non »** : aucune TVA sur une nouvelle vente ni une nouvelle pièce
+   client, quel que soit le taux de l'article. Règle pure :
+   `coeur::tva::taux_applique`, appliquée à la lecture du catalogue
+   (`lire_articles_avec_unites`) et au prix de référence (`unites`), sinon
+   la coupure passerait pour une remise de 15 %.
+2. **« Oui », ou pas encore de réponse** : chaque article suit son taux.
+   Une boutique qui n'a jamais répondu ne perd donc pas sa TVA.
+3. **Le serveur refuse une ligne taxée** quand la réponse est « Non »
+   (panier ouvert avant, taux tapé à la main). L'avoir client fait
+   exception, il rend la TVA d'une vente d'avant ; un document déjà fait
+   se valide et se convertit avec la sienne. Les achats ne sont pas
+   concernés : c'est la TVA du fournisseur.
+4. **La réponse est celle du dossier** ; le taux des articles n'est pas
+   réécrit, il revient si la boutique repasse à « Oui ».
+5. **Paramètres → Société ne répond plus « Non »** en enregistrant le fond
+   de caisse, et recliquer sur « Non » permet de remettre les articles à 0.
+
+**À vérifier à la mise à jour** : une boutique qui taxe par article et
+dont la réponse est « Non » (l'écran Société l'écrivait en silence)
+cessera de facturer la TVA. Répondre « Oui, 18 % » avant de vendre.

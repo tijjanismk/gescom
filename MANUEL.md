@@ -102,10 +102,13 @@ fond de caisse habituel et le seuil d'alerte des articles), **TVA**,
 Dossiers (les dates), Utilisateurs.
 
 **Changer l'état de la TVA.** Paramètres → TVA, en tête : « La boutique
-facture-t-elle la TVA ? » — Non, ou Oui 18 %. Gescom demande alors ce
-que deviennent les articles déjà au catalogue : **seulement les
-nouveaux** prennent le taux, ou **aussi tous les articles existants**
-(en une fois, noté à l'Historique). Avec plusieurs dossiers, l'écran
+facture-t-elle la TVA ? » — Non, ou Oui 18 %. **« Non » coupe la TVA de
+toutes les nouvelles ventes et pièces client**, même pour un article qui
+porte un taux ; ce qui est déjà vendu ou facturé ne change pas. Pour
+taxer quelques articles seulement, répondre « Oui, 18 % » et mettre les
+autres à 0 dans la liste. Gescom demande aussi ce que deviennent les
+articles déjà au catalogue : ils **gardent leur taux**, ou **tous
+prennent** celui de la boutique (en une fois, noté à l'Historique). Avec plusieurs dossiers, l'écran
 rappelle que les articles sont communs à tous. Un article à part
 (exonéré, 5 %…) se règle ensuite dans la liste en dessous.
 

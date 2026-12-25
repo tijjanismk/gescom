@@ -139,6 +139,7 @@ pub fn lire_articles_avec_unites(
             .map_err(|e| e.to_string())?,
     };
 
+    let boutique = crate::assistant::tva_boutique(conn);
     let mut stmt = conn
         .prepare(
             "SELECT a.id, a.nom, a.unite_base, a.dernier_prix_achat,
@@ -185,8 +186,9 @@ pub fn lire_articles_avec_unites(
                 let mut art = json!({
                     "id": art_id, "nom": art_nom,
                     "unite_base": unite_base, "stock": stock,
-                    // Source unique du taux : la fiche article (Parametres -> TVA).
-                    "taux_tva_defaut": taux_tva,
+                    // Le taux de l'article, coupe si la boutique ne
+                    // facture pas la TVA (D68).
+                    "taux_tva_defaut": crate::coeur::tva::taux_applique(boutique, taux_tva),
                     // D58 : la colonne Reference de la saisie.
                     "reference": reference,
                     "unites": [unite],
@@ -350,6 +352,7 @@ pub fn lire_articles_avec_unites_sur(
     depot_id: Option<String>,
 ) -> Result<Vec<Value>, String> {
     let est_patron = voir_prix_achat;
+    let boutique = crate::assistant::tva_boutique_sur(base);
     let depot_id = depot_a_servir(base, depot_id).map_err(|e| e.0)?;
     let dossier = base.dossier().to_string();
 
@@ -405,7 +408,7 @@ pub fn lire_articles_avec_unites_sur(
             let mut art = json!({
                 "id": art_id, "nom": art_nom,
                 "unite_base": unite_base, "stock": stock,
-                "taux_tva_defaut": taux_tva,
+                "taux_tva_defaut": crate::coeur::tva::taux_applique(boutique, taux_tva),
                 // D58 : la colonne Reference de la saisie.
                 "reference": reference,
                 "unites": [unite],

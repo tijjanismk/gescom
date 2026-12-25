@@ -3676,3 +3676,9 @@ Branche `correctif/lot-6-html`, partie du lot 5.
 - Vu dans un navigateur : la console avec un poste piégé, ses deux boutons,
   un script ajouté de force (bloqué), un ticket piégé, une facture normale.
 - **Pas vu** : une impression dans la vraie fenêtre.
+
+## 25/12/2026 — la TVA coupée revenait au comptoir (D68)
+
+Branche `correctif/tva-boutique`, partie du lot 6. Le propriétaire avait
+répondu « Non », le comptoir ajoutait encore 18 % : le réglage ne touchait
+que les nouveaux articles. **Pas vu** : l'écran, dans la vraie fenêtre.

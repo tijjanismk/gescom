@@ -11,6 +11,28 @@
 //! ligne de vente. Sa quantite compte pourtant dans le cumul de la
 //! ligne — elle est bien revenue.
 
+// ---- La boutique facture-t-elle la TVA ? (D68) ----
+
+/// Le taux qui s'applique a une NOUVELLE vente ou piece client. `boutique`
+/// est la reponse de la boutique, en pourcent : « Non » (0) coupe la TVA
+/// de tous les articles ; « Oui », ou pas encore de reponse, laisse a
+/// chaque article le sien.
+pub fn taux_applique(boutique: Option<i64>, taux_article: f64) -> f64 {
+    if boutique == Some(0) { 0.0 } else { taux_article }
+}
+
+/// Une ligne taxee ne passe pas quand la boutique a repondu « Non » : un
+/// panier ouvert avant la coupure, ou un taux tape a la main.
+pub fn exiger_sans_tva(boutique: Option<i64>, taux: f64, que_faire: &str) -> Result<(), String> {
+    if boutique == Some(0) && taux > 0.0 {
+        return Err(format!("La boutique ne facture pas la TVA (Paramètres → TVA) : {que_faire}"));
+    }
+    Ok(())
+}
+
+pub const VIDER_LE_PANIER: &str = "vider le panier et reprendre la vente, le prix sera sans TVA.";
+pub const TAUX_A_ZERO: &str = "mettre la TVA de chaque ligne à 0.";
+
 /// La TVA que rend chaque retour d'une ligne, dans l'ordre des retours.
 ///
 /// Cumulee : apres chaque retour, la TVA rendue depuis le debut vaut

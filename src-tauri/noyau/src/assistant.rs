@@ -101,10 +101,27 @@ fn lire_config(acces: &mut impl Acces, cle: &str) -> Option<String> {
         .flatten()
 }
 
+/// La reponse de la boutique a « facture-t-elle la TVA ? », en pourcent ;
+/// `None` tant qu'elle n'a pas repondu (D68 : `coeur::tva::taux_applique`).
+pub fn tva_boutique_sur(acces: &mut impl Acces) -> Option<i64> {
+    let dossier = acces.dossier().to_string();
+    lire_config(acces, &cle_tva(&dossier)).and_then(|v| v.parse().ok())
+}
+
+/// La meme, version fenetre : la societe d'origine, la seule qu'elle sert.
+pub fn tva_boutique(conn: &rusqlite::Connection) -> Option<i64> {
+    conn.query_row(
+        "SELECT valeur FROM config_app WHERE cle = ?1",
+        rusqlite::params![cle_tva(crate::dossiers::DOSSIER_DEFAUT)],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .and_then(|v| v.parse().ok())
+}
+
 /// Le taux de TVA par defaut du dossier, en pourcent (0 si rien).
 pub fn tva_par_defaut_pct_sur(acces: &mut impl Acces) -> i64 {
-    let dossier = acces.dossier().to_string();
-    lire_config(acces, &cle_tva(&dossier)).and_then(|v| v.parse().ok()).unwrap_or(0)
+    tva_boutique_sur(acces).unwrap_or(0)
 }
 
 /// Le taux que prend un article NOUVEAU, en fraction (0.18), comme
@@ -149,9 +166,21 @@ pub fn lire_reglages_dossier_sur(base: &mut Base) -> Result<serde_json::Value, S
     };
     let articles = compter(base, "SELECT COUNT(*) FROM article WHERE actif = 1")?;
     let dossiers = compter(base, "SELECT COUNT(*) FROM dossier WHERE clos = 0")?;
-    let tva_pct = tva_par_defaut_pct_sur(base);
+    let reponse = tva_boutique_sur(base);
+    let tva_pct = reponse.unwrap_or(0);
+    // D68 : ceux que la boutique peut encore mettre a son taux.
+    let autre_taux = base
+        .lire_une(
+            "SELECT COUNT(*) FROM article WHERE actif = 1 AND ABS(COALESCE(taux_tva_defaut, 0.0) - CAST(?1 AS DOUBLE PRECISION)) > 0.0001",
+            &parametres![tva_pct as f64 / 100.0],
+            |r| r.get::<i64>(0),
+        )
+        .map_err(|e| e.0)?
+        .unwrap_or(0);
     Ok(serde_json::json!({
         "tva_pct": tva_pct,
+        "tva_repondue": reponse.is_some(),
+        "nb_autre_taux": autre_taux,
         "fond_caisse": fond_habituel_sur(base),
         "seuil_defaut": seuil_defaut_sur(base),
         "taux_proposes": regles::TAUX_TVA_PROPOSES,
@@ -162,7 +191,8 @@ pub fn lire_reglages_dossier_sur(base: &mut Base) -> Result<serde_json::Value, S
 
 /// D43, complete le 28/10/2026 (le proprietaire : « on doit pouvoir
 /// changer l'etat de la TVA dans l'app ») — la boutique facture-t-elle
-/// la TVA ? Le taux des NOUVEAUX articles change ; avec
+/// la TVA ? « Non » la coupe sur toute nouvelle vente (D68). Le taux des
+/// NOUVEAUX articles change ; avec
 /// `appliquer_aux_articles`, tous les articles actifs prennent aussi ce
 /// taux, dans la MEME transaction (l'ancien « Appliquer a tous » de
 /// l'onglet TVA envoyait une commande par article : une coupure au
@@ -227,8 +257,13 @@ pub fn definir_reglages_dossier_sur(
     let dossier = base.dossier().to_string();
     let avant = lire_reglages_dossier_sur(base)?;
     let auteur = crate::argent::id_utilisateur_courant_sur(base);
+    // D68 : « Non » coupe la TVA. Cet ecran renvoie le taux avec le fond
+    // de caisse : il ne repond pas a la place de la boutique.
+    let repondue = tva_boutique_sur(base).is_some();
     let mut tx = base.transaction().map_err(|e| e.0)?;
-    ecrire_config(&mut tx, &cle_tva(&dossier), &tva_pct.to_string())?;
+    if repondue || tva_pct != 0 {
+        ecrire_config(&mut tx, &cle_tva(&dossier), &tva_pct.to_string())?;
+    }
     ecrire_config(&mut tx, &cle_fond(&dossier), &fond_caisse.to_string())?;
     if let Some(s) = seuil_defaut {
         ecrire_config(&mut tx, &cle_seuil(&dossier), &s.to_string())?;
