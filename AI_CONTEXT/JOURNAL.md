@@ -3618,3 +3618,14 @@ Branche `correctif/lot-1-import-articles`, partie du lot 0.
   une TVA ou un stock illisible prenait sa valeur par défaut sans le dire.
 - Les deux versions (`Base` et la fenêtre) partagent `lire_ligne` ; les
   règles sont pures, dans `coeur/import_csv.rs`.
+
+## 24/12/2026 (suite) — le lot 2 : les statuts (D61)
+
+Branche `correctif/lot-2-etats`, partie du lot 1.
+
+- Quinze scénarios sur seize échouaient avant la correction : les neuf
+  défauts de la revue, et trois voisins (règlement annulé puis chèque
+  rejeté, chèque rejeté sur une vente close, avoir fournisseur annulé).
+- L'écran Pièces ne propose plus « Annuler » là où le serveur refuserait
+  toujours : facture fournisseur sans bon, avoir fournisseur.
+- **Pas vu** : les écrans Pièces, Chèques et Caisse dans la vraie fenêtre.

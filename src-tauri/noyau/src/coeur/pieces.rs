@@ -87,12 +87,30 @@ pub fn peut_livrer(type_piece: &str, statut: &str) -> Result<(), String> {
 /// `Ok(true)` : le changement ÉMET un bon — la marchandise bouge, le
 /// bon naît entièrement livré. `Ok(false)` : un changement ordinaire.
 /// `Err` : refusé, et pourquoi.
+///
+/// À la main, une pièce ne va qu'entre brouillon, émis et accepté. Les
+/// autres statuts sont la CONSÉQUENCE d'un geste (annuler, encaisser,
+/// transférer) qui bouge aussi le stock ou l'argent : les poser seuls
+/// laissait un bon « annulé » dont la marchandise restait sortie, ou une
+/// facture « payée » sans un franc (revue du 20/11/2026, B9).
 pub fn changement_de_statut(type_piece: &str, de: &str, vers: &str) -> Result<bool, String> {
     if de == vers {
         return Ok(false);
     }
     if est_close(de) {
         return Err(format!("Pièce {de} — son statut ne change plus."));
+    }
+    match vers {
+        "brouillon" | "emis" | "accepte" => {}
+        "annule" => return Err("Une pièce s'annule par « Annuler » : le stock et l'argent suivent.".to_string()),
+        "paye" => return Err("Une facture devient payée quand elle est réglée, pas en changeant son statut.".to_string()),
+        "validee" | "transfere" => {
+            return Err(format!("Le statut « {vers} » vient de la facturation, il ne se pose pas à la main."))
+        }
+        autre => return Err(format!("Statut inconnu : {autre}")),
+    }
+    if est_engageante(type_piece) && vers == "brouillon" {
+        return Err("Pièce émise et numérotée — elle ne revient pas en brouillon. Pour corriger, émettre un avoir.".to_string());
     }
     if constate_le_stock(type_piece) {
         if de == "brouillon" && vers == "emis" {
@@ -236,6 +254,63 @@ pub fn peut_annuler(
     // courante, préférable à un trou dans la numérotation.
     let _ = type_piece;
     Ok(())
+}
+
+/// Annuler une pièce qui a elle-même fait bouger le stock laisserait la
+/// marchandise d'un côté et le papier de l'autre : la dette partait, les
+/// cent sacs restaient (revue du 20/11/2026, B1). Un BON n'est pas
+/// concerné : son annulation ramène la marchandise.
+pub fn refuser_si_stock_bouge(type_piece: &str, a_bouge: bool) -> Result<(), String> {
+    if !a_bouge || constate_le_stock(type_piece) {
+        return Ok(());
+    }
+    Err(match type_piece {
+        "facture_fournisseur" => "La marchandise de cette facture est entrée en stock : l'annuler seule l'y laisserait \
+                                  sans la devoir. Utiliser « Annuler par un avoir fournisseur »."
+            .to_string(),
+        "avoir_fournisseur" => "La marchandise de cet avoir est repartie chez le fournisseur : l'annuler ne la ferait \
+                                pas revenir. S'il la rend, saisir un achat."
+            .to_string(),
+        _ => "Cette pièce a fait bouger le stock. Émettre un avoir.".to_string(),
+    })
+}
+
+/// La pièce annulée était née d'une autre : celle-ci redevient-elle
+/// utilisable ? Oui si elle n'a plus aucun descendant. Sans cela, un bon
+/// dont on annulait la facture restait « transféré », ni facturable ni
+/// annulable, alors que le refus dit justement d'annuler la facture
+/// d'abord (B3).
+pub fn source_a_rouvrir(statut_source: &str, a_un_descendant: bool) -> bool {
+    statut_source == "transfere" && !a_un_descendant
+}
+
+/// Figer une facture (« validée ») : seulement la facture d'une vente,
+/// pas encore réglée. Posé sur n'importe quelle pièce, ce statut faisait
+/// revenir une facture payée dans les impayés (C4).
+pub fn peut_figer(type_piece: &str, statut: &str, a_une_vente: bool) -> Result<(), String> {
+    if type_piece != "facture" {
+        return Err("Seule une facture se valide.".to_string());
+    }
+    match statut {
+        "brouillon" | "emis" => {}
+        "validee" => return Err("Facture déjà validée".to_string()),
+        "paye" => return Err("Facture déjà payée : il n'y a plus rien à valider.".to_string()),
+        autre => return Err(format!("Facture en statut « {autre} » : elle ne se valide plus.")),
+    }
+    if !a_une_vente {
+        return Err("Cette facture n'a encore rien vendu : passer par « Valider la facture ».".to_string());
+    }
+    Ok(())
+}
+
+/// Rendre de la marchandise sur une facture fournisseur : il faut qu'elle
+/// soit entrée. Un brouillon n'a fait entrer ni stock ni dette (I3).
+pub fn peut_retourner_au_fournisseur(statut_facture: &str) -> Result<(), String> {
+    match statut_facture {
+        "brouillon" => Err("Cette facture est encore en brouillon : rien n'est entré, il n'y a rien à rendre.".to_string()),
+        "annule" => Err("Cette facture est annulée : sa marchandise est déjà repartie.".to_string()),
+        _ => Ok(()),
+    }
 }
 
 /// Ce que les retours ont fait d'une facture — le second axe de la
@@ -521,6 +596,37 @@ mod tests_bons {
         assert_eq!(changement_de_statut("devis", "emis", "accepte"), Ok(false));
         assert!(changement_de_statut("devis", "annule", "emis").is_err());
         assert_eq!(changement_de_statut("bon_livraison", "emis", "emis"), Ok(false));
+    }
+
+    #[test]
+    fn un_statut_qui_est_une_consequence_ne_se_pose_pas_a_la_main() {
+        for t in ["devis", "bon_livraison", "facture", "facture_fournisseur"] {
+            for vers in ["annule", "paye", "validee", "transfere", "n_importe"] {
+                assert!(changement_de_statut(t, "emis", vers).is_err(), "{t} -> {vers}");
+            }
+        }
+        assert!(changement_de_statut("facture", "emis", "brouillon").is_err());
+        assert_eq!(changement_de_statut("devis", "emis", "brouillon"), Ok(false));
+    }
+
+    #[test]
+    fn annuler_ne_laisse_ni_stock_ni_source_orphelins() {
+        assert!(refuser_si_stock_bouge("facture_fournisseur", true).unwrap_err().contains("avoir fournisseur"));
+        assert!(refuser_si_stock_bouge("avoir_fournisseur", true).is_err());
+        assert!(refuser_si_stock_bouge("facture_fournisseur", false).is_ok());
+        assert!(refuser_si_stock_bouge("bon_livraison", true).is_ok(), "un bon ramene sa marchandise");
+        assert!(source_a_rouvrir("transfere", false));
+        assert!(!source_a_rouvrir("transfere", true) && !source_a_rouvrir("annule", false));
+    }
+
+    #[test]
+    fn seule_la_facture_d_une_vente_non_reglee_se_fige() {
+        assert!(peut_figer("facture", "emis", true).is_ok());
+        assert!(peut_figer("facture", "brouillon", false).is_err());
+        assert!(peut_figer("facture", "paye", true).is_err());
+        assert!(peut_figer("devis", "emis", true).is_err());
+        assert!(peut_retourner_au_fournisseur("brouillon").is_err() && peut_retourner_au_fournisseur("annule").is_err());
+        assert!(peut_retourner_au_fournisseur("emis").is_ok() && peut_retourner_au_fournisseur("paye").is_ok());
     }
 
     #[test]

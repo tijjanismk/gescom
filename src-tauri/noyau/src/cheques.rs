@@ -140,9 +140,6 @@ pub fn changer_statut_cheque(
     statut: String,
     motif: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    if !matches!(statut.as_str(), "recu" | "depose" | "encaisse" | "rejete") {
-        return Err(format!("Statut inconnu : {}", statut));
-    }
     let now = maintenant_iso();
 
     let (ancien, paiement_id, vente_id, montant):
@@ -154,12 +151,15 @@ pub fn changer_statut_cheque(
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         ).map_err(|_| "Chèque introuvable".to_string())?;
 
-    if ancien == "encaisse" {
-        return Err(
-            "Ce chèque est encaissé : l'argent est sur le compte. \
-             Pour le corriger, saisir un mouvement de caisse.".to_string()
-        );
-    }
+    crate::coeur::etats::changer_cheque(&ancien, &statut)?;
+    // Le reglement a deja ete annule a la main : il est contre-passe, le
+    // rejet n'a plus rien a defaire. Le recompter ferait devoir au client
+    // plus que son achat.
+    let deja_defait = paiement_id.as_ref().is_some_and(|p| {
+        conn.query_row("SELECT COUNT(*) FROM paiement WHERE annule_paiement_id = ?1", rusqlite::params![p], |r| r.get::<_, i64>(0))
+            .unwrap_or(0) > 0
+    });
+    let paiement_id = paiement_id.filter(|_| !deja_defait);
 
     let tx = conn.transaction().map_err(|e| e.to_string())?;
 
@@ -233,6 +233,11 @@ pub fn changer_statut_cheque(
                 crate::coeur::calcul::StatutVente::CreanceOuverte
                     => "creance_ouverte",
             };
+            // Une vente annulee ou sortie des comptes le reste.
+            let actuel: String = tx.query_row(
+                "SELECT statut FROM vente WHERE id = ?1", rusqlite::params![vid], |r| r.get(0),
+            ).map_err(|e| e.to_string())?;
+            let st = crate::coeur::etats::statut_apres_paiement_defait(&actuel, st);
             tx.execute(
                 "UPDATE vente SET statut = ?1, modifie_le = ?2 WHERE id = ?3",
                 rusqlite::params![st, now, vid],
@@ -246,7 +251,7 @@ pub fn changer_statut_cheque(
                 rusqlite::params![now, vid],
             ).ok();
 
-            creance_rouverte = st != "payee";
+            creance_rouverte = matches!(st, "creance_ouverte" | "partiellement_payee");
         }
     }
 
@@ -404,9 +409,6 @@ pub fn changer_statut_cheque_sur_base(
     statut: String,
     motif: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    if !matches!(statut.as_str(), "recu" | "depose" | "encaisse" | "rejete") {
-        return Err(format!("Statut inconnu : {}", statut));
-    }
     let dossier = base.dossier().to_string();
     let now = maintenant_iso();
 
@@ -419,13 +421,22 @@ pub fn changer_statut_cheque_sur_base(
         .map_err(|e| e.0)?
         .ok_or_else(|| "Chèque introuvable".to_string())?;
 
-    if ancien == "encaisse" {
-        return Err(
-            "Ce chèque est encaissé : l'argent est sur le compte. \
-             Pour le corriger, saisir un mouvement de caisse."
-                .to_string(),
-        );
-    }
+    crate::coeur::etats::changer_cheque(&ancien, &statut)?;
+    // Reglement deja annule a la main : voir la version Connection.
+    let deja_defait = match &paiement_id {
+        Some(p) => {
+            base.lire_une(
+                "SELECT COUNT(*) FROM paiement WHERE annule_paiement_id = ?1 AND dossier_id = ?2",
+                &parametres![p.clone(), dossier.clone()],
+                |r| r.get::<i64>(0),
+            )
+            .map_err(|e| e.0)?
+            .unwrap_or(0)
+                > 0
+        }
+        None => false,
+    };
+    let paiement_id = paiement_id.filter(|_| !deja_defait);
 
     let mut tx = base.transaction().map_err(|e| e.0)?;
     tx.executer(
@@ -511,6 +522,16 @@ pub fn changer_statut_cheque_sur_base(
                 crate::coeur::calcul::StatutVente::PartiellementPayee => "partiellement_payee",
                 crate::coeur::calcul::StatutVente::CreanceOuverte => "creance_ouverte",
             };
+            // Une vente annulee ou sortie des comptes le reste.
+            let actuel: String = tx
+                .lire_une(
+                    "SELECT statut FROM vente WHERE id = ?1 AND dossier_id = ?2",
+                    &parametres![vid.clone(), dossier.clone()],
+                    |r| r.get::<String>(0),
+                )
+                .map_err(|e| e.0)?
+                .ok_or_else(|| "Vente introuvable".to_string())?;
+            let st = crate::coeur::etats::statut_apres_paiement_defait(&actuel, st);
             tx.executer(
                 "UPDATE vente SET statut = ?1, modifie_le = ?2 WHERE id = ?3 AND dossier_id = ?4",
                 &parametres![st, now.clone(), vid.clone(), dossier.clone()],
@@ -523,7 +544,7 @@ pub fn changer_statut_cheque_sur_base(
                    AND statut = 'paye' AND dossier_id = ?3",
                 &parametres![now.clone(), vid.clone(), dossier.clone()],
             );
-            creance_rouverte = st != "payee";
+            creance_rouverte = matches!(st, "creance_ouverte" | "partiellement_payee");
         }
     }
 

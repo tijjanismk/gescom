@@ -271,6 +271,10 @@ pub fn annuler_reglement(
     if deja > 0 {
         return Err("Ce règlement a déjà été annulé.".to_string());
     }
+    let statut_actuel: String = conn.query_row(
+        "SELECT statut FROM vente WHERE id = ?1", rusqlite::params![vente_id], |r| r.get(0),
+    ).map_err(|_| "Vente introuvable".to_string())?;
+    crate::coeur::etats::annuler_reglement(&statut_actuel)?;
 
     // Le paiement a-t-il ete saisi pendant la session encore ouverte ?
     // C'est ce qui decide si sa ligne de caisse est encore corrigeable
@@ -330,6 +334,7 @@ pub fn annuler_reglement(
         crate::coeur::calcul::StatutVente::PartiellementPayee => "partiellement_payee",
         crate::coeur::calcul::StatutVente::CreanceOuverte => "creance_ouverte",
     };
+    let statut = crate::coeur::etats::statut_apres_paiement_defait(&statut_actuel, statut);
     conn.execute(
         "UPDATE vente SET statut = ?1, modifie_le = ?2 WHERE id = ?3",
         rusqlite::params![statut, maintenant, vente_id],
@@ -1477,6 +1482,8 @@ pub fn annuler_reglement_sur_base(
     if deja > 0 {
         return Err("Ce règlement a déjà été annulé.".to_string());
     }
+    let statut_actuel = statut_vente_de(base, &vente_id)?;
+    crate::coeur::etats::annuler_reglement(&statut_actuel)?;
 
     // Saisi pendant la session encore ouverte ? C'est ce qui decide si
     // sa ligne de caisse est encore corrigeable.
@@ -1515,7 +1522,7 @@ pub fn annuler_reglement_sur_base(
 
     // ---- Statuts recalcules sur les paiements REELS (D36).
     let (total, total_paye) = total_et_paye(&mut tx, &vente_id)?.ok_or_else(|| "Vente introuvable".to_string())?;
-    let statut = statut_de(total, total_paye);
+    let statut = crate::coeur::etats::statut_apres_paiement_defait(&statut_actuel, statut_de(total, total_paye));
     tx.executer(
         "UPDATE vente SET statut = ?1, modifie_le = ?2 WHERE id = ?3 AND dossier_id = ?4",
         &parametres![statut, maintenant.clone(), vente_id.clone(), dossier.clone()],

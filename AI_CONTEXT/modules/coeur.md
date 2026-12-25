@@ -97,6 +97,17 @@ Une règle qui n'est pas ici est une règle qu'aucun test ne protège.
 - `peut_transferer(statut_src, descendant: Option<&str>) -> Result<(), String>`
   — deux verrous, cf. [DOMAINE.md](../DOMAINE.md).
 - `peut_annuler(type, statut, a_produit_effets) -> Result<(), String>`
+- `changement_de_statut(type, de, vers) -> Result<bool, String>` — à la
+  main : brouillon, émis, accepté seulement (D61).
+- `refuser_si_stock_bouge`, `source_a_rouvrir`, `peut_figer`,
+  `peut_retourner_au_fournisseur` (D61).
+
+### etats.rs (D61)
+- `changer_cheque(de, vers)`, `fermer_caisse(statut)`,
+  `verifier_fond`, `annuler_reglement(statut_vente)`,
+  `marquer_irrecouvrable(statut_vente)` — `Result<(), String>`.
+- `statut_apres_paiement_defait(actuel, calculé)` : une vente annulée ou
+  irrécouvrable le reste.
 
 Les `Err` portent un message **destiné à l'utilisateur**, qui nomme
 toujours la sortie. Ne pas les remplacer par des codes.

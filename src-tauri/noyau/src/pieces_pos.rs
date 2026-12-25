@@ -74,15 +74,13 @@ pub fn valider_facture_credit(
     piece_id: String,
 ) -> Result<(), String> {
 
-    let statut: String = conn.query_row(
-        "SELECT statut FROM piece_commerciale WHERE id = ?1",
+    let (genre, statut, a_une_vente): (String, String, bool) = conn.query_row(
+        "SELECT type_piece, statut, EXISTS (SELECT 1 FROM vente v WHERE v.piece_id = p.id)
+         FROM piece_commerciale p WHERE p.id = ?1",
         rusqlite::params![piece_id],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     ).map_err(|_| "Facture introuvable".to_string())?;
-
-    if statut == "validee" {
-        return Err("Facture déjà validée".to_string());
-    }
+    crate::coeur::pieces::peut_figer(&genre, &statut, a_une_vente)?;
 
     conn.execute(
         "UPDATE piece_commerciale
@@ -135,11 +133,18 @@ pub fn modifier_facture_pos_sur_base(
 }
 
 pub fn valider_facture_credit_sur_base(base: &mut Base, piece_id: String) -> Result<(), String> {
-    let statut = statut_sur(base, &piece_id)?;
-    if statut == "validee" {
-        return Err("Facture déjà validée".to_string());
-    }
     let dossier = base.dossier().to_string();
+    let (genre, statut, a_une_vente): (String, String, bool) = base
+        .lire_une(
+            "SELECT type_piece, statut,
+                    EXISTS (SELECT 1 FROM vente v WHERE v.piece_id = p.id AND v.dossier_id = p.dossier_id)
+             FROM piece_commerciale p WHERE p.id = ?1 AND p.dossier_id = ?2",
+            &parametres![piece_id.clone(), dossier.clone()],
+            |r| Ok((r.get::<String>(0)?, r.get::<String>(1)?, r.get::<bool>(2)?)),
+        )
+        .map_err(|e| e.0)?
+        .ok_or_else(|| "Facture introuvable".to_string())?;
+    crate::coeur::pieces::peut_figer(&genre, &statut, a_une_vente)?;
     base.executer(
         "UPDATE piece_commerciale SET statut = 'validee', modifie_le = ?1 WHERE id = ?2 AND dossier_id = ?3",
         &parametres![maintenant_iso(), piece_id, dossier],

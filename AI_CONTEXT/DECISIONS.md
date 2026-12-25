@@ -2449,3 +2449,33 @@ La revue disait quoi refuser ; les choix de détail :
 
 **Pas pris** : F5, un fichier enregistré par Excel en Windows-1252
 (« Caf� moulu ») ; il se lit à l'écran, avant le serveur.
+
+## D61 — Un statut ne change que par les chemins permis (24/12/2026)
+
+Le lot 2 de la revue générale (A3, A4, A8, B1, B3, B9, C4, D8, I3),
+demandé par le propriétaire. Le statut d'arrivée s'écrivait sans regarder
+celui de départ. Les règles sont pures (`coeur::etats` pour le chèque, la
+caisse et la vente, `coeur::pieces` pour les pièces) et appelées par les
+deux versions de chaque commande. Décidé en codant :
+
+1. **Le chèque** : reçu → déposé → encaissé ou rejeté ; un dépôt se défait.
+   Rejeté est une fin : si le client repaie, c'est un nouveau règlement.
+2. **Un chèque rejeté dont le règlement était déjà annulé** ne compte rien
+   de plus. Pas dans la revue : trouvé en écrivant les tests.
+3. **Une vente annulée ou irrécouvrable le reste** quand un paiement se
+   défait. Le chèque rejeté est noté, la vente ne revient pas en créance.
+4. **Une caisse se ferme une fois**, et ne s'ouvre pas sur un fond négatif.
+5. **Une pièce qui a fait bouger le stock elle-même ne s'annule pas
+   seule** : une facture fournisseur passe par « Annuler par un avoir
+   fournisseur », un avoir fournisseur ne s'annule pas (saisir un achat si
+   la marchandise revient). Les bons, eux, ramènent leur marchandise.
+6. **Annuler une facture rouvre son bon** (« émis ») quand il n'a plus
+   d'autre descendant ; de même pour la commande d'un bon annulé. Pas
+   après une annulation PAR AVOIR : la marchandise est revenue avec lui.
+7. **À la main, une pièce ne va qu'entre brouillon, émis et accepté.**
+   Annulé, payé, validé, transféré sont la conséquence d'un geste.
+8. **Seule la facture d'une vente non réglée se fige** (« validée »).
+
+**Reste nommé** : `changer_statut_piece` passe encore une facture de
+brouillon à « émis » sans la valider, donc sans vente ni stock. L'écran ne
+le propose pas ; un test existant s'en sert (`pieces_base`).

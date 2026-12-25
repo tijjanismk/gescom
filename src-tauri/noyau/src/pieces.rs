@@ -1728,6 +1728,32 @@ pub fn modifier_piece(
 //  Annuler une pièce
 // =====================================================================
 
+/// La piece annulee venait d'une autre, qui n'a plus de descendant : elle
+/// redevient « emise », facturable et annulable (B3). Voir
+/// `coeur::pieces::source_a_rouvrir`.
+fn rouvrir_la_source(conn: &rusqlite::Connection, piece_id: &str, now: &str) -> Result<(), String> {
+    use rusqlite::OptionalExtension;
+    let source: Option<(String, String)> = conn.query_row(
+        "SELECT s.id, s.statut FROM piece_commerciale p
+         JOIN piece_commerciale s ON s.id = p.piece_origine_id WHERE p.id = ?1",
+        rusqlite::params![piece_id], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional().map_err(|e| e.to_string())?;
+    let Some((source_id, statut)) = source else { return Ok(()) };
+    let autre: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM piece_commerciale
+         WHERE piece_origine_id = ?1 AND statut <> 'annule'
+           AND type_piece NOT IN ('avoir_client','avoir_fournisseur')",
+        rusqlite::params![source_id], |r| r.get(0),
+    ).map_err(|e| e.to_string())?;
+    if crate::coeur::pieces::source_a_rouvrir(&statut, autre > 0) {
+        conn.execute(
+            "UPDATE piece_commerciale SET statut = 'emis', modifie_le = ?1 WHERE id = ?2",
+            rusqlite::params![now, source_id],
+        ).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 pub fn annuler_piece(
     conn: &rusqlite::Connection,
     piece_id: String,
@@ -1757,6 +1783,11 @@ pub fn annuler_piece(
     ).unwrap_or(0) != 0;
 
     crate::coeur::pieces::peut_annuler(&type_piece, &statut, a_produit_effets)?;
+    let stock_bouge = conn.query_row(
+        "SELECT COUNT(*) FROM mouvement_stock WHERE operation_id = ?1",
+        rusqlite::params![piece_id], |r| r.get::<_, i64>(0),
+    ).map_err(|e| e.to_string())? > 0;
+    crate::coeur::pieces::refuser_si_stock_bouge(&type_piece, stock_bouge)?;
 
     // Un AVC porte un CREDIT dans la table `avoir` (D44), qui n'est ni
     // une vente, ni un paiement, ni une piece derivee : le controle
@@ -1822,6 +1853,7 @@ pub fn annuler_piece(
          WHERE id = ?3",
         rusqlite::params![motif, now, piece_id],
     ).map_err(|e| e.to_string())?;
+    rouvrir_la_source(conn, &piece_id, &now)?;
 
     // Journaliser
     conn.execute(
@@ -3358,6 +3390,31 @@ pub fn modifier_piece_colonnes_sur_base(
     tx.valider().map_err(|e| e.0)
 }
 
+/// Voir `rouvrir_la_source`.
+fn rouvrir_la_source_sur(acces: &mut impl Acces, piece_id: &str, now: &str) -> Result<(), String> {
+    let dossier = acces.dossier().to_string();
+    let source: Option<(String, String)> = acces
+        .lire_une(
+            "SELECT s.id, s.statut FROM piece_commerciale p
+             JOIN piece_commerciale s ON s.id = p.piece_origine_id
+             WHERE p.id = ?1 AND p.dossier_id = ?2 AND s.dossier_id = ?2",
+            &parametres![piece_id, dossier.clone()],
+            |r| Ok((r.get::<String>(0)?, r.get::<String>(1)?)),
+        )
+        .map_err(|e| e.0)?;
+    let Some((source_id, statut)) = source else { return Ok(()) };
+    let autre = descendant_actif_sur(acces, &source_id).is_some();
+    if crate::coeur::pieces::source_a_rouvrir(&statut, autre) {
+        acces
+            .executer(
+                "UPDATE piece_commerciale SET statut = 'emis', modifie_le = ?1 WHERE id = ?2 AND dossier_id = ?3",
+                &parametres![now, source_id, dossier],
+            )
+            .map_err(|e| e.0)?;
+    }
+    Ok(())
+}
+
 pub fn annuler_piece_sur_base(
     base: &mut Base,
     piece_id: String,
@@ -3385,6 +3442,15 @@ pub fn annuler_piece_sur_base(
         .unwrap_or(false);
 
     crate::coeur::pieces::peut_annuler(&en_tete.type_piece, &en_tete.statut, a_produit_effets)?;
+    let stock_bouge: i64 = base
+        .lire_une(
+            "SELECT COUNT(*) FROM mouvement_stock WHERE operation_id = ?1 AND dossier_id = ?2",
+            &parametres![piece_id.clone(), dossier.clone()],
+            |r| r.get::<i64>(0),
+        )
+        .map_err(|e| e.0)?
+        .unwrap_or(0);
+    crate::coeur::pieces::refuser_si_stock_bouge(&en_tete.type_piece, stock_bouge > 0)?;
 
     // Un AVC porte un credit (D44) que le controle ci-dessus ne voit
     // pas : on refuse plutot que d'effacer l'argent du client.
@@ -3463,6 +3529,7 @@ pub fn annuler_piece_sur_base(
         &parametres![motif.clone(), now.clone(), piece_id.clone(), dossier],
     )
     .map_err(|e| e.0)?;
+    rouvrir_la_source_sur(&mut tx, &piece_id, &now)?;
 
     journaliser(
         &mut tx,

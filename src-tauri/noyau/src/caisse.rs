@@ -149,6 +149,7 @@ pub fn ouvrir_session_caisse(
     fond_ouverture: i64,
     utilisateur_role: String,
 ) -> Result<String, String> {
+    crate::coeur::etats::verifier_fond(fond_ouverture)?;
     let utilisateur_id = crate::argent::id_utilisateur_par_role(
         &conn, &utilisateur_role
     );
@@ -205,10 +206,11 @@ pub fn fermer_session_caisse(
 ) -> Result<(), String> {
     let maintenant = maintenant_iso();
 
-    let fond: i64 = conn.query_row(
-        "SELECT fond_ouverture FROM session_caisse WHERE id = ?1",
-        rusqlite::params![session_id], |r| r.get(0),
-    ).map_err(|e| e.to_string())?;
+    let (fond, statut): (i64, String) = conn.query_row(
+        "SELECT fond_ouverture, statut FROM session_caisse WHERE id = ?1",
+        rusqlite::params![session_id], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).map_err(|_| "Session introuvable".to_string())?;
+    crate::coeur::etats::fermer_caisse(&statut)?;
 
     // Attention : ESPÈCES UNIQUEMENT. Sans ce filtre, l'écart intègre l'Orange
     // Money et la caisse paraît en déficit à chaque clôture.
@@ -659,6 +661,7 @@ pub fn ouvrir_session_caisse_sur(
     fond_ouverture: i64,
     utilisateur_role: String,
 ) -> Result<String, String> {
+    crate::coeur::etats::verifier_fond(fond_ouverture)?;
     let dossier = base.dossier().to_string();
     let utilisateur_id = crate::argent::id_utilisateur_par_role_sur(base, &utilisateur_role);
     let maintenant = maintenant_iso();
@@ -724,14 +727,15 @@ pub fn fermer_session_caisse_sur(
     let dossier = base.dossier().to_string();
     let maintenant = maintenant_iso();
 
-    let fond: i64 = base
+    let (fond, statut): (i64, String) = base
         .lire_une(
-            "SELECT fond_ouverture FROM session_caisse WHERE id = ?1 AND dossier_id = ?2",
+            "SELECT fond_ouverture, statut FROM session_caisse WHERE id = ?1 AND dossier_id = ?2",
             &parametres![session_id.clone(), dossier.clone()],
-            |r| r.get::<i64>(0),
+            |r| Ok((r.get::<i64>(0)?, r.get::<String>(1)?)),
         )
         .map_err(|e| e.0)?
         .ok_or_else(|| "Session introuvable".to_string())?;
+    crate::coeur::etats::fermer_caisse(&statut)?;
 
     // Attention : ESPECES UNIQUEMENT — meme garde-fou que la version SQLite :
     // le fond d'ouverture est deja dans `fond`, l'exclure du mouvement

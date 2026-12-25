@@ -207,12 +207,7 @@ pub fn marquer_irrecouvrable(
         |r| r.get(0),
     ).map_err(|_| "Vente introuvable".to_string())?;
 
-    if statut == "payee" {
-        return Err("Cette vente est déjà entièrement payée".to_string());
-    }
-    if statut == "irrecouvrable" {
-        return Err("Cette créance est déjà marquée irrécouvrable".to_string());
-    }
+    crate::coeur::etats::marquer_irrecouvrable(&statut)?;
 
     conn.execute(
         "UPDATE vente SET statut = 'irrecouvrable', modifie_le = ?1 WHERE id = ?2",
@@ -610,12 +605,7 @@ pub fn marquer_irrecouvrable_sur_base(base: &mut Base, vente_id: String, motif: 
         )
         .map_err(|e| e.0)?
         .ok_or_else(|| "Vente introuvable".to_string())?;
-    if statut == "payee" {
-        return Err("Cette vente est déjà entièrement payée".to_string());
-    }
-    if statut == "irrecouvrable" {
-        return Err("Cette créance est déjà marquée irrécouvrable".to_string());
-    }
+    crate::coeur::etats::marquer_irrecouvrable(&statut)?;
 
     let mut tx = base.transaction().map_err(|e| e.0)?;
     tx.executer(

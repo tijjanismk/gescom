@@ -468,6 +468,12 @@ pub fn enregistrer_retour_fournisseur_sur(
     if lignes.is_empty() {
         return Err("Aucune ligne a retourner".to_string());
     }
+    if let Some(p) = &piece_origine_id {
+        let statut: String = conn.query_row(
+            "SELECT statut FROM piece_commerciale WHERE id = ?1", rusqlite::params![p], |r| r.get(0),
+        ).map_err(|_| "Facture d'origine introuvable".to_string())?;
+        crate::coeur::pieces::peut_retourner_au_fournisseur(&statut)?;
+    }
 
     let now = maintenant_iso();
     let role = utilisateur_role.as_deref().unwrap_or("employe");
@@ -722,7 +728,7 @@ pub fn lire_factures_fournisseur_retournables(
          LEFT JOIN depot d ON d.id = pc.depot_id
          WHERE pc.tiers_type = 'fournisseur' AND pc.tiers_id = ?1
            AND pc.type_piece = 'facture_fournisseur'
-           AND pc.statut <> 'annule'
+           AND pc.statut NOT IN ('annule', 'brouillon')
          ORDER BY pc.date_piece DESC LIMIT 50"
     ).map_err(|e| e.to_string())?;
 
@@ -1677,6 +1683,17 @@ pub fn enregistrer_retour_fournisseur_sur_base(
         return Err("Aucune ligne a retourner".to_string());
     }
     let dossier = base.dossier().to_string();
+    if let Some(p) = &piece_origine_id {
+        let statut = base
+            .lire_une(
+                "SELECT statut FROM piece_commerciale WHERE id = ?1 AND dossier_id = ?2",
+                &parametres![p.clone(), dossier.clone()],
+                |r| r.get::<String>(0),
+            )
+            .map_err(|e| e.0)?
+            .ok_or_else(|| "Facture d'origine introuvable".to_string())?;
+        crate::coeur::pieces::peut_retourner_au_fournisseur(&statut)?;
+    }
     let now = maintenant_iso();
     let role = utilisateur_role.as_deref().unwrap_or("employe");
     let auteur = id_utilisateur_par_role_sur(base, role);
@@ -1854,7 +1871,7 @@ pub fn lire_factures_fournisseur_retournables_sur_base(
              LEFT JOIN depot d ON d.id = pc.depot_id
              WHERE pc.tiers_type = 'fournisseur' AND pc.tiers_id = ?1
                AND pc.type_piece = 'facture_fournisseur'
-               AND pc.statut <> 'annule'
+               AND pc.statut NOT IN ('annule', 'brouillon')
                AND pc.dossier_id = ?2
              ORDER BY pc.date_piece DESC LIMIT 50",
             &parametres![fournisseur_id, dossier.clone()],

@@ -1885,8 +1885,14 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
                           </button>
                         )}
 
+                        {/* Une facture fournisseur sans bon a fait entrer la
+                            marchandise elle-même : `annuler_piece` la
+                            refuse, l'avoir ci-dessus est son seul chemin.
+                            Un avoir fournisseur, lui, l'a fait repartir. */}
                         {!["validee","annule","paye","transfere"]
-                          .includes(p.statut) && (
+                          .includes(p.statut)
+                          && !(p.type_piece === "facture_fournisseur" && p.statut === "emis" && !p.piece_origine_id)
+                          && !(p.type_piece === "avoir_fournisseur" && p.statut === "emis") && (
                           <button onClick={() => handleAnnuler(p)}
                             title="Annuler"
                             className="p-1.5 rounded hover:bg-muted transition-colors
