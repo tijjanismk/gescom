@@ -12,12 +12,7 @@
 // vaut l'écrire autrement que d'élargir ce code.
 
 import manuelMd from "../../MANUEL.md?raw";
-
-function esc(s: string): string {
-  return s.replace(/[&<>]/g, c => (
-    { "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]!
-  ));
-}
+import { esc } from "@/lib/impression";
 
 /** Gras et italique, appliqués APRÈS l'échappement. */
 function enrichir(s: string): string {
@@ -208,7 +203,7 @@ export function genererManuelHTML(
 <body>
 
 <div class="couverture">
-  ${logoBase64 ? `<img src="${logoBase64}" alt="">` : ""}
+  ${logoBase64 ? `<img src="${esc(logoBase64)}" alt="">` : ""}
   <h1>Manuel d'utilisation</h1>
   <div class="soc">${esc(societe?.nom || "Gescom")}</div>
   <div class="ver">${esc(versionLigne)}</div>

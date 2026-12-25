@@ -26,6 +26,15 @@ helpers. Un tiers du dossier est mort (cf. [ALERTES.md](../ALERTES.md)).
 vivants ailleurs : ne pas les lire pour comprendre le comportement
 actuel.
 
+## Un papier, une règle (D65)
+
+Tout papier vit dans `generer*.ts` : aussi `genererJournal.ts` (cahier du
+jour), `genererRapports.ts`, `genererStock.ts`, `genererTransfert.ts` et
+`genererEtiquettes.ts`, sortis des écrans le 25/12/2026. Chaque texte
+passe par `esc` d'`impression.ts` ; la mention par `mention()`, qui ne
+garde que la mise en forme. `npm run verifier:papiers` le prouve ; un
+papier nouveau s'ajoute dans `outils/papiers-exemples.ts`.
+
 ## Fonctions exposées — genererPDF.ts
 
 - `genererImpression(donnees, format) -> string` — l'entrée principale ;

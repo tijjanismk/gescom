@@ -2592,3 +2592,29 @@ fournisseur, la revue se trompait.
 - les journaux comptables montrent les achats à leur prix : une écriture
   équilibrée ne se masque pas ;
 - la fiche client montre le chiffre d'affaires du client.
+
+## D65 — Un texte saisi ne devient jamais du code (25/12/2026)
+
+Le lot 6 de la revue générale (G3, G5, H3).
+
+1. **Une seule fonction, `esc` de `lib/impression.ts`.** Les trois copies
+   (reçu, relevé, manuel) sont parties. Tout ce qui vient d'une saisie ou
+   du serveur y passe : noms, notes, mais aussi images et devise, que la
+   facture A4 laissait passer.
+2. **Un papier se fabrique dans `src/lib/generer*.ts`**, plus dans un
+   écran : cahier du jour, rapports, stock, transfert et étiquettes y sont
+   passés, tels quels.
+3. **`npm run verifier:papiers`** piège tous les textes de chaque papier et
+   échoue si l'un d'eux devient du code, si un générateur n'a pas son
+   exemple, ou si un écran refait un papier chez lui.
+4. **La mention de bas de page garde le gras et les retours à la ligne**
+   (`<b>`, `<br>`, un `style` simple). Le reste s'imprime en clair : un
+   lien ou un script écrit là ne marche plus.
+5. **La console du serveur n'écrit que du texte** (`textContent`), et sa
+   page n'exécute que son propre script (politique de sécurité avec un
+   jeton tiré à chaque chargement).
+
+**G5 n'était pas exploitable** : la fenêtre d'impression est ouverte sur un
+fichier, et la version livrée de Tauri (2.11.5) refuse toute commande à une
+page qui n'est pas celle de l'application. À revérifier si l'on déclare un
+jour une permission `remote`.

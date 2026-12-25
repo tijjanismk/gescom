@@ -3665,3 +3665,14 @@ Branche `correctif/lot-5-lectures`, partie du lot 4.
 - Aucune requête SQL n'a changé : PostgreSQL n'a pas été rejoué.
 - **Pas vu** : les écrans d'une caissière dans la vraie fenêtre (Caisse,
   Retours, fiche client, filtres des Pièces, cahier du jour).
+
+## 25/12/2026 — le lot 6 : les papiers et la console (D65)
+
+Branche `correctif/lot-6-html`, partie du lot 5.
+
+- Avant : 204 pièges passaient sur 63 papiers fabriqués. Après : aucun.
+- Les papiers propres, comparés avant et après : identiques, sauf
+  l'écriture de l'apostrophe et des guillemets dans le code.
+- Vu dans un navigateur : la console avec un poste piégé, ses deux boutons,
+  un script ajouté de force (bloqué), un ticket piégé, une facture normale.
+- **Pas vu** : une impression dans la vraie fenêtre.

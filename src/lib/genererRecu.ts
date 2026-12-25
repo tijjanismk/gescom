@@ -68,16 +68,10 @@ function fmtDateHeure(iso: string): string {
   });
 }
 
-function esc(s: string): string {
-  return s.replace(/[&<>"']/g, c => (
-    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!
-  ));
-}
-
 // Le montant en lettres vit dans lib/impression.ts, partagé par tous
 // les documents ; ré-exporté ici pour ses anciens appelants.
 import {
-  type Habillage, enLettres, blocSociete, mention, blocSignatures, documentHTML,
+  type Habillage, esc, enLettres, blocSociete, mention, blocSignatures, documentHTML,
 } from "@/lib/impression";
 export { enLettres };
 

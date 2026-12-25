@@ -75,7 +75,7 @@ export interface DonneesPiece {
 }
 
 function fmt(n: number, devise = "FCFA"): string {
-  return new Intl.NumberFormat("fr-ML").format(n) + " " + devise;
+  return new Intl.NumberFormat("fr-ML").format(n) + " " + esc(devise);
 }
 
 /**
@@ -368,9 +368,8 @@ function pieceEnPage(
       titre: `${titre} ${piece.numero ?? ""}`,
       papier: isA5 ? "a5" : "a4",
       marge: isA5 ? "10mm" : "14mm",
-      // Interpolée BRUTE : le commerçant peut y mettre du HTML (gras,
-      // retours à la ligne). Une balise non fermée casse la mise en
-      // page — c'est le prix.
+      // Le commerçant peut y mettre du gras et des retours à la ligne,
+      // rien d'autre (`enrichirMention`).
       mention: mention(h, societe.pied_facture ?? "Merci de votre confiance"),
       imprimeLe: fmtDateHeure(new Date().toISOString()),
       script: SCRIPT_IMPRESSION,
@@ -453,10 +452,10 @@ export function genererTicketThermique(
     const tva_pct = l.taux_tva ? `(TVA ${(l.taux_tva * 100).toFixed(0)}%)` : "";
     return `
       <div style="margin:3px 0">
-        <div style="font-weight:bold">${l.article_nom} ${tva_pct}</div>
+        <div style="font-weight:bold">${esc(l.article_nom)} ${tva_pct}</div>
         <div style="display:flex;justify-content:space-between">
-          <span>${qte} ${l.unite_libelle} × ${new Intl.NumberFormat("fr-ML").format(l.prix_unitaire)}</span>
-          <span>${montant} ${devise}</span>
+          <span>${qte} ${esc(l.unite_libelle)} × ${new Intl.NumberFormat("fr-ML").format(l.prix_unitaire)}</span>
+          <span>${montant} ${esc(devise)}</span>
         </div>
         ${l.remise_pct > 0
           ? `<div style="color:#888;font-size:10px">Remise ${l.remise_pct}%</div>`
@@ -469,7 +468,7 @@ export function genererTicketThermique(
 <html lang="fr">
 <head>
   <meta charset="UTF-8">
-  <title>${titre} ${piece.numero}</title>
+  <title>${titre} ${esc(piece.numero)}</title>
   <style>
     * { margin:0; padding:0; box-sizing:border-box; }
     body {
@@ -488,12 +487,12 @@ export function genererTicketThermique(
 <body>
   ${logoBase64
     ? `<div style="text-align:center;margin-bottom:4px">
-         <img src="${logoBase64}" style="max-height:40px;max-width:60mm;object-fit:contain"/>
+         <img src="${esc(logoBase64)}" style="max-height:40px;max-width:60mm;object-fit:contain"/>
        </div>`
     : ""}
-  <div style="text-align:center;font-weight:bold;font-size:13px">${societe.nom}</div>
-  ${societe.adresse ? `<div style="text-align:center;font-size:10px">${societe.adresse}</div>` : ""}
-  ${societe.telephone ? `<div style="text-align:center;font-size:10px">Tél: ${societe.telephone}</div>` : ""}
+  <div style="text-align:center;font-weight:bold;font-size:13px">${esc(societe.nom)}</div>
+  ${societe.adresse ? `<div style="text-align:center;font-size:10px">${esc(societe.adresse)}</div>` : ""}
+  ${societe.telephone ? `<div style="text-align:center;font-size:10px">Tél: ${esc(societe.telephone)}</div>` : ""}
   <div style="border-top:1px solid #000;margin:4px 0"></div>
   <div style="text-align:center;font-weight:bold">${titre}</div>
   ${h.duplicata
@@ -502,10 +501,10 @@ export function genererTicketThermique(
        <div style="text-align:center;font-size:10px">Original du ${dateHeure(h.duplicata.originalLe)}</div>`
     : ""}
   <div style="display:flex;justify-content:space-between">
-    <span>N° ${piece.numero}</span>
+    <span>N° ${esc(piece.numero)}</span>
     <span>${fmtDateHeure(piece.date_piece)}</span>
   </div>
-  <div style="font-size:10px">Client: ${piece.client_nom}</div>
+  <div style="font-size:10px">Client: ${esc(piece.client_nom)}</div>
   <div style="border-top:1px dashed #000;margin:4px 0"></div>
   ${lignesHTML}
   <div style="border-top:1px solid #000;margin:4px 0"></div>
@@ -632,7 +631,7 @@ function cadresSignature(h: Habillage, usine: string[], classe: string, classeLb
     : usine.map(libelle => ({ libelle, image: null }));
   return sigs.filter(s => s.libelle.trim()).map(s => `
         <div class="${classe}"><span class="${classeLbl}">${esc(s.libelle)}</span>
-          ${s.image ? `<div style="text-align:center"><img src="${s.image}" alt="" style="max-height:16mm;max-width:100%;object-fit:contain"/></div>` : ""}
+          ${s.image ? `<div style="text-align:center"><img src="${esc(s.image)}" alt="" style="max-height:16mm;max-width:100%;object-fit:contain"/></div>` : ""}
         </div>`).join("");
 }
 
@@ -649,9 +648,9 @@ function corpsBonSortie(
     return `
       <tr style="background:${i % 2 === 0 ? "transparent" : "rgba(0,0,0,.03)"}">
         <td class="bs-c-num">${i + 1}</td>
-        <td class="bs-c-des">${l.article_nom}</td>
+        <td class="bs-c-des">${esc(l.article_nom)}</td>
         <td class="bs-c-qte">${qte}</td>
-        <td class="bs-c-uni">${l.unite_libelle ?? ""}</td>
+        <td class="bs-c-uni">${esc(l.unite_libelle)}</td>
         <td class="bs-c-srv"></td>
       </tr>`;
   }).join("");
@@ -669,7 +668,7 @@ function corpsBonSortie(
       <div>
         <div class="bs-titre">BON DE SORTIE</div>
         <div class="bs-ref">
-          Facture n° <strong>${piece.numero}</strong><br>
+          Facture n° <strong>${esc(piece.numero)}</strong><br>
           <span style="font-size:11px;color:#555">
             ${fmtDateHeure(piece.date_piece)}
           </span>
@@ -680,11 +679,11 @@ function corpsBonSortie(
     <div class="bs-client">
       <div>
         <div class="bs-lbl">Client</div>
-        <div style="font-weight:bold;font-size:13px">${piece.client_nom}</div>
+        <div style="font-weight:bold;font-size:13px">${esc(piece.client_nom)}</div>
       </div>
       ${piece.client_telephone
         ? `<div><div class="bs-lbl">Téléphone</div>
-             <div>${piece.client_telephone}</div></div>`
+             <div>${esc(piece.client_telephone)}</div></div>`
         : ""}
     </div>
 
@@ -708,7 +707,7 @@ function corpsBonSortie(
 
     ${piece.note
       ? `<div style="margin-top:8px;font-size:11px;font-style:italic;color:#555">
-           ${piece.note}</div>`
+           ${esc(piece.note)}</div>`
       : ""}
 
     <div class="bs-pied">
@@ -828,7 +827,7 @@ export function genererBonEchangeHTML(
 <html lang="fr">
 <head>
   <meta charset="UTF-8">
-  <title>Bon d'échange ${d.numero_vente}</title>
+  <title>Bon d'échange ${esc(d.numero_vente)}</title>
   <style>
     * { margin:0; padding:0; box-sizing:border-box; }
     body { font-family:Arial,sans-serif; font-size:12px; color:#000; }
@@ -869,17 +868,17 @@ export function genererBonEchangeHTML(
     <div class="entete">
       <div>
         ${logoBase64
-          ? `<img src="${logoBase64}" alt=""
+          ? `<img src="${esc(logoBase64)}" alt=""
                  style="max-height:42px;max-width:150px;object-fit:contain;display:block"/>`
           : ""}
-        <div class="soc">${d.societe.nom}</div>
-        ${d.societe.adresse ? `<div class="soc-det">${d.societe.adresse}</div>` : ""}
-        ${d.societe.telephone ? `<div class="soc-det">Tél : ${d.societe.telephone}</div>` : ""}
+        <div class="soc">${esc(d.societe.nom)}</div>
+        ${d.societe.adresse ? `<div class="soc-det">${esc(d.societe.adresse)}</div>` : ""}
+        ${d.societe.telephone ? `<div class="soc-det">Tél : ${esc(d.societe.telephone)}</div>` : ""}
       </div>
       <div>
         <div class="titre">BON D'ÉCHANGE</div>
         <div class="ref">
-          Vente n° <strong>${d.numero_vente}</strong><br>
+          Vente n° <strong>${esc(d.numero_vente)}</strong><br>
           <span style="font-size:11px;color:#555">${fmtDateHeure(d.date)}</span>
         </div>
       </div>
@@ -887,9 +886,9 @@ export function genererBonEchangeHTML(
 
     <div class="client">
       <div class="lbl">Client</div>
-      <div style="font-weight:bold;font-size:13px">${d.client_nom}</div>
+      <div style="font-weight:bold;font-size:13px">${esc(d.client_nom)}</div>
       ${d.client_telephone
-        ? `<div style="font-size:11px;color:#555">${d.client_telephone}</div>` : ""}
+        ? `<div style="font-size:11px;color:#555">${esc(d.client_telephone)}</div>` : ""}
     </div>
 
     ${bloc("le client rapporte", "&#8681;", "#b45309", d.rendu)}
@@ -897,7 +896,7 @@ export function genererBonEchangeHTML(
 
     ${d.note
       ? `<div style="margin-top:6px;font-size:11px;font-style:italic;color:#555">
-           ${d.note}</div>`
+           ${esc(d.note)}</div>`
       : ""}
 
     <div class="pied">

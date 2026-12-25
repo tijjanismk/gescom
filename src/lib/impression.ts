@@ -71,12 +71,34 @@ export function pourGenre(
   return { ...h, reglage: h.reglages?.genres[genre] ?? h.reglage ?? null };
 }
 
+/**
+ * Un texte saisi, rendu inoffensif dans un papier — LA fonction, la seule
+ * (D65) : nom de client, note, image, devise… tout ce qui vient d'une
+ * saisie ou du serveur y passe avant d'entrer dans du HTML.
+ * `npm run verifier:papiers` piège chaque champ de chaque papier.
+ */
 export function esc(s: unknown): string {
   return String(s ?? "")
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
+/** Les balises de mise en forme qu'une mention garde, sans autre attribut
+ *  qu'un `style` simple (ni adresse, ni parenthèse). */
+const MISE_EN_FORME =
+  /&lt;(\/?)(b|strong|i|em|u|small|big|sup|sub|center|br|p|div|span)( style=&quot;[\w\s:;,.#%-]*&quot;)?\s*\/?&gt;/gi;
+
+/**
+ * La mention de bas de page : le commerçant y met du gras ou un retour à
+ * la ligne, rien d'autre. Tout est échappé, puis ces seules balises (et
+ * les entités, `&nbsp;`) sont rendues.
+ */
+export function enrichirMention(s: string): string {
+  return esc(s)
+    .replace(MISE_EN_FORME, (_, fin: string, balise: string, style?: string) =>
+      `<${fin}${balise.toLowerCase()}${fin ? "" : (style ?? "").replace(/&quot;/g, '"')}>`)
+    .replace(/&amp;(#\d+|[a-z]+\d*);/gi, "&$1;");
+}
 
 // =====================================================================
 //  En-tête
@@ -103,7 +125,7 @@ export function blocSociete(
   if (a("nif")) lignes.push(`NIF : ${esc(societe.nif)}`);
   if (a("rccm")) lignes.push(`RCCM : ${esc(societe.rccm)}`);
   return `
-    ${h.logo ? `<img src="${h.logo}" alt="Logo"
+    ${h.logo ? `<img src="${esc(h.logo)}" alt="Logo"
          style="max-height:55px;max-width:180px;object-fit:contain;display:block"/>` : ""}
     <div class="doc-soc" style="font-size:${tailleNom}px;font-weight:bold;margin-top:4px">${esc(societe.nom)}</div>
     ${lignes.map(l => `<div class="doc-coord" style="font-size:10px;color:#555">${l}</div>`).join("")}`;
@@ -112,10 +134,11 @@ export function blocSociete(
 /**
  * La mention de bas de page, quand il n'y a pas d'image de pied : celle
  * du réglage, sinon celle qu'on donne (le pied de facture de la société).
- * Interpolée BRUTE : le commerçant peut y mettre `<b>` ou `<br>`.
+ * Déjà échappée : le commerçant peut y mettre `<b>` ou `<br>`, pas du
+ * code (`enrichirMention`).
  */
 export function mention(h: Habillage, defaut: string): string {
-  return h.reglage?.mention?.trim() || defaut;
+  return enrichirMention(h.reglage?.mention?.trim() || defaut);
 }
 
 // =====================================================================
@@ -144,7 +167,7 @@ export function blocSignatures(signatures: SignatureDoc[] | undefined | null): s
     <div class="doc-sig" style="width:${largeur};text-align:${alignement(i)}">
       <div class="doc-sig-libelle" style="font-size:11px;font-weight:bold;text-decoration:underline;text-underline-offset:2px">${esc(x.libelle)}</div>
       <div style="height:22mm;display:flex;align-items:center;justify-content:${flex[alignement(i)]}">
-        ${x.image ? `<img src="${x.image}" alt="" style="max-height:21mm;max-width:100%;object-fit:contain"/>` : ""}
+        ${x.image ? `<img src="${esc(x.image)}" alt="" style="max-height:21mm;max-width:100%;object-fit:contain"/>` : ""}
       </div>
     </div>`;
   return `
@@ -288,7 +311,7 @@ export interface PageDoc {
   papier: Papier;
   /** Marge du texte à gauche et à droite — et en haut / en bas sans bandeau. */
   marge: string;
-  /** La mention de bas de page (HTML brut), quand il n'y a pas d'image de pied. */
+  /** La mention de bas de page (rendue par `mention`), quand il n'y a pas d'image de pied. */
   mention?: string | null;
   /** « Imprimé le … », en bas de chaque page. */
   imprimeLe?: string | null;
@@ -311,7 +334,7 @@ export function blocFiligrane(h: Habillage, papier: Papier): string {
   if (!f || h.reglage?.filigrane === false) return "";
   const effet = `opacity:${(f.opacite / 100).toFixed(2)};filter:blur(${f.flou}px)`;
   if (f.image) {
-    return `<div class="cadre-filigrane"><img src="${f.image}" alt=""
+    return `<div class="cadre-filigrane"><img src="${esc(f.image)}" alt=""
       style="width:${f.taille}%;height:auto;${effet}"/></div>`;
   }
   const t = f.texte?.trim();
@@ -344,7 +367,7 @@ function blocDuplicata(h: Habillage, papier: Papier): string {
 export function documentHTML(h: Habillage, p: PageDoc): string {
   const { h: hauteur } = PAPIER[p.papier];
   const image = (src: string, classe: string) =>
-    `<img class="${classe}" src="${src}" alt="" style="width:100%;height:auto;display:block"/>`;
+    `<img class="${classe}" src="${esc(src)}" alt="" style="width:100%;height:auto;display:block"/>`;
   const lignesPied = [
     !h.pied && p.mention ? `<div class="doc-mention">${p.mention}</div>` : "",
     p.imprimeLe ? `<div class="doc-imprime">Imprimé le ${esc(p.imprimeLe)}</div>` : "",

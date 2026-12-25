@@ -35,6 +35,14 @@ semblent vivantes.
   et recompiler. Ne jamais lancer `target/debug/gescom-serveur.exe` à la
   main après avoir compilé la fenêtre.
 
+## Un papier imprimé, à partir du 25/12/2026 (D65)
+
+- Il se fabrique dans `src/lib/generer*.ts`, chaque texte passe par `esc`
+  de `lib/impression.ts`, et il a son exemple dans
+  `outils/papiers-exemples.ts`. Vérifier : `npm run verifier:papiers`.
+- La console du serveur ne connaît ni `innerHTML` ni `onclick=` : sa
+  politique de sécurité bloquerait le second.
+
 ## Une commande qui lit, à partir du 25/12/2026 (D64)
 
 - Elle a une règle dans `coeur::lecture::regles`, ou sa raison dans

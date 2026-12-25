@@ -10,7 +10,7 @@
 // l'autre. C'est la seule chose que porte `cote`.
 
 import {
-  type Habillage, blocSociete, blocSignatures, mention, documentHTML,
+  type Habillage, blocSociete, blocSignatures, mention, documentHTML, esc,
 } from "@/lib/impression";
 import { libellePourCote } from "@/lib/genererRecu";
 
@@ -126,7 +126,6 @@ function fmtDate(iso: string): string {
   });
 }
 
-/** Échappe le HTML : un nom de tiers est une saisie libre. */
 /**
  * Les signatures d'un relevé : celles réglées pour le genre « relevé »
  * (Paramètres → Documents), tournées vers le côté fournisseur au
@@ -137,12 +136,6 @@ function signaturesReleve(h: Habillage, usine: string[], cote: "client" | "fourn
     return blocSignatures(usine.map(libelle => ({ libelle })));
   }
   return blocSignatures(h.reglage.signatures.map(s => ({ ...s, libelle: libellePourCote(s.libelle, cote) })));
-}
-
-function esc(s: string): string {
-  return s.replace(/[&<>"']/g, c => (
-    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!
-  ));
 }
 
 /**

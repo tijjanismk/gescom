@@ -43,9 +43,14 @@ pub const EMPREINTE: &str = "console-serveur";
 pub fn page(port: u16) -> String {
     let style = STYLE;
     let script = SCRIPT;
+    // Seul le script de la page s'execute (D65) : il porte ce jeton,
+    // tire a chaque chargement. Un nom de poste ou d'utilisateur qui
+    // reussirait a s'ecrire en HTML n'aurait pas le droit de tourner.
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
     format!(
         r#"<!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; connect-src 'self' http:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Gescom Serveur</title>
 <style>{style}</style>
@@ -177,7 +182,7 @@ pub fn page(port: u16) -> String {
   Cette page est servie par le serveur lui-même. La fermer n'arrête
   rien&nbsp;; fermer la fenêtre noire, si.
 </footer>
-<script>{script}</script>
+<script nonce="{nonce}">{script}</script>
 </body></html>"#
     )
 }
@@ -272,21 +277,62 @@ function texteDate(v) {
   return isNaN(d) ? v : d.toLocaleString("fr-FR");
 }
 
+// ---- La page s'ecrit en TEXTE (D65) ----
+// Un nom de poste, d'utilisateur ou de role est une saisie : il entre par
+// `textContent`, jamais colle dans du HTML — la page porte le jeton du
+// patron. Rien ici n'ecrit de HTML, et un test le garde.
+function element(balise, classe, texte) {
+  const e = document.createElement(balise);
+  if (classe) e.className = classe;
+  e.textContent = texte;
+  return e;
+}
+
+function bouton(texte, action) {
+  const b = element("button", "discret", texte);
+  b.addEventListener("click", action);
+  return b;
+}
+
+/** Une table : des entetes, puis des lignes de textes ou d'elements. */
+function remplirTable(id, entetes, lignes, vide) {
+  const zone = $(id);
+  if (!lignes.length) {
+    zone.replaceChildren(element("p", "aide", vide));
+    return;
+  }
+  const table = document.createElement("table");
+  const tete = document.createElement("tr");
+  for (const e of entetes) tete.append(element("th", "", e));
+  table.append(tete);
+  for (const l of lignes) {
+    const tr = document.createElement("tr");
+    tr.className = l.classe;
+    for (const c of l.cases) {
+      const td = document.createElement("td");
+      td.append(c ?? "—");
+      tr.append(td);
+    }
+    table.append(tr);
+  }
+  zone.replaceChildren(table);
+}
+
 async function rafraichirEtat() {
   try {
     const r = await fetch("/sante");
     const s = await r.json();
     $("pastille").textContent = s.base_saine ? "en service" : "base abîmée";
     $("pastille").className = "pastille " + (s.base_saine ? "ok" : "ko");
-    $("etat").innerHTML = `
-      <dt>Version</dt><dd>${s.version_serveur}</dd>
-      <dt>Protocole</dt><dd>v${s.version_protocole}</dd>
-      <dt>Base</dt><dd>${s.base_saine ? "saine" : "ABÎMÉE — restaurer"}</dd>
-      <dt>Postes connectés</dt><dd>${s.postes_connectes}</dd>
-      <dt>Démarré</dt><dd>${texteDate(s.demarre_le)}</dd>
-      <dt>Dernière sauvegarde</dt><dd>${
-        s.derniere_sauvegarde ? texteDate(s.derniere_sauvegarde)
-                              : "aucune depuis le démarrage"}</dd>`;
+    const dl = $("etat");
+    dl.replaceChildren();
+    ajouterLigne(dl, "Version", s.version_serveur);
+    ajouterLigne(dl, "Protocole", "v" + s.version_protocole);
+    ajouterLigne(dl, "Base", s.base_saine ? "saine" : "ABÎMÉE — restaurer");
+    ajouterLigne(dl, "Postes connectés", s.postes_connectes);
+    ajouterLigne(dl, "Démarré", texteDate(s.demarre_le));
+    ajouterLigne(dl, "Dernière sauvegarde", s.derniere_sauvegarde
+      ? texteDate(s.derniere_sauvegarde) : "aucune depuis le démarrage");
     $("adresse").textContent = location.host;
   } catch (e) {
     $("pastille").textContent = "injoignable";
@@ -344,30 +390,19 @@ async function rafraichirSupervision() {
   if (!jeton) return;
   try {
     const postes = await appeler("lire_postes");
-    $("postes").innerHTML = postes.length ? `<table>
-      <tr><th>Nom</th><th>Genre</th><th>Dernier contact</th><th></th></tr>
-      ${postes.map(p => `<tr class="${p.actif ? "" : "inactif"}">
-        <td>${p.nom}${p.actif ? "" : " (désactivé)"}</td>
-        <td>${p.genre}</td>
-        <td>${texteDate(p.dernier_contact)}</td>
-        <td>${p.genre !== "caisse" ? "" :
-          `<button class="discret" onclick="basculerPoste('${p.id}', ${p.actif})">
-             ${p.actif ? "Désactiver" : "Réactiver"}</button>`}</td>
-      </tr>`).join("")}</table>` : "<p class='aide'>Aucun poste inscrit.</p>";
+    remplirTable("postes", ["Nom", "Genre", "Dernier contact", ""], postes.map(p => ({
+      classe: p.actif ? "" : "inactif",
+      cases: [p.nom + (p.actif ? "" : " (désactivé)"), p.genre, texteDate(p.dernier_contact),
+        p.genre !== "caisse" ? "" : bouton(p.actif ? "Désactiver" : "Réactiver", () => basculerPoste(p.id, p.actif))],
+    })), "Aucun poste inscrit.");
 
     const sessions = await appeler("lire_sessions_reseau");
-    $("sessions").innerHTML = sessions.length ? `<table>
-      <tr><th>Poste</th><th>Utilisateur</th><th>Depuis</th><th></th></tr>
-      ${sessions.map(s => `<tr>
-        <td>${s.poste_nom}</td>
-        <td>${s.utilisateur_nom} (${s.role})</td>
-        <td>${texteDate(s.ouvert_le)}</td>
-        <td>${s.poste_id === moiPoste
-          ? "<span class='aide'>cette page</span>"
-          : `<button class="discret" onclick="revoquer('${s.id}')">
-              Déconnecter</button>`}</td>
-      </tr>`).join("")}</table>`
-      : "<p class='aide'>Personne n'est connecté.</p>";
+    remplirTable("sessions", ["Poste", "Utilisateur", "Depuis", ""], sessions.map(s => ({
+      classe: "",
+      cases: [s.poste_nom, s.utilisateur_nom + " (" + s.role + ")", texteDate(s.ouvert_le),
+        s.poste_id === moiPoste ? element("span", "aide", "cette page")
+          : bouton("Déconnecter", () => revoquer(s.id))],
+    })), "Personne n'est connecté.");
   } catch (err) {
     // Session tombée : on redemande les identifiants plutôt que de
     // laisser une page qui ne se met plus à jour sans le dire.
@@ -662,3 +697,29 @@ rafraichirEtat();
 setInterval(rafraichirEtat, 10000);
 setInterval(rafraichirSupervision, 10000);
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// G3 : un poste nomme `<img onerror=…>` executait du script dans la
+    /// console du patron, avec son jeton.
+    #[test]
+    fn la_console_n_ecrit_jamais_de_html() {
+        for interdit in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "onclick="] {
+            assert!(!page(40000).contains(interdit), "{interdit}");
+        }
+    }
+
+    #[test]
+    fn seul_le_script_de_la_page_s_execute() {
+        let nonce = |p: &str| {
+            let d = p.find("'nonce-").expect("la regle") + "'nonce-".len();
+            p[d..d + 32].to_string()
+        };
+        let (a, b) = (page(40000), page(40000));
+        assert!(a.contains(&format!("<script nonce=\"{}\">", nonce(&a))));
+        assert_eq!(a.matches("<script").count(), 1);
+        assert_ne!(nonce(&a), nonce(&b), "un jeton par chargement");
+    }
+}
