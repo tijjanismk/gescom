@@ -12,6 +12,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { GlassIcon, GlassHalos } from "@/components/ui/GlassIcon";
 import { KpiPetit, GRILLE } from "@/components/ui/KpiVerre";
 import { Button } from "@/components/ui/button";
+import { EchecLecture } from "@/components/EchecLecture";
 import { Label } from "@/components/ui/label";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
@@ -413,6 +414,8 @@ export function Caisse() {
   const [resume, setResume] = useState<ResumeCaisse | null>(null);
   const [mouvements, setMouvements] = useState<MouvementCaisse[]>([]);
   const [chargement, setChargement] = useState(true);
+  // Une caisse qu'on n'a pas pu lire n'est pas une caisse à ouvrir (E9).
+  const [erreur, setErreur] = useState<string | null>(null);
   const [modalOuverture, setModalOuverture] = useState(false);
   const [modalFermeture, setModalFermeture] = useState(false);
   const [modalDepense, setModalDepense] = useState(false);
@@ -427,8 +430,12 @@ export function Caisse() {
       ]);
       setResume(r);
       setMouvements(m);
+      setErreur(null);
     } catch (e) {
       console.error("Erreur caisse :", e);
+      setResume(null);
+      setMouvements([]);
+      setErreur(String(e));
     } finally {
       setChargement(false);
     }
@@ -453,12 +460,12 @@ export function Caisse() {
   // AVANT le retour anticipe du chargement : un hook derriere un `return`
   // change le nombre de hooks d'un rendu a l'autre, et React jette
   // l'ecran (« Rendered more hooks than during the previous render »).
-  useActionsPalette("caisse", sessionOuverte
+  useActionsPalette("caisse", !resume ? [] : sessionOuverte
     ? [{ id: "caisse:fermer", libelle: "Fermer la caisse", groupe: "Sur cette page",
          droit: "caisse:mouvementer", executer: () => setModalFermeture(true) }]
     : [{ id: "caisse:ouvrir", libelle: "Ouvrir la caisse", groupe: "Sur cette page",
          droit: "caisse:mouvementer", executer: () => setModalOuverture(true) }],
-    [sessionOuverte]);
+    [sessionOuverte, !resume]);
 
   if (chargement) {
     return (
@@ -487,7 +494,7 @@ export function Caisse() {
               <MinusCircle className="h-4 w-4 mr-2" /> Dépense
             </Button>
           )}
-          {sessionOuverte ? (
+          {!resume ? null : sessionOuverte ? (
             <Button variant="destructive" size="sm"
               onClick={() => setModalFermeture(true)}>
               <Lock className="h-4 w-4 mr-2" /> Clôturer
@@ -522,7 +529,12 @@ export function Caisse() {
 
       {onglet === "historique" && <OngletHistoriqueCaisse />}
 
-      {onglet === "jour" && (<>
+      {onglet === "jour" && erreur && (
+        <EchecLecture quoi="La caisse" erreur={erreur} onReessayer={charger}
+          className="relative z-[1]" />
+      )}
+
+      {onglet === "jour" && !erreur && (<>
 
       {/* Statut de la session */}
       {resume?.statut === "aucune" && (

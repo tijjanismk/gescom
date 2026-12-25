@@ -60,6 +60,8 @@ export interface CreerVenteResultat {
   total_regle: number;
   reste: number;
   statut: "payee" | "partiellement_payee" | "creance_ouverte";
+  /** Second envoi de la même `cle` : la première vente, rien de réécrit. */
+  deja_enregistree?: boolean;
 }
 
 /** `lire_taux_tva` — Attention : la clé est `taux_tva`, PAS `taux`. */

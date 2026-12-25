@@ -14,9 +14,9 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
-import { message } from "@tauri-apps/plugin-dialog";
+import { confirm, message } from "@tauri-apps/plugin-dialog";
 import { cn } from "@/lib/utils";
-import { appeler as invoke } from "@/lib/pont";
+import { appeler as invoke, etatReseau, sessionUtilisable } from "@/lib/pont";
 import { MoneyInput, parseMontant } from "@/components/MoneyInput";
 import { SelectUnite } from "@/components/SelectUnite";
 import {
@@ -25,7 +25,13 @@ import {
 import { ApercuPiece } from "@/components/ApercuPiece";
 import { useScanner } from "@/lib/useScanner";
 import { UTILISATEUR_ACTIF, DEPOT_ACTIF, definirDepotActif } from "@/App";
-import type { CreerVenteResultat } from "@/lib/types-api";
+import { EchecLecture } from "@/components/EchecLecture";
+import { lireLigne, lirePourcentage, lireQuantite, repartirRemise } from "@/lib/saisie";
+import { creerTour, reponsePerdue } from "@/lib/reponse";
+import { avecTauxFrais, remettreTaux } from "@/lib/tvaPanier";
+import {
+  type EnvoiVente, cleDuPanier, cleRefusee, completerVente, envoiEnAttente, envoyerVente, garderEnvoi, nouvelleCle, oublierEnvoi,
+} from "@/lib/envoiVente";
 
 // =====================================================================
 //  Types
@@ -74,6 +80,10 @@ function fmt(n: number): string {
 }
 function fmtQte(q: number, u: string): string {
   return `${q % 1 === 0 ? q : q.toFixed(2)} ${u}`;
+}
+/** À qui est l'envoi en attente : ce dossier, cette personne. */
+function sessionCourante(): string {
+  return `${etatReseau().dossierId ?? ""}/${UTILISATEUR_ACTIF?.id ?? ""}`;
 }
 function genId(): string { return Math.random().toString(36).slice(2); }
 function stockUV(stockBase: number, facteur: number): number {
@@ -200,7 +210,13 @@ function ModalEncaissement({
   const montantNum = parseMontant(montant);
   const rendu = montantNum - total;
 
-  useEffect(() => { setMontant(total.toString()); }, [total]);
+  // Chaque encaissement repart des espèces et du total : le mode de la
+  // vente d'avant faisait écrire des billets en Orange Money (E2).
+  useEffect(() => {
+    if (ouvert) { setMode("especes"); setMontant(total.toString()); }
+  }, [ouvert, total]);
+  // Le serveur refuse un chèque sans numéro : il ne serait tracé nulle part.
+  const chequeSansNumero = mode === "cheque" && !chequeNumero.trim();
 
   return (
     <Dialog open={ouvert} onOpenChange={onFermer}>
@@ -241,6 +257,11 @@ function ModalEncaissement({
               </div>
             </div>
           )}
+          {chequeSansNumero && (
+            <p className="text-xs text-muted-foreground">
+              Le numéro du chèque est obligatoire, pour le suivre.
+            </p>
+          )}
           {mode === "especes" && (
             <div>
               <Label>Montant reçu (F)</Label>
@@ -260,7 +281,7 @@ function ModalEncaissement({
             <Button variant="outline" onClick={onFermer} className="flex-1">Annuler</Button>
             <Button
               onClick={() => onConfirmer(mode, mode === "especes" ? montantNum : total)}
-              disabled={mode === "especes" && montantNum < total}
+              disabled={chequeSansNumero || (mode === "especes" && montantNum < total)}
               className="flex-1">
               Confirmer
             </Button>
@@ -558,6 +579,9 @@ export function Ventes() {
   const depotActifRef = useRef<string | null>(null);
   const [scannerActif, setScannerActif] = useState(false);
   const [chargementInitial, setChargementInitial] = useState(true);
+  // E9 : le comptoir n'a pas pu se charger, ou se relire depuis.
+  const [erreurChargement, setErreurChargement] = useState<string | null>(null);
+  const [erreurRelecture, setErreurRelecture] = useState<string | null>(null);
 
   // Client & avoirs
   const [client, setClient] = useState<Client | null>(null);
@@ -567,6 +591,8 @@ export function Ventes() {
 
   const [totalAvoirs, setTotalAvoirs] = useState(0);
   const [avoirAAppliquer, setAvoirAAppliquer] = useState(0);
+  const [erreurAvoirs, setErreurAvoirs] = useState<string | null>(null);
+  const [relireAvoirs, setRelireAvoirs] = useState(0);
 
   // Article
   const [rechercheArticle, setRechercheArticle] = useState("");
@@ -590,6 +616,15 @@ export function Ventes() {
 
   // Panier
   const [panier, setPanier] = useState<LignePanier[]>([]);
+  // E1 : la clé de la vente, tirée quand le panier commence. Un second
+  // envoi avec la même clé ne vend pas deux fois.
+  const cle = useRef<string | null>(null);
+  useEffect(() => { cle.current = cleDuPanier(cle.current, panier.length); }, [panier.length]);
+  // L'envoi dont la réponse s'est perdue : tant qu'il est là, l'écran ne
+  // vend rien d'autre — on le renvoie tel quel, ou on l'abandonne.
+  const [attente, setAttente] = useState<EnvoiVente | null>(() => envoiEnAttente(sessionCourante()));
+  const attenteRef = useRef(attente);
+  attenteRef.current = attente;
   const [modeReglement, setModeReglement] = useState<"comptant" | "credit">("comptant");
   // La date de l'AFFAIRE, quand ce n'est pas aujourd'hui : on note sur
   // papier et on saisit le soir. Vide = aujourd'hui. Le champ n'apparait
@@ -616,6 +651,7 @@ export function Ventes() {
     useState<{ texte: string; type: "succes" | "erreur" | "attente" } | null>(null);
 
   const inputArticleRef = useRef<HTMLInputElement>(null);
+  const tourArticles = useRef(creerTour()).current;
   // Les prix saisis / de reference sont des prix HORS TAXE.
   // La TVA est AJOUTEE par-dessus : le client paie HT + TVA.
   // On calcule ici le PU TTC une seule fois par ligne, et c'est ce PU
@@ -629,34 +665,24 @@ export function Ventes() {
   // quantite) = montant du) : elle se REPARTIT sur les lignes, au
   // prorata, en baissant le prix unitaire de chacune. Le total affiche
   // est celui des lignes une fois baissees — c'est ce qui part au
-  // serveur et ce que le client paie, au franc pres. La derniere ligne
-  // prend le reste de la repartition, pour que la somme tombe juste.
+  // serveur et ce que le client paie, au franc pres. Quand un prix a
+  // l'unite ne permet pas de tomber juste, l'ecart s'affiche (E8 ;
+  // `repartirRemise`, lib/saisie.ts).
   const [remiseGlobaleMode, setRemiseGlobaleMode] = useState<"pct" | "montant">("pct");
   const [remiseGlobale, setRemiseGlobale] = useState("");
-  const totalBrut = panier.reduce((s, l) => s + Math.round(puTTCBrut(l) * l.quantite), 0);
-  const remiseVoulue = (() => {
-    if (remiseGlobaleMode === "pct") {
-      const pct = parseFloat(remiseGlobale) || 0;
-      return pct > 0 && pct <= 100 ? Math.round(totalBrut * pct / 100) : 0;
-    }
-    return Math.min(totalBrut, Math.max(0, parseMontant(remiseGlobale) || 0));
-  })();
-  const puTTCParLigne = new Map<LignePanier, number>();
-  {
-    let restant = remiseVoulue;
-    panier.forEach((l, i) => {
-      const brut = Math.round(puTTCBrut(l) * l.quantite);
-      const part = totalBrut > 0
-        ? (i === panier.length - 1 ? restant : Math.round(remiseVoulue * brut / totalBrut))
-        : 0;
-      restant -= part;
-      const pu = l.quantite > 0 ? Math.round((brut - part) / l.quantite) : puTTCBrut(l);
-      puTTCParLigne.set(l, Math.max(0, pu));
-    });
-  }
-  const puTTC = (l: LignePanier) => puTTCParLigne.get(l) ?? puTTCBrut(l);
-  const total    = panier.reduce((s, l) => s + Math.round(puTTC(l) * l.quantite), 0);
-  const remiseAppliquee = totalBrut - total;
+  const lignesBrutes = panier.map(l => ({ puBrut: puTTCBrut(l), quantite: l.quantite }));
+  const sousTotal = lignesBrutes.reduce((s, l) => s + Math.round(l.puBrut * l.quantite), 0);
+  // Un pourcentage illisible (« 120 ») ne vaut pas « pas de remise » : on
+  // le dit, et on n'encaisse pas.
+  const remisePctLue = remiseGlobale.trim() === "" ? 0 : lirePourcentage(remiseGlobale);
+  const remiseIllisible = remiseGlobaleMode === "pct" && remisePctLue === null;
+  const remiseVoulue = remiseGlobaleMode === "pct"
+    ? Math.round(sousTotal * (remisePctLue ?? 0) / 100)
+    : Math.min(sousTotal, parseMontant(remiseGlobale));
+  const {
+    prix: prixRemises, totalBrut, total, appliquee: remiseAppliquee,
+  } = repartirRemise(lignesBrutes, remiseVoulue, remiseGlobaleMode === "montant");
+  const puTTC = (l: LignePanier) => prixRemises[panier.indexOf(l)] ?? puTTCBrut(l);
   // HT et TVA se lisent sur les lignes REMISEES : la remise porte sur
   // le TTC, la TVA contenue baisse avec (D8).
   const totalHT  = panier.reduce((s, l) =>
@@ -667,47 +693,52 @@ export function Ventes() {
   const acompteNum = parseMontant(acompte);
 
   // ---- Chargement initial ----
-  useEffect(() => {
-    async function charger() {
-      try {
-        const role = UTILISATEUR_ACTIF?.role ?? "employe";
-        // taux_tva_defaut est fourni directement par lire_articles_avec_unites :
-        // une seule source, celle de Parametres -> TVA.
-        const [gen, clients, articles, tousDepots, scannerConfig] = await Promise.all([
-          invoke<Client>("lire_client_generique"),
-          invoke<Client[]>("lire_clients"),
-          // Le stock renvoye est celui du depot demande : sans cela, un
-          // vendeur d'un autre magasin voyait le stock du depot par defaut.
-          invoke<Article[]>("lire_articles_avec_unites",
-                            { role, depotId: DEPOT_ACTIF }),
-          invoke<Depot[]>("lire_depots"),
-          invoke<boolean>("lire_config_scanner"),
-        ]);
-        setClientGenerique(gen);
-        setClient(gen);
-        setTousClients(clients);
-        setTousArticles(articles);
-        setDepots(tousDepots);
-        invoke<StockDepot[]>("lire_stock_multi_depots")
-          .then(setStockDepots).catch(console.error);
-        // Le depot de la sidebar fait foi. Sans cela, filtrer sur un
-        // depot puis vendre sortait la marchandise du depot PAR DEFAUT
-        // — le stock baissait au mauvais endroit.
-        // DEPOT_ACTIF null = vue consolidee : on retombe sur le defaut.
-        setDepotActif(
-          tousDepots.find(d => d.id === DEPOT_ACTIF)
-          ?? tousDepots.find(d => d.est_defaut)
-          ?? tousDepots[0]
-        );
-        setScannerActif(scannerConfig);
-      } catch (e) {
-        console.error("Erreur chargement ventes :", e);
-      } finally {
-        setChargementInitial(false);
-      }
+  async function charger() {
+    setChargementInitial(true);
+    setErreurChargement(null);
+    try {
+      const role = UTILISATEUR_ACTIF?.role ?? "employe";
+      // taux_tva_defaut est fourni directement par lire_articles_avec_unites :
+      // une seule source, celle de Parametres -> TVA.
+      const [gen, clients, articles, tousDepots, scannerConfig] = await Promise.all([
+        invoke<Client>("lire_client_generique"),
+        invoke<Client[]>("lire_clients"),
+        // Le stock renvoye est celui du depot demande : sans cela, un
+        // vendeur d'un autre magasin voyait le stock du depot par defaut.
+        invoke<Article[]>("lire_articles_avec_unites",
+                          { role, depotId: DEPOT_ACTIF }),
+        invoke<Depot[]>("lire_depots"),
+        // Un reglage de confort : son echec n'empeche pas de vendre.
+        invoke<boolean>("lire_config_scanner").catch(e => {
+          console.error("Reglage du scanner :", e);
+          return false;
+        }),
+      ]);
+      setClientGenerique(gen);
+      setClient(gen);
+      setTousClients(clients);
+      setTousArticles(articles);
+      setDepots(tousDepots);
+      invoke<StockDepot[]>("lire_stock_multi_depots")
+        .then(setStockDepots).catch(e => setErreurRelecture(String(e)));
+      // Le depot de la sidebar fait foi. Sans cela, filtrer sur un
+      // depot puis vendre sortait la marchandise du depot PAR DEFAUT
+      // — le stock baissait au mauvais endroit.
+      // DEPOT_ACTIF null = vue consolidee : on retombe sur le defaut.
+      setDepotActif(
+        tousDepots.find(d => d.id === DEPOT_ACTIF)
+        ?? tousDepots.find(d => d.est_defaut)
+        ?? tousDepots[0]
+      );
+      setScannerActif(scannerConfig);
+    } catch (e) {
+      console.error("Erreur chargement ventes :", e);
+      setErreurChargement(String(e));
+    } finally {
+      setChargementInitial(false);
     }
-    charger();
-  }, []);
+  }
+  useEffect(() => { charger(); }, []);
 
   // ---- Recharger les articles quand la fenetre reprend le focus ----
   // Un taux de TVA modifie dans Parametres n'etait visible qu'au
@@ -717,7 +748,7 @@ export function Ventes() {
   useEffect(() => {
     function surRetour() {
       if (document.visibilityState === "visible") {
-        rechargerArticles().catch(console.error);
+        rechargerArticles();
       }
     }
     window.addEventListener("focus", surRetour);
@@ -745,7 +776,9 @@ export function Ventes() {
 
   // ---- Charger les avoirs quand le client change ----
   useEffect(() => {
+    let annule = false;
     async function chargerAvoirs() {
+      setErreurAvoirs(null);
       // `!client` en plus de estComptant : TS ne deduit pas le non-null.
       if (estComptant || !client) {
         setTotalAvoirs(0);
@@ -757,16 +790,20 @@ export function Ventes() {
         // nulle part, on ne la demande plus.
         const total = await invoke<number>(
           "total_avoirs_client", { clientId: client.id });
-        setTotalAvoirs(total);
+        if (!annule) setTotalAvoirs(total);
       } catch (e) {
         console.error("Erreur avoirs :", e);
+        // Ne pas laisser l'avoir du client d'avant.
+        if (!annule) { setTotalAvoirs(0); setAvoirAAppliquer(0); setErreurAvoirs(String(e)); }
       }
     }
     chargerAvoirs();
-  }, [client, clientGenerique, estComptant]);
+    return () => { annule = true; };
+  }, [client, clientGenerique, estComptant, relireAvoirs]);
 
   // ---- Scanner code-barres ----
   const handleScan = useCallback(async (code: string) => {
+    if (attenteRef.current) return;
     try {
       const article = await invoke<Article | null>(
         "chercher_article_par_code_barre", { codeBarre: code }
@@ -806,6 +843,8 @@ export function Ventes() {
       }
     } catch (e) {
       console.error("Erreur scan :", e);
+      setScannerNotification({ texte: `Article non lu : ${e}`, type: "erreur" });
+      setTimeout(() => setScannerNotification(null), 3000);
     }
   }, []);
 
@@ -817,23 +856,71 @@ export function Ventes() {
   // Le stock par depot est recharge EN MEME TEMPS : il n'etait lu qu'au
   // montage, si bien qu'a partir de la deuxieme vente la repartition se
   // fondait sur des quantites perimees.
+  // Ne jette pas : un stock pas relu se dit, il ne fait echouer rien
+  // d'autre (E1).
   async function rechargerArticles(depotId?: string) {
     const role = UTILISATEUR_ACTIF?.role ?? "employe";
     // La ref et non l'etat : le handler de focus est enregistre une
     // seule fois et capturerait le depot du premier rendu.
     const dep = depotId ?? depotActifRef.current ?? undefined;
-    const [articles, stocks] = await Promise.all([
-      invoke<Article[]>("lire_articles_avec_unites", { role, depotId: dep }),
-      invoke<StockDepot[]>("lire_stock_multi_depots"),
-    ]);
-    setTousArticles(articles);
-    setStockDepots(stocks);
+    const estLaDerniere = tourArticles();
+    try {
+      const [articles, stocks] = await Promise.all([
+        invoke<Article[]>("lire_articles_avec_unites", { role, depotId: dep }),
+        invoke<StockDepot[]>("lire_stock_multi_depots"),
+      ]);
+      if (!estLaDerniere()) return;
+      setTousArticles(articles);
+      setStockDepots(stocks);
+      // La TVA a pu changer depuis que le panier est ouvert : ses lignes
+      // suivent, le prix tape reste. L'article en cours de saisie aussi.
+      setPanier(prev => remettreTaux(prev, articles));
+      setArticleSelectionne(prev => prev && avecTauxFrais(prev, articles));
+      setErreurRelecture(null);
+    } catch (e) {
+      console.error("Relecture des articles :", e);
+      if (estLaDerniere()) setErreurRelecture(String(e));
+    }
   }
+
+  const bandeauAttente = attente && (
+    <div role="alert" data-testid="vente-sans-reponse"
+      className="m-3 shrink-0 rounded-lg border border-border border-l-4 border-l-orange-600 bg-card p-4">
+      <p className="text-sm font-medium">
+        Le serveur n'a pas répondu. La vente de {fmt(attente.total)} ({attente.client}) est
+        peut-être déjà enregistrée : ne pas la ressaisir.
+      </p>
+      <p className="mt-1 text-sm text-muted-foreground">
+        Quand le réseau est revenu, la renvoyer d'ici. Puis vérifier dans
+        l'Historique qu'elle n'y est qu'une fois.
+      </p>
+      <div className="mt-3 flex gap-2">
+        <Button size="sm" onClick={() => envoyer(attente)} disabled={chargementVente}>
+          {chargementVente ? <Loader2 className="h-4 w-4 animate-spin" /> : "Renvoyer la vente"}
+        </Button>
+        <Button size="sm" variant="outline" onClick={abandonnerEnvoi} disabled={chargementVente}>
+          Abandonner
+        </Button>
+      </div>
+    </div>
+  );
 
   if (chargementInitial) {
     return (
       <div className="flex-1 flex items-center justify-center">
         <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+
+  // Sans articles ni clients, un comptoir vide ferait croire a un
+  // catalogue vide (E9).
+  if (erreurChargement) {
+    return (
+      <div className="flex-1 overflow-auto p-3">
+        {bandeauAttente}
+        <EchecLecture quoi="Le comptoir (articles, clients, magasins)"
+          erreur={erreurChargement} onReessayer={charger} className="m-3" />
       </div>
     );
   }
@@ -868,6 +955,7 @@ export function Ventes() {
   async function handleCreerArticle() {
     if (!naNom.trim() || !naUnite.trim() || !naPrix) return;
     setNaEnCours(true);
+    const nom = naNom.trim();
     try {
       await invoke("creer_article_rapide", {
         nom: naNom.trim(),
@@ -875,18 +963,25 @@ export function Ventes() {
         prixReference: parseMontant(naPrix),
         prixAchat: null,
       });
+    } catch (e) {
+      setNaEnCours(false);
+      await message(`${e}`, {
+        title: reponsePerdue(e) ? "Article peut-être créé" : "Création impossible", kind: "error" });
+      return;
+    }
+    setModalNouvelArticle(false);
+    try {
       const role = UTILISATEUR_ACTIF?.role ?? "employe";
       const articles = await invoke<Article[]>(
         "lire_articles_avec_unites", { role, depotId: depotActif?.id });
       setTousArticles(articles);
       const cree = articles.find(
-        a => a.nom.toLowerCase() === naNom.trim().toLowerCase());
-      setModalNouvelArticle(false);
+        a => a.nom.toLowerCase() === nom.toLowerCase());
       // Le stock est à zéro : la vente partira à découvert, ce qui est
       // le comportement voulu (D32 ne restreint que les transferts).
       if (cree) selectionnerArticle(cree);
     } catch (e) {
-      await message(`${e}`, { title: "Création impossible", kind: "error" });
+      setErreurRelecture(String(e));
     } finally {
       setNaEnCours(false);
     }
@@ -912,7 +1007,9 @@ export function Ventes() {
 
   const stockDispo = articleSelectionne && uniteSelectionnee
     ? stockUV(articleSelectionne.stock, uniteSelectionnee.facteur) : 0;
-  const qteNum = parseFloat(quantite) || 0;
+  // L'apercu et le panier lisent la meme ligne (E10).
+  const saisie = lireLigne(quantite, prixPratique);
+  const qteNum = lireQuantite(quantite) ?? 0;
   // Stock de l'article selectionne, depot par depot.
   const stockAilleurs = articleSelectionne
     ? stockDepots.filter(sd =>
@@ -953,11 +1050,11 @@ export function Ventes() {
 
   // Ecart entre le prix de reference et le prix pratique, sur la
   // quantite saisie. Positif = remise, negatif = majoration.
-  const ecartUnitaire = uniteSelectionnee
-    ? uniteSelectionnee.prix_reference - (parseMontant(prixPratique) || 0)
+  const ecartLigne = uniteSelectionnee && saisie.ok
+    ? Math.round(uniteSelectionnee.prix_reference * saisie.quantite) - saisie.montant
     : 0;
-  const economie   = Math.max(0,  ecartUnitaire) * (parseFloat(quantite) || 1);
-  const majoration = Math.max(0, -ecartUnitaire) * (parseFloat(quantite) || 1);
+  const economie   = Math.max(0,  ecartLigne);
+  const majoration = Math.max(0, -ecartLigne);
 
   // Texte affiche au vendeur : « 5 ici · 30 à Djelibougou ».
   const resumeStock = articleSelectionne && !suiviSel
@@ -969,9 +1066,8 @@ export function Ventes() {
 
   // ---- Panier ----
   function ajouterAuPanier() {
-    if (!articleSelectionne || !uniteSelectionnee) return;
-    const qte = parseFloat(quantite) || 1;
-    const prix = parseMontant(prixPratique) || uniteSelectionnee.prix_reference;
+    if (!articleSelectionne || !uniteSelectionnee || !saisie.ok) return;
+    const { quantite: qte, prix } = saisie;
 
     // Le depot actif ne suffit pas mais un autre a le complement :
     // on met la vente EN PAUSE et on demande la repartition. Quelqu'un
@@ -1000,6 +1096,9 @@ export function Ventes() {
     setPanier([]); setClient(clientGenerique);
     setModeReglement("comptant"); setAcompte(""); setDateVente("");
     setAvoirAAppliquer(0); setRemiseGlobale("");
+    // E2 : rien du paiement de cette vente ne passe a la suivante.
+    setModeAcompte("especes"); setModePaiementComptant("especes");
+    setChequeNumero(""); setChequeBanque("");
   }
 
   // ---- Avoir ----
@@ -1013,116 +1112,124 @@ export function Ventes() {
   }
 
   // ---- Confirmation vente ----
-  async function handleConfirmerVente() {
+  function handleConfirmerVente() {
     if (!client || !depotActif) return;
-    setChargementVente(true);
-
-    try {
-      const role = UTILISATEUR_ACTIF?.role ?? "employe";
-      const lignes = panier.map(l => ({
-        article_id: l.article.id,
-        unite_vente_id: l.unite.id,
-        // Depot de la ligne, pas le depot actif : une vente repartie
-        // puise dans plusieurs depots.
-        depot_source_id: l.depot_id || depotActif.id,
-        source_approvisionnement: "stock",
-        quantite: l.quantite,
-        facteur: l.unite.facteur,
-        // Envoyes en TTC : le backend extrait la TVA du TTC (D8).
-        prix_reference: Math.round(
-          l.unite.prix_reference * (1 + (l.article.taux_tva_defaut ?? 0))
-        ),
-        prix_pratique: puTTC(l),
-        taux_tva: l.article.taux_tva_defaut ?? 0.0,
-        // Le drapeau était calculé et affiché en orange, mais jamais
-        // transmis : la colonne `ligne_vente.vente_a_decouvert` restait
-        // à 0 partout, et rien ne permettait de compter ces ventes.
-        a_decouvert: l.a_decouvert,
-      }));
-
-      const { vente_id } = await invoke<CreerVenteResultat>("creer_vente", {
+    const role = UTILISATEUR_ACTIF?.role ?? "employe";
+    const lignes = panier.map(l => ({
+      article_id: l.article.id,
+      unite_vente_id: l.unite.id,
+      // Depot de la ligne, pas le depot actif : une vente repartie
+      // puise dans plusieurs depots.
+      depot_source_id: l.depot_id || depotActif.id,
+      source_approvisionnement: "stock",
+      quantite: l.quantite,
+      facteur: l.unite.facteur,
+      // Envoyes en TTC : le backend extrait la TVA du TTC (D8).
+      prix_reference: Math.round(
+        l.unite.prix_reference * (1 + (l.article.taux_tva_defaut ?? 0))
+      ),
+      prix_pratique: puTTC(l),
+      taux_tva: l.article.taux_tva_defaut ?? 0.0,
+      // Le drapeau était calculé et affiché en orange, mais jamais
+      // transmis : la colonne `ligne_vente.vente_a_decouvert` restait
+      // à 0 partout, et rien ne permettait de compter ces ventes.
+      a_decouvert: l.a_decouvert,
+    }));
+    const paye = modeReglement === "comptant" ? totalApresAvoir : acompteNum;
+    const moyen = modeReglement === "comptant" ? modePaiementComptant : modeAcompte;
+    return envoyer({
+      cle: cle.current ?? (cle.current = nouvelleCle()),
+      params: {
         clientId: client.id, depotId: depotActif.id,
         modeReglement, lignes, utilisateurRole: role,
         // Reglement dans la MEME transaction que la vente : plus de
         // fenetre ou le stock est sorti sans que le paiement soit passe.
-        montantPaye: modeReglement === "comptant" ? totalApresAvoir : acompteNum,
-        modePaiement: modeReglement === "comptant" ? modePaiementComptant : modeAcompte,
+        montantPaye: paye,
+        modePaiement: moyen,
         avoirMontant: avoirAAppliquer > 0 ? avoirAAppliquer : null,
         dateVente: dateVente || null,
-      });
+      },
+      total, client: client.nom, session: sessionCourante(),
+      // Un cheque se trace pour suivre son encaissement.
+      cheque: moyen === "cheque" && paye > 0 && chequeNumero.trim()
+        ? { numero: chequeNumero.trim(), banque: chequeBanque.trim(), montant: paye }
+        : null,
+    });
+  }
 
-      // Cheque : le tracer pour pouvoir suivre son encaissement.
-      // Non bloquant — la vente est faite, le client est parti.
-      const moyenUtilise = modeReglement === "comptant"
-        ? modePaiementComptant : modeAcompte;
-      const montantCheque = modeReglement === "comptant"
-        ? totalApresAvoir : acompteNum;
-      if (moyenUtilise === "cheque" && montantCheque > 0 && chequeNumero.trim()) {
-        try {
-          await invoke("enregistrer_cheque", {
-            paiementId: null,
-            venteId: vente_id,
-            numero: chequeNumero.trim(),
-            banque: chequeBanque.trim() || "—",
-            tireur: client.nom,
-            montant: montantCheque,
-            dateEmission: null,
-            dateEcheance: null,
-          });
-        } catch (e) {
-          console.error("Cheque non enregistre :", e);
-          await message(
-            `Vente enregistrée, mais le chèque n'a pas été tracé.\n${e}\n\n` +
-            `L'ajouter manuellement dans l'écran Chèques.`,
-            { title: "Chèque non tracé", kind: "warning" },
-          );
-        }
-      }
+  /** Envoie une vente, ou renvoie celle dont la reponse s'est perdue :
+   *  le meme envoi, la meme cle (E1, lib/envoiVente.ts). */
+  async function envoyer(envoi: EnvoiVente) {
+    const renvoi = attente !== null;
+    setChargementVente(true);
+    const issue = await envoyerVente(envoi, invoke);
+    setModalConfirmation(false);
 
-      // Facture commerciale (D16) — seul document de la vente depuis que
-      // la table `facture` legacy n'est plus alimentee.
-      //   comptant -> statut "validee"   |   credit -> statut "emis"
-      // Toujours non bloquant : la vente et le paiement sont deja
-      // enregistres, on ne bloque pas le caissier devant son client.
-      // Mais l'echec doit se VOIR : sans facture, rien a imprimer.
-      try {
-        await invoke("creer_facture_depuis_vente", {
-          venteId: vente_id,
-          clientId: client.id,
-          modeReglement,
-          utilisateurRole: role,
-        });
-      } catch (e) {
-        console.error("Facture POS non creee :", e);
-        await message(
-          `Vente enregistrée, mais la facture n'a pas pu être créée.\n${e}`,
-          { title: "Facture manquante", kind: "warning" },
-        );
-      }
-
-      await rechargerArticles();
-      setModalConfirmation(false);
-      setChequeNumero(""); setChequeBanque("");
-      viderPanier();
-      // La facture derriere la vente (D16 : creee en try/catch, elle
-      // peut manquer — alors rien a montrer).
-      invoke<string | null>("lire_piece_de_vente", { venteId: vente_id })
-        .then(p => setPieceAImprimer(p))
-        .catch(() => setPieceAImprimer(null));
-
-    } catch (e) {
-      setModalConfirmation(false);
-      // Le panier est intact : après ouverture de la caisse, il suffit
-      // de revalider. Rien n'a été écrit, creer_vente refuse AVANT
-      // d'ouvrir sa transaction.
-      if (estCaisseFermee(e)) {
-        setModalCaisse(true);
-      } else {
-        await message(`Erreur : ${e}`, { title: "Erreur", kind: "error" });
-      }
-    } finally {
+    // Pas de reponse, ou plus de session : on ne sait pas. L'envoi reste.
+    if (issue.etat === "inconnue" || (issue.etat === "refusee" && renvoi && !sessionUtilisable())) {
+      garderEnvoi(envoi);
+      setAttente(envoi);
       setChargementVente(false);
+      return;
     }
+
+    oublierEnvoi();
+    setAttente(null);
+
+    if (issue.etat === "refusee") {
+      setChargementVente(false);
+      if (cleRefusee(issue.raison)) cle.current = panier.length > 0 ? nouvelleCle() : null;
+      // Rien n'est ecrit, le panier est intact : creer_vente refuse
+      // AVANT d'ouvrir sa transaction. Apres ouverture de la caisse, il
+      // suffit de revalider.
+      if (estCaisseFermee(issue.raison) && panier.length > 0) {
+        setModalCaisse(true);
+        return;
+      }
+      // Un refus peut venir de ce que l'ecran a de perime (TVA coupee sur
+      // un autre poste) : relire, pour que la vente revalidee passe.
+      rechargerArticles();
+      await message(
+        renvoi
+          ? `Vente refusée : ${issue.raison}\n\nRegarder dans l'Historique avant de la refaire.`
+          : `Vente refusée, rien n'est enregistré.\n${issue.raison}`,
+        { title: "Vente refusée", kind: "error" });
+      return;
+    }
+
+    // La vente est ecrite. D'abord vider le panier : quoi qu'il arrive
+    // ensuite, elle ne se revalide pas et rien ne dit qu'elle a echoue.
+    cle.current = null;
+    viderPanier();
+    setChargementVente(false);
+    const { pieceId, avis } = await completerVente(envoi, issue.venteId, invoke);
+    setPieceAImprimer(pieceId);
+    rechargerArticles();
+    if (issue.deja) {
+      await message(
+        "La vente était déjà enregistrée. Elle n'a pas été écrite deux fois." +
+        // Une vente retouchee apres un refus rare (exercice clos entre les
+        // deux envois) : c'est la premiere qui compte.
+        (issue.total !== envoi.total
+          ? `\n\nElle est de ${fmt(issue.total)}, pas de ${fmt(envoi.total)} : ce qui a changé depuis n'y est pas.`
+          : ""),
+        { title: "Vente enregistrée", kind: "info" });
+    }
+    for (const a of avis) {
+      await message(a, { title: "Vente enregistrée", kind: "warning" });
+    }
+  }
+
+  async function abandonnerEnvoi() {
+    const oui = await confirm(
+      "La vente est peut-être déjà enregistrée.\n\n" +
+      "Regarder d'abord dans l'Historique. Abandonner vide le panier et " +
+      "n'annule rien.",
+      { title: "Abandonner cette vente", kind: "warning" });
+    if (!oui) return;
+    oublierEnvoi();
+    setAttente(null);
+    viderPanier();
   }
 
   // Confirme la repartition : une ligne de panier PAR depot.
@@ -1170,8 +1277,19 @@ export function Ventes() {
         onValider={validerRepartition}
       />
 
+      {bandeauAttente}
+      {erreurRelecture && (
+        <EchecLecture quoi="Prix et stock, peut-être périmés à l'écran" erreur={erreurRelecture}
+          onReessayer={() => rechargerArticles()} className="m-3 shrink-0" />
+      )}
+      {erreurAvoirs && (
+        <EchecLecture quoi={`Les avoirs de ${client?.nom ?? "ce client"}`} erreur={erreurAvoirs}
+          onReessayer={() => setRelireAvoirs(n => n + 1)} className="m-3 shrink-0" />
+      )}
+
       {/* En-tête */}
-      <div className="flex items-center justify-between px-4 h-12 border-b border-border bg-card shrink-0">
+      <div inert={!!attente}
+        className={cn("flex items-center justify-between px-4 h-12 border-b border-border bg-card shrink-0", attente && "opacity-50")}>
         <div className="flex items-center gap-3">
           <h1 className="font-semibold text-sm">Nouvelle vente</h1>
           {/* Indicateur scanner */}
@@ -1192,7 +1310,7 @@ export function Ventes() {
                 definirDepotActif(d.id);
                 // Le stock affiche suit le depot : sinon l'ecran continue
                 // d'annoncer les quantites du magasin precedent.
-                rechargerArticles(d.id).catch(console.error);
+                rechargerArticles(d.id);
               }}>
               <SelectTrigger className="h-7 text-xs w-40">
                 <Warehouse className="h-3 w-3 mr-1" />
@@ -1238,7 +1356,9 @@ export function Ventes() {
         </div>
       )}
 
-      <div className="flex-1 flex overflow-hidden">
+      {/* Un envoi sans réponse fige la vente : la retoucher ferait renvoyer
+          autre chose que ce qui est peut-être écrit. */}
+      <div inert={!!attente} className={cn("flex-1 flex overflow-hidden", attente && "opacity-50")}>
 
         {/* ── Colonne gauche ── */}
         <div className="w-1/2 flex flex-col p-4 gap-4 border-r border-border overflow-auto">
@@ -1409,7 +1529,7 @@ export function Ventes() {
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <Label className="text-xs">Quantité</Label>
-                  <Input type="number" value={quantite}
+                  <Input type="text" inputMode="decimal" value={quantite}
                     onChange={e => setQuantite(e.target.value)}
                     className={cn("h-8 text-sm mt-0.5", aDecouvert && "border-orange-400")}
                     autoFocus
@@ -1427,18 +1547,15 @@ export function Ventes() {
                     calculer de tete. */}
                 <div>
                   <Label className="text-xs">Remise %</Label>
-                  <Input type="number" min="0" max="100" step="1"
+                  <Input type="text" inputMode="decimal"
                     value={remisePct}
                     onChange={e => {
                       const v = e.target.value;
                       setRemisePct(v);
-                      const pct = parseFloat(v) || 0;
+                      const pct = v.trim() === "" ? 0 : lirePourcentage(v);
                       const ref = uniteSelectionnee?.prix_reference ?? 0;
-                      if (pct > 0 && pct <= 100) {
-                        setPrixPratique(String(Math.round(ref * (1 - pct / 100))));
-                      } else if (v === "" || pct === 0) {
-                        setPrixPratique(String(ref));
-                      }
+                      // Illisible : le prix s'efface, la ligne le redemande.
+                      setPrixPratique(pct === null ? "" : String(Math.round(ref * (1 - pct / 100))));
                     }}
                     className="h-8 mt-0.5 text-sm text-right"
                     onKeyDown={e => e.key === "Enter" && ajouterAuPanier()} />
@@ -1447,9 +1564,7 @@ export function Ventes() {
               <div className="flex items-center justify-between">
                 <div className="flex flex-col">
                   <span className="text-xs text-muted-foreground">
-                    Sous-total : {fmt(Math.round(
-                      (parseMontant(prixPratique) || 0) * (parseFloat(quantite) || 1)
-                    ))}
+                    {saisie.ok ? `Sous-total : ${fmt(saisie.montant)}` : saisie.motif}
                   </span>
                   {economie > 0 && (
                     <span className="text-xs text-green-600">
@@ -1462,7 +1577,7 @@ export function Ventes() {
                     </span>
                   )}
                 </div>
-                <Button size="sm" onClick={ajouterAuPanier}>Ajouter →</Button>
+                <Button size="sm" onClick={ajouterAuPanier} disabled={!saisie.ok}>Ajouter →</Button>
               </div>
             </div>
           )}
@@ -1596,12 +1711,18 @@ export function Ventes() {
                 remiseAppliquee > 0 ? "border-orange-600" : "border-border",
               )}>
                 <Label className="text-xs text-muted-foreground whitespace-nowrap">Remise</Label>
-                <Input
-                  type="text" inputMode="decimal"
-                  value={remiseGlobale}
-                  onChange={e => setRemiseGlobale(e.target.value.replace(/[^0-9.,\s]/g, ""))}
-                  placeholder={remiseGlobaleMode === "pct" ? "0" : "0 F"}
-                  className="h-7 text-sm text-right flex-1" />
+                {remiseGlobaleMode === "pct" ? (
+                  <Input
+                    type="text" inputMode="decimal" aria-label="Remise globale en %"
+                    value={remiseGlobale} aria-invalid={remiseIllisible}
+                    onChange={e => setRemiseGlobale(e.target.value.replace(/[^0-9.,\s]/g, ""))}
+                    placeholder="0"
+                    className="h-7 text-sm text-right flex-1" />
+                ) : (
+                  <MoneyInput value={remiseGlobale} onChange={setRemiseGlobale}
+                    aria-label="Remise globale en francs"
+                    placeholder="0 F" className="h-7 flex-1" />
+                )}
                 <div className="flex rounded-md border border-border overflow-hidden text-xs">
                   {(["pct", "montant"] as const).map(m => (
                     <button key={m} type="button"
@@ -1616,6 +1737,16 @@ export function Ventes() {
                   <span className="text-xs text-orange-700 whitespace-nowrap">−{fmt(remiseAppliquee)}</span>
                 )}
               </div>
+            )}
+
+            {remiseIllisible && (
+              <p className="text-xs text-red-600">La remise se tape entre 0 et 100 %.</p>
+            )}
+            {remiseGlobaleMode === "montant" && remiseAppliquee !== remiseVoulue && (
+              <p className="text-xs text-muted-foreground">
+                {fmt(remiseVoulue)} demandés, {fmt(remiseAppliquee)} appliqués : le prix
+                à l'unité ne se coupe pas en dessous du franc.
+              </p>
             )}
 
             {/* Total */}
@@ -1698,7 +1829,7 @@ export function Ventes() {
             )}
 
             <Button className="w-full" size="lg"
-              disabled={panier.length === 0 || chargementVente}
+              disabled={panier.length === 0 || chargementVente || remiseIllisible}
               onClick={() => modeReglement === "comptant" && totalApresAvoir > 0
                 ? setModalEncaissement(true)
                 : setModalConfirmation(true)

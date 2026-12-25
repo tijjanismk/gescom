@@ -29,3 +29,9 @@ export function lireMontant(texte: string): number | null {
   const n = Number(c);
   return Number.isSafeInteger(n) ? n : null;
 }
+
+/** Quelque chose est tapé, mais ce n'est pas un montant : à dire, plutôt
+ * que de faire comme si le champ était vide. */
+export function montantIllisible(texte: string): boolean {
+  return texte.trim() !== "" && lireMontant(texte) === null;
+}

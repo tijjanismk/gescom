@@ -11,6 +11,7 @@
 
 import { useState, useEffect } from "react";
 import { appeler as invoke } from "@/lib/pont";
+import { reponsePerdue } from "@/lib/reponse";
 import { message } from "@tauri-apps/plugin-dialog";
 import {
   Truck, Search, Loader2, Undo2, ChevronDown, ChevronRight,
@@ -130,8 +131,9 @@ export function RetourFournisseur({ onTermine }: { onTermine: () => void }) {
   async function handleValider() {
     if (!facture || lignesRetour.length === 0 || depassement) return;
     setEnvoi(true);
+    let res: { numero: string; total: number };
     try {
-      const res = await invoke<{ numero: string; total: number }>(
+      res = await invoke<{ numero: string; total: number }>(
         "enregistrer_retour_fournisseur", {
           fournisseurId,
           depotId: null,
@@ -151,7 +153,21 @@ export function RetourFournisseur({ onTermine }: { onTermine: () => void }) {
           })),
         },
       );
+    } catch (e) {
+      setEnvoi(false);
+      await message(
+        reponsePerdue(e)
+          ? `${e}\n\nLe retour est peut-être déjà enregistré : regarder les pièces du fournisseur avant de recommencer.`
+          : `Erreur : ${e}`,
+        { title: reponsePerdue(e) ? "Réponse perdue" : "Erreur", kind: "error" });
+      return;
+    }
 
+    // Le retour est écrit : plus rien ne dit qu'il a échoué (E1).
+    setQuantites({});
+    setMotif("");
+    setOuverte(null);
+    try {
       await message(
         `Avoir ${res.numero} créé — ${fmt(res.total)}.\n` +
         (mode === "avoir"
@@ -159,21 +175,21 @@ export function RetourFournisseur({ onTermine }: { onTermine: () => void }) {
           : "Le remboursement a été encaissé."),
         { title: "Retour enregistré", kind: "info" },
       );
-
-      setQuantites({});
-      setMotif("");
-      setOuverte(null);
       // Recharger les reliquats.
       const maj = await invoke<FactureRetournable[]>(
         "lire_factures_fournisseur_retournables", { fournisseurId },
       );
       setFactures(maj);
-      onTermine();
     } catch (e) {
-      await message(`Erreur : ${e}`, { title: "Erreur", kind: "error" });
+      // Des reliquats d'avant le retour feraient rendre deux fois.
+      setFactures([]);
+      setFournisseurId("");
+      await message(`Le retour est enregistré, mais la liste des factures n'a pas pu se relire.\n${e}\n\nRechoisir le fournisseur.`,
+        { title: "Liste à relire", kind: "warning" });
     } finally {
       setEnvoi(false);
     }
+    onTermine();
   }
 
   const facturesFiltrees = factures.filter(f =>

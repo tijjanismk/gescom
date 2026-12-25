@@ -15,6 +15,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { EchecLecture } from "@/components/EchecLecture";
+import { creerTour } from "@/lib/reponse";
 import { Label } from "@/components/ui/label";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
@@ -307,6 +309,8 @@ export function Clients({ onOuvrirFiche }: ClientsProps) {
   });
   const [creances, setCreances] = useState<Creance[]>([]);
   const [chargement, setChargement] = useState(true);
+  // La dernière lecture a échoué : ni liste vide, ni liste d'avant (H7).
+  const [erreur, setErreur] = useState<string | null>(null);
   const [page, setPage] = useState(0);
   const [recherche, setRecherche] = useState("");
   const [avecCreancesSeulement, setAvecCreancesSeulement] = useState(false);
@@ -379,10 +383,12 @@ export function Clients({ onOuvrirFiche }: ClientsProps) {
   // Deux recherches peuvent partir l'une derriere l'autre (taper, changer
   // de filtre) : seule la DERNIERE a le droit d'ecrire la liste — une
   // reponse perimee qui arrive apres effacait le bon resultat.
-  const derniereDemande = useRef(0);
+  // Clients et créances partagent le tour : ils partagent l'écran.
+  const tour = useRef(creerTour()).current;
   const chargerClients = useCallback(async (p: number) => {
-    const demande = ++derniereDemande.current;
+    const estLaDerniere = tour();
     setChargement(true);
+    setErreur(null);
     try {
       const data = await invoke<PageResult>("lire_clients_pagines", {
         page: p, limite: LIMITE,
@@ -391,24 +397,32 @@ export function Clients({ onOuvrirFiche }: ClientsProps) {
         ventesFiltre: ventesFiltre === "tous" ? null : ventesFiltre,
         tri,
       });
-      if (demande !== derniereDemande.current) return;
+      if (!estLaDerniere()) return;
       setResultat(data);
     } catch (e) {
       console.error("Erreur clients :", e);
-    } finally { if (demande === derniereDemande.current) setChargement(false); }
-  }, [recherche, avecCreancesSeulement, ventesFiltre, tri]);
+      if (!estLaDerniere()) return;
+      setResultat({ donnees: [], total: 0, pages: 0, page: 0 });
+      setErreur(String(e));
+    } finally { if (estLaDerniere()) setChargement(false); }
+  }, [recherche, avecCreancesSeulement, ventesFiltre, tri, tour]);
 
   const chargerCreances = useCallback(async () => {
+    const estLaDerniere = tour();
     setChargement(true);
+    setErreur(null);
     try {
       const data = await invoke<Creance[]>("lire_creances_ouvertes", {
         recherche: recherche || null,
       });
-      setCreances(data);
+      if (estLaDerniere()) setCreances(data);
     } catch (e) {
       console.error("Erreur créances :", e);
-    } finally { setChargement(false); }
-  }, [recherche]);
+      if (!estLaDerniere()) return;
+      setCreances([]);
+      setErreur(String(e));
+    } finally { if (estLaDerniere()) setChargement(false); }
+  }, [recherche, tour]);
 
   useEffect(() => {
     setPage(0);
@@ -443,7 +457,7 @@ export function Clients({ onOuvrirFiche }: ClientsProps) {
       <div className="flex items-center justify-between mb-6">
         <h1 className="text-2xl font-semibold">Clients</h1>
         <div className="flex items-center gap-2">
-          <Badge variant="secondary">{resultat.total} clients</Badge>
+          <Badge variant="secondary">{erreur && onglet === "clients" ? "—" : resultat.total} clients</Badge>
           {voitSoldes && (
             <Button size="sm" variant="outline" onClick={imprimerReleveGlobal}
               disabled={releveEnCours === "global"}>
@@ -562,6 +576,10 @@ export function Clients({ onOuvrirFiche }: ClientsProps) {
         </div>
       ) : onglet === "clients" && voirPassages ? (
         <ListePassages recherche={recherche} />
+      ) : erreur ? (
+        <EchecLecture quoi={onglet === "clients" ? "La liste des clients" : "Les créances"}
+          erreur={erreur}
+          onReessayer={() => onglet === "clients" ? chargerClients(page) : chargerCreances()} />
       ) : onglet === "clients" ? (
         // ---- Onglet Clients ----
         <Card>

@@ -2619,6 +2619,67 @@ fichier, et la version livrée de Tauri (2.11.5) refuse toute commande à une
 page qui n'est pas celle de l'application. À revérifier si l'on déclare un
 jour une permission `remote`.
 
+## D66 — L'écran dit ce qu'il sait (25/12/2026)
+
+Le lot 7 de la revue générale (E1, E2, E5, E8, E9, E10, H5, H6, H7, H9).
+Le contrat de la clé et le total d'une pièce sont ceux du lot 8 (D67) :
+les deux lots se livrent ensemble.
+
+1. **Une vente part une seule fois.** Elle porte une clé (`cle`), tirée
+   quand le panier commence. Refus et réponse perdue sont deux issues :
+   après un refus rien n'est écrit, le panier reste ; sans réponse, l'écran
+   se fige sur « peut-être déjà enregistrée » et renvoie **le même envoi**.
+   Il survit à un changement de page, pas à la fermeture de Gescom.
+2. **L'écriture est seule dans son `try`.** Le chèque, la facture et la
+   relecture ont chacun leur avis, qui commence par « Vente enregistrée ».
+   Fait aussi dans Achats, Retour fournisseur, Retour sans facture et la
+   création rapide d'article (ajout au brief, accepté par le parent).
+3. **Une lecture qui échoue prend la place des chiffres**
+   (`EchecLecture`), avec « Réessayer ». Seule la dernière demande écrit
+   l'écran. Un papier imprime la période des chiffres affichés.
+4. **Un montant se tape dans `MoneyInput`**, gardé par
+   `src/lib/argent-ecran.test.ts`. Les plafonds gardent un champ ordinaire
+   (le parcours `c3` relit « 50000 »), lu par `lirePlafond`.
+   `ModalNouvellePiece`, `FiltresAvances` et `Pieces` sont corrigés aussi
+   (ajout au brief, accepté par le parent). Un montant de filtre illisible
+   se dit sous les filtres, et la liste n'est pas filtrée dessus.
+5. **Une saisie illisible se redemande.** Quantité vide : refusée. Prix
+   effacé : refusé, avec « ou 0 pour un cadeau ». Prix « 0 » tapé : 0 F,
+   la règle déjà écrite dans `coeur/saisie.rs` (« prix nul = cadeau »).
+6. **Une remise en francs déplace un prix de quelques francs pour tomber
+   juste** quand c'est possible ; sinon l'écart s'affiche (*à valider*). En pourcentage on
+   ne déplace aucun prix : un franc ferait dépasser le plafond.
+7. **Chaque encaissement repart des espèces.** Un chèque demande son
+   numéro : le serveur le refusait déjà sans.
+
+8. **Le panier suit le taux de TVA de ses articles** (demande du porteur,
+   avec `correctif/tva-boutique`). À chaque relecture des articles, et
+   après une vente refusée, les lignes prennent le taux frais ; le prix
+   tapé reste, le total est recalculé (`lib/tvaPanier.ts`).
+
+9. **Le total de la saisie d'une pièce est net + TVA** (`totauxSaisie`),
+   la règle de `coeur::pieces::totaux` du lot 8. **À fusionner avec le
+   lot 8** : seul, l'écran dirait 29 100 et l'ancien serveur 30 000.
+
+**Vu en chemin, pas corrigé** :
+- Même faute que E1, sans argent : `equipe/SuiviClients.tsx`,
+  `equipe/ClientsARelancer.tsx`, `EditeurDossiersUtilisateur.tsx`.
+- Même faute que E9, encore muette (console seulement) : Pieces, Stock,
+  Fournisseurs, Retours, Transferts, Relances, FicheClient,
+  FicheFournisseur, Parametres, OngletChantiers, OngletHistoriqueCaisse.
+- `ModalNouvellePiece` : quantité effacée revient à 1 (visible dans le
+  champ) ; le premier clic sur « Créer » un article ne fait rien quand le
+  nom vient de la recherche.
+- `Pieces`, côté fournisseur : le filtre de montant s'affiche mais le
+  serveur n'a pas ce paramètre, il ne filtre rien.
+- Un article ajouté par le scanner arrive sans taux (E6) : la relecture des
+  articles lui remet désormais le sien.
+- `Rapports`, onglet TVA : la période envoyée n'est pas affichée.
+- Comptoir : une remise de 10 % sur un prix comme 996 F donne 10,04 % une
+  fois arrondie ; avec un plafond de 10 %, le serveur la refuse.
+- Le chèque du même numéro et de la même banque est refusé tous dossiers
+  confondus (`cheques.rs`).
+
 ## D68 — « Non, pas de TVA » la coupe vraiment (25/12/2026)
 
 **Signalé puis tranché par le propriétaire le 25/12/2026** : « meme si

@@ -149,33 +149,24 @@ export interface LigneSaisie extends LigneMontant {
 
 /**
  * Les totaux que la saisie montre, avec la TVA même quand sa colonne
- * est cachée : la même suite que `pieces::lire_donnees_piece` (donc que
- * le papier et la créance) — remise de ligne, remise globale par ligne,
- * TVA, prix unitaire TTC arrondi, somme tronquée. Un franc d'écart ici
- * ferait mentir l'écran sur ce que le client devra.
+ * est cachée : la même règle que `coeur::pieces::totaux` (donc que le
+ * papier et la créance) — remise de ligne, remise globale arrondie par
+ * ligne, TVA sur le net, et le total est net + TVA. Il ne repasse jamais
+ * par un prix unitaire arrondi : 2 000 pièces à 14,55 F faisaient 30 000
+ * au lieu de 29 100.
  */
 export function totauxSaisie(lignes: readonly LigneSaisie[], remiseGlobalePct: number) {
+  let totalHt = 0;
+  let remiseMontant = 0;
   let totalTva = 0;
-  let sommeTtc = 0;
-  const hts = lignes.map(l => {
+  for (const l of lignes) {
     const brut = Math.round(l.prix_unitaire * l.quantite);
-    return brut - Math.round(brut * (Number(l.remise_pct) || 0) / 100);
-  });
-  const totalHt = hts.reduce((s, x) => s + x, 0);
-  lignes.forEach((l, i) => {
-    const ht = hts[i] - Math.round(hts[i] * remiseGlobalePct / 100);
-    const tva = Math.round(ht * (Number(l.taux_tva) || 0));
-    totalTva += tva;
-    const ttc = ht + tva;
-    const puTtc = l.quantite > 0 ? Math.round(ttc / l.quantite) : ttc;
-    sommeTtc += puTtc * l.quantite;
-  });
-  const remiseMontant = Math.round(totalHt * remiseGlobalePct / 100);
-  return {
-    totalHt,
-    remiseMontant,
-    totalNet: totalHt - remiseMontant,
-    totalTva,
-    totalTtc: Math.trunc(sommeTtc),
-  };
+    const ht = brut - Math.round(brut * (Number(l.remise_pct) || 0) / 100);
+    const remise = Math.round(ht * remiseGlobalePct / 100);
+    totalHt += ht;
+    remiseMontant += remise;
+    totalTva += Math.round((ht - remise) * (Number(l.taux_tva) || 0));
+  }
+  const totalNet = totalHt - remiseMontant;
+  return { totalHt, remiseMontant, totalNet, totalTva, totalTtc: totalNet + totalTva };
 }

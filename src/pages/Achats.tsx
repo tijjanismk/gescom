@@ -20,6 +20,9 @@ import type {
 import { cn } from "@/lib/utils";
 import { peut } from "@/lib/droits";
 import { appeler as invoke } from "@/lib/pont";
+import { reponsePerdue } from "@/lib/reponse";
+import { lireLigne, lireQuantite } from "@/lib/saisie";
+import { EchecLecture } from "@/components/EchecLecture";
 import { ChampSeuil, lireSeuil } from "@/components/ChampSeuil";
 import { avecHomonymeConfirme } from "@/lib/homonyme";
 import { SelectUnite } from "@/components/SelectUnite";
@@ -252,6 +255,7 @@ export function Achats() {
   const [tousFournisseurs, setTousFournisseurs] = useState<Fournisseur[]>([]);
   const [tousArticles, setTousArticles] = useState<ArticleAchat[]>([]);
   const [chargementInitial, setChargementInitial] = useState(true);
+  const [erreur, setErreur] = useState<string | null>(null);
 
   // Fournisseur
   const [fournisseur, setFournisseur] = useState<Fournisseur | null>(null);
@@ -299,23 +303,26 @@ export function Achats() {
   const creditPossible = !!fournisseur && !fournisseur.est_generique;
 
   // ---- Chargement initial ----
-  useEffect(() => {
-    async function charger() {
-      try {
-        const [fournisseurs, articles] = await Promise.all([
-          invoke<Fournisseur[]>("lire_fournisseurs"),
-          invoke<ArticleAchat[]>("lire_articles_avec_unites"),
-        ]);
-        setTousFournisseurs(fournisseurs);
-        setTousArticles(articles);
-      } catch (e) {
-        console.error("Erreur chargement achats :", e);
-      } finally {
-        setChargementInitial(false);
-      }
+  // Rend l'erreur au lieu de la jeter : relire après un achat n'est pas
+  // l'achat (E1), et un échec se voit (E9).
+  async function charger(): Promise<string | null> {
+    let echec: string | null = null;
+    try {
+      const [fournisseurs, articles] = await Promise.all([
+        invoke<Fournisseur[]>("lire_fournisseurs"),
+        invoke<ArticleAchat[]>("lire_articles_avec_unites"),
+      ]);
+      setTousFournisseurs(fournisseurs);
+      setTousArticles(articles);
+    } catch (e) {
+      console.error("Erreur chargement achats :", e);
+      echec = String(e);
     }
-    charger();
-  }, []);
+    setErreur(echec);
+    setChargementInitial(false);
+    return echec;
+  }
+  useEffect(() => { charger(); }, []);
 
   if (chargementInitial) {
     return (
@@ -364,6 +371,7 @@ export function Achats() {
   async function handleCreerArticle() {
     if (!naNom.trim() || !naUnite.trim()) return;
     setNaEnCours(true);
+    const nom = naNom.trim();
     try {
       // Le prix de VENTE reste à 0 : à l'achat on ne le connaît pas
       // encore. Le prix d'achat saisi juste après alimente
@@ -375,14 +383,20 @@ export function Achats() {
         prixAchat: null,
         seuilAlerte: lireSeuil(naSeuil),
       });
+    } catch (e) {
+      setNaEnCours(false);
+      await message(`${e}`, {
+        title: reponsePerdue(e) ? "Article peut-être créé" : "Création impossible", kind: "error" });
+      return;
+    }
+    setModalNouvelArticle(false);
+    try {
       const articles = await invoke<ArticleAchat[]>("lire_articles_avec_unites");
       setTousArticles(articles);
-      const cree = articles.find(
-        a => a.nom.toLowerCase() === naNom.trim().toLowerCase());
-      setModalNouvelArticle(false);
+      const cree = articles.find(a => a.nom.toLowerCase() === nom.toLowerCase());
       if (cree) selectionnerArticle(cree);
     } catch (e) {
-      await message(`${e}`, { title: "Création impossible", kind: "error" });
+      setErreur(String(e));
     } finally {
       setNaEnCours(false);
     }
@@ -406,18 +420,20 @@ export function Achats() {
   }
 
   // ---- Panier ----
+  // L'aperçu et le panier lisent la même ligne (E10).
+  const saisie = lireLigne(quantite, prixAchat);
+  const qteSaisie = lireQuantite(quantite);
+
   function ajouterAuPanier() {
-    if (!articleSelectionne || !uniteSelectionnee || !quantite || !prixAchat) return;
-    const qte = parseFloat(quantite) || 1;
-    const prix = parseInt(prixAchat) || 0;
+    if (!articleSelectionne || !uniteSelectionnee || !saisie.ok) return;
 
     setPanier(prev => [...prev, {
       id: genId(),
       article: articleSelectionne,
       unite: uniteSelectionnee,
-      quantite: qte,
-      prix_achat: prix,
-      montant: Math.round(prix * qte),
+      quantite: saisie.quantite,
+      prix_achat: saisie.prix,
+      montant: saisie.montant,
     }]);
 
     setArticleSelectionne(null);
@@ -443,10 +459,11 @@ export function Achats() {
   // ---- Confirmation achat ----
   async function handleConfirmerAchat() {
     setChargementAchat(true);
+    let res: EnregistrerAchatResultat;
     try {
       // Un seul appel : stock + mouvements + facture fournisseur,
       // le tout dans une transaction unique cote Rust.
-      const res = await invoke<EnregistrerAchatResultat>(
+      res = await invoke<EnregistrerAchatResultat>(
         "enregistrer_achat", {
           fournisseurId: fournisseur?.id ?? null,
           depotId: null, // dépôt par défaut résolu côté Rust
@@ -470,34 +487,39 @@ export function Achats() {
         }
       );
 
-      // Recharger les articles pour stock à jour, et les fournisseurs : le
-      // premier achat sans fournisseur a pu créer « Fournisseur divers ».
-      const [articles, fournisseurs] = await Promise.all([
-        invoke<ArticleAchat[]>("lire_articles_avec_unites"),
-        invoke<Fournisseur[]>("lire_fournisseurs"),
-      ]);
-      setTousArticles(articles);
-      setTousFournisseurs(fournisseurs);
-
-      setModalConfirmation(false);
-      viderPanier();
-      await message(
-        res.numero
-          ? `Achat enregistré — facture ${res.numero}`
-          : "Achat enregistré — stock mis à jour",
-        { title: "Succès", kind: "info" },
-      );
-
     } catch (e) {
       setModalConfirmation(false);
-      await message(`Erreur : ${e}`, { title: "Erreur", kind: "error" });
-    } finally {
       setChargementAchat(false);
+      await message(
+        reponsePerdue(e)
+          ? `${e}\n\nL'achat est peut-être déjà enregistré : regarder les pièces du fournisseur avant de recommencer.`
+          : `Erreur : ${e}`,
+        { title: reponsePerdue(e) ? "Réponse perdue" : "Erreur", kind: "error" });
+      return;
     }
+
+    // L'achat est écrit : plus rien ne dit qu'il a échoué (E1). Les
+    // fournisseurs se relisent aussi : le premier achat sans fournisseur a
+    // pu créer « Fournisseur divers ».
+    setModalConfirmation(false);
+    viderPanier();
+    await charger();
+    setChargementAchat(false);
+    await message(
+      res.numero
+        ? `Achat enregistré — facture ${res.numero}`
+        : "Achat enregistré — stock mis à jour",
+      { title: "Succès", kind: "info" },
+    );
   }
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
+
+      {erreur && (
+        <EchecLecture quoi="Les articles et les fournisseurs" erreur={erreur}
+          onReessayer={charger} className="m-3 shrink-0" />
+      )}
 
       {/* En-tête */}
       <div className="flex items-center justify-between px-4 h-12 border-b border-border bg-card shrink-0">
@@ -678,7 +700,7 @@ export function Achats() {
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <Label className="text-xs">Quantité reçue</Label>
-                  <Input type="number" value={quantite}
+                  <Input type="number" step="any" value={quantite}
                     onChange={e => setQuantite(e.target.value)}
                     className="h-8 text-sm mt-0.5" autoFocus
                     onKeyDown={e => e.key === "Enter" && ajouterAuPanier()} />
@@ -687,35 +709,31 @@ export function Achats() {
                   <Label className="text-xs">
                     Prix d'achat (F/{uniteSelectionnee?.libelle ?? articleSelectionne.unite_base}) *
                   </Label>
-                  <Input type="number" value={prixAchat}
-                    onChange={e => setPrixAchat(e.target.value)}
+                  <MoneyInput value={prixAchat} onChange={setPrixAchat}
                     placeholder="Prix unitaire"
-                    className="h-8 text-sm mt-0.5"
+                    className="h-8 mt-0.5"
                     onKeyDown={e => e.key === "Enter" && ajouterAuPanier()} />
                 </div>
               </div>
 
               {/* Stock après entrée — sans objet pour un article non suivi */}
-              {quantite && uniteSelectionnee && !nonSuivi(articleSelectionne) && (
+              {qteSaisie !== null && uniteSelectionnee && !nonSuivi(articleSelectionne) && (
                 <p className="text-xs text-green-600">
                   Stock après : {(
                     articleSelectionne.stock +
-                    parseFloat(quantite) * uniteSelectionnee.facteur
+                    qteSaisie * uniteSelectionnee.facteur
                   ).toFixed(articleSelectionne.unite_base === "kg" || articleSelectionne.unite_base === "litre" ? 2 : 0)} {articleSelectionne.unite_base}
                 </p>
               )}
 
               <div className="flex items-center justify-between">
                 <span className="text-xs text-muted-foreground">
-                  Montant : {prixAchat && quantite
-                    ? formaterMontant(Math.round(parseInt(prixAchat) * parseFloat(quantite)))
-                    : "—"
-                  }
+                  {saisie.ok ? `Montant : ${formaterMontant(saisie.montant)}` : saisie.motif}
                 </span>
                 <Button
                   size="sm"
                   onClick={ajouterAuPanier}
-                  disabled={!quantite || !prixAchat}
+                  disabled={!saisie.ok}
                 >
                   Ajouter →
                 </Button>

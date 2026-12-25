@@ -9,7 +9,7 @@
 // compris sur des ventes antérieures). Les additionner compterait deux
 // fois une vente à crédit encaissée plus tard.
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   type Journal, fmt, fmtHeure, fmtDateCourt, fmtQte, fmtCategorie, fmtMoyen, genererJournalHTML,
 } from "@/lib/genererJournal";
@@ -22,6 +22,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { DEPOT_ACTIF } from "@/App";
+import { EchecLecture } from "@/components/EchecLecture";
+import { creerTour } from "@/lib/reponse";
 
 // ---------------------------------------------------------------------
 
@@ -61,21 +63,29 @@ const TD = "px-3 py-1.5 text-sm";
 export function Journal() {
   const aujourdhui = new Date().toISOString().split("T")[0];
   const [date, setDate] = useState(aujourdhui);
-  const [data, setData] = useState<Journal | null>(null);
+  // Le journal lu, avec le jour DEMANDÉ : on n'affiche jamais une journée
+  // sous la date d'une autre (H7).
+  const [lu, setLu] = useState<{ jour: string; journal: Journal } | null>(null);
+  const data = lu?.jour === date ? lu.journal : null;
+  const [erreur, setErreur] = useState<string | null>(null);
   const [chargement, setChargement] = useState(true);
+  const tour = useRef(creerTour()).current;
 
   const charger = useCallback(async (d: string) => {
+    const estLaDerniere = tour();
     setChargement(true);
+    setErreur(null);
     try {
       const j = await invoke<Journal>("lire_journal_du_jour",
         { date: d, depotId: DEPOT_ACTIF });
-      setData(j);
+      if (estLaDerniere()) setLu({ jour: d, journal: j });
     } catch (e) {
       console.error("Erreur journal :", e);
+      if (estLaDerniere()) { setLu(null); setErreur(String(e)); }
     } finally {
-      setChargement(false);
+      if (estLaDerniere()) setChargement(false);
     }
-  }, []);
+  }, [tour]);
 
   useEffect(() => { charger(date); }, [date, charger]);
 
@@ -100,14 +110,6 @@ export function Journal() {
     } catch (e) {
       await message(`Erreur : ${e}`, { title: "Impression", kind: "error" });
     }
-  }
-
-  if (chargement && !data) {
-    return (
-      <div className="flex-1 flex items-center justify-center">
-        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-      </div>
-    );
   }
 
   const t = data?.totaux;
@@ -141,7 +143,7 @@ export function Journal() {
           <Button variant="outline" size="sm" onClick={() => charger(date)}>
             <RefreshCw className="h-4 w-4 mr-2" /> Actualiser
           </Button>
-          <Button size="sm" onClick={imprimer}>
+          <Button size="sm" onClick={imprimer} disabled={!data}>
             <Printer className="h-4 w-4 mr-2" /> Imprimer
           </Button>
         </div>
@@ -162,6 +164,13 @@ export function Journal() {
           <Loader2 className="h-4 w-4 animate-spin" /> Chargement…
         </div>
       )}
+
+      {erreur && !chargement && (
+        <EchecLecture quoi="Le journal de ce jour" erreur={erreur}
+          onReessayer={() => charger(date)} />
+      )}
+
+      {data && (<>
 
       {/* ── 0. Anomalies — seulement s'il y en a ── */}
       {!!data?.anomalies?.length && (
@@ -635,6 +644,7 @@ export function Journal() {
           Aucun mouvement enregistré ce jour.
         </p>
       )}
+      </>)}
     </div>
   );
 }

@@ -22,6 +22,7 @@
 // faux sans jamais afficher d'erreur.
 
 import { invoke as invokeTauri } from "@tauri-apps/api/core";
+import { erreurServeur, REPONSE_COUPEE, serveurInjoignable } from "@/lib/reponse";
 
 // Doit rester égal à `VERSION_PROTOCOLE` dans src-tauri/noyau/src/lib.rs.
 export const VERSION_PROTOCOLE = 1;
@@ -349,8 +350,7 @@ export async function appeler<T = unknown>(
       body: JSON.stringify({ commande, params: params ?? {} }),
     });
   } catch {
-    throw `Serveur injoignable (${etat.serveur}). Vérifier le réseau ` +
-      `et que Gescom Serveur est démarré sur le poste principal.`;
+    throw serveurInjoignable(etat.serveur);
   }
 
   const corps = await reponse.json().catch(() => null);
@@ -364,7 +364,11 @@ export async function appeler<T = unknown>(
   }
   if (corps && corps.etat === "erreur") throw corps.message;
   if (corps && corps.etat === "ok") return corps.donnee as T;
-  if (!reponse.ok) throw `Erreur serveur (${reponse.status}).`;
+  if (!reponse.ok) throw erreurServeur(reponse.status);
+  // Le serveur répond toujours une enveloppe : rien de lisible, c'est une
+  // réponse coupée en route. La rendre comme un résultat vide faisait
+  // passer une écriture faite pour une panne de l'écran (E1).
+  if (corps === null) throw REPONSE_COUPEE;
   return corps as T;
 }
 

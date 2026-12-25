@@ -248,7 +248,7 @@ export function ModalNouvellePiece({
       }>("creer_article_rapide", {
         nom: nomNouvelArticle.trim(),
         uniteBase: "Unité",
-        prixReference: parseInt(prixNouvelArticle) || 0,
+        prixReference: parseMontant(prixNouvelArticle),
       });
 
       if (!res?.unites?.[0]?.id) {
@@ -615,10 +615,9 @@ export function ModalNouvellePiece({
                         className="h-7 text-xs flex-1"
                       />
                       <div className="relative w-28">
-                        <Input
-                          type="number"
+                        <MoneyInput
                           value={prixNouvelArticle}
-                          onChange={e => setPrixNouvelArticle(e.target.value)}
+                          onChange={setPrixNouvelArticle}
                           placeholder="Prix"
                           className="h-7 text-xs pr-5"
                         />
@@ -733,11 +732,10 @@ export function ModalNouvellePiece({
                                        focus:ring-1 focus:ring-primary" />
                         </td>
                         <td className="px-2 py-2 text-right">
-                          <input type="number" min="0" value={l.prix_unitaire}
-                            onChange={e => modif(i, "prix_unitaire", parseInt(e.target.value) || 0)}
-                            className="w-28 h-8 text-right text-sm border border-border
-                                       rounded px-2 bg-background focus:outline-none
-                                       focus:ring-1 focus:ring-primary" />
+                          <MoneyInput value={String(l.prix_unitaire)}
+                            onChange={v => modif(i, "prix_unitaire", parseMontant(v))}
+                            aria-label={`Prix unitaire, ligne ${i + 1}`}
+                            className="ml-auto w-28 h-8 px-2" />
                         </td>
                         {voir("remise") && (
                         <td className="px-2 py-2 text-right">

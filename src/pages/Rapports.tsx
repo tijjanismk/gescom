@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   type MoisCA, type ClientRapport, type ArticleRapport, type StockRapport, type TVARapport, type CreanceRapport,
   fmt, creancesDuMois, nomMois,
@@ -12,6 +12,8 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { JournauxComptables } from "@/components/JournauxComptables";
+import { EchecLecture } from "@/components/EchecLecture";
+import { creerTour } from "@/lib/reponse";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { message } from "@tauri-apps/plugin-dialog";
@@ -82,6 +84,11 @@ export function Rapports() {
   const [dateDebut, setDateDebut] = useState(debutMois().slice(0, 10));
   const [dateFin, setDateFin] = useState(aujourd_hui().slice(0, 10));
   const [chargement, setChargement] = useState(false);
+  const [erreur, setErreur] = useState<string | null>(null);
+  // La période des chiffres AFFICHÉS : c'est elle qui s'imprime, pas celle
+  // des deux champs, qui a pu changer depuis (H6).
+  const [lue, setLue] = useState({ debut: dateDebut, fin: dateFin });
+  const tour = useRef(creerTour()).current;
 
   // Données
   const [moisCA, setMoisCA] = useState<MoisCA[]>([]);
@@ -95,39 +102,50 @@ export function Rapports() {
   const avecRetoursTva = !!tva?.par_taux.some(t => t.nb_retours > 0);
 
   const charger = useCallback(async () => {
+    const estLaDerniere = tour();
     setChargement(true);
+    setErreur(null);
     const dd = dateDebut + "T00:00:00";
     const df = dateFin + "T23:59:59";
+    // Une réponse en retard n'écrit rien : ses chiffres sont d'une autre
+    // période, ou d'un autre onglet.
+    const poser = <T,>(ecrire: (v: T) => void, v: T) => {
+      if (!estLaDerniere()) return;
+      ecrire(v);
+      setLue({ debut: dateDebut, fin: dateFin });
+    };
     try {
       switch (onglet) {
         case "ca":
-          setMoisCA(await invoke<MoisCA[]>("lire_rapport_ca_mensuel", { nbMois: 12 }));
+          poser(setMoisCA, await invoke<MoisCA[]>("lire_rapport_ca_mensuel", { nbMois: 12 }));
           break;
         case "clients":
-          setTopClients(await invoke<ClientRapport[]>("lire_rapport_top_clients", {
+          poser(setTopClients, await invoke<ClientRapport[]>("lire_rapport_top_clients", {
             dateDebut: dd, dateFin: df, limite: 30,
           }));
           break;
         case "articles":
-          setTopArticles(await invoke<ArticleRapport[]>("lire_rapport_top_articles", {
+          poser(setTopArticles, await invoke<ArticleRapport[]>("lire_rapport_top_articles", {
             dateDebut: dd, dateFin: df, limite: 30,
           }));
           break;
         case "stock":
-          setStock(await invoke<StockRapport[]>("lire_rapport_stock"));
+          poser(setStock, await invoke<StockRapport[]>("lire_rapport_stock"));
           break;
         case "creances":
-          setCreances(await invoke<CreanceRapport>("lire_rapport_creances"));
+          poser(setCreances, await invoke<CreanceRapport>("lire_rapport_creances"));
           break;
         case "tva":
-          setTva(await invoke<TVARapport>("lire_rapport_tva", {
+          poser(setTva, await invoke<TVARapport>("lire_rapport_tva", {
             dateDebut: dd, dateFin: df,
           }));
           break;
       }
-    } catch (e) { console.error("Erreur rapport :", e); }
-    finally { setChargement(false); }
-  }, [onglet, dateDebut, dateFin]);
+    } catch (e) {
+      console.error("Erreur rapport :", e);
+      if (estLaDerniere()) setErreur(String(e));
+    } finally { if (estLaDerniere()) setChargement(false); }
+  }, [onglet, dateDebut, dateFin, tour]);
 
   useEffect(() => { charger(); }, [charger]);
 
@@ -152,7 +170,7 @@ export function Rapports() {
   }
 
   async function handleImprimerClients() {
-    await imprimerRapport(genererRapportClientsHTML(topClients, dateDebut, dateFin), "rapport_clients");
+    await imprimerRapport(genererRapportClientsHTML(topClients, lue.debut, lue.fin), "rapport_clients");
   }
 
   async function handleExcelClients() {
@@ -168,7 +186,7 @@ export function Rapports() {
   }
 
   async function handleImprimerArticles() {
-    await imprimerRapport(genererRapportArticlesHTML(topArticles, dateDebut, dateFin), "rapport_articles");
+    await imprimerRapport(genererRapportArticlesHTML(topArticles, lue.debut, lue.fin), "rapport_articles");
   }
 
   async function handleExcelArticles() {
@@ -252,6 +270,9 @@ export function Rapports() {
           <div className="flex justify-center py-16">
             <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
           </div>
+        ) : erreur ? (
+          <EchecLecture quoi={`Rapport « ${ONGLETS.find(o => o.key === onglet)?.label ?? ""} »`}
+            erreur={erreur} onReessayer={charger} />
         ) : (
           <>
 
@@ -583,7 +604,7 @@ export function Rapports() {
               <div className="space-y-4">
                 <div className="flex gap-2">
                   <Button size="sm" variant="outline" onClick={async () => {
-                    await imprimerRapport(genererRapportTVAHTML(tva, avecRetoursTva, dateDebut, dateFin), "rapport_tva");
+                    await imprimerRapport(genererRapportTVAHTML(tva, avecRetoursTva, lue.debut, lue.fin), "rapport_tva");
                   }}>
                     <Printer className="h-3.5 w-3.5 mr-1.5" /> Imprimer
                   </Button>
