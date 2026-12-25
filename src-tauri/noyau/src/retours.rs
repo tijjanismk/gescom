@@ -157,6 +157,7 @@ pub fn enregistrer_retour_sur(
     // ligne `retour` deja posee. Le client repartait sans son argent, et
     // la garde de quantite bloquait la seconde tentative — le retour
     // etait perdu, l'argent aussi.
+    crate::coeur::saisie::verifier_retour(&mode_resolution, &[mode_encaissement.as_deref(), mode_encaissement_reliquat.as_deref()])?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     let utilisateur_id = crate::argent::id_utilisateur_courant_pub(&tx);
     let maintenant = maintenant_iso();
@@ -1484,6 +1485,7 @@ pub fn enregistrer_retour_sur_base(
 ) -> Result<serde_json::Value, String> {
     // TOUT le retour dans UNE transaction : un remboursement refuse
     // faute de caisse ne doit laisser ni stock remonte ni ligne posee.
+    crate::coeur::saisie::verifier_retour(&mode_resolution, &[mode_encaissement.as_deref(), mode_encaissement_reliquat.as_deref()])?;
     let mut tx = base.transaction().map_err(|e| e.0)?;
     let utilisateur_id = id_utilisateur_courant_sur(&mut tx);
     let maintenant = maintenant_iso();
@@ -1542,6 +1544,7 @@ pub fn enregistrer_retour_groupe_sur_base(
 ) -> Result<serde_json::Value, String> {
     let lignes: Vec<&str> = articles.iter().map(|a| a.ligne_vente_id.as_str()).collect();
     crate::coeur::pieces::verifier_retour_groupe(&lignes, &mode_resolution, pris.len())?;
+    crate::coeur::saisie::verifier_retour(&mode_resolution, &[mode_encaissement.as_deref(), mode_encaissement_reliquat.as_deref()])?;
 
     let mut tx = base.transaction().map_err(|e| e.0)?;
     let utilisateur_id = id_utilisateur_courant_sur(&mut tx);

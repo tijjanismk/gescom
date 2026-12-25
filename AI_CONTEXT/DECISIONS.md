@@ -2479,3 +2479,38 @@ deux versions de chaque commande. Décidé en codant :
 **Reste nommé** : `changer_statut_piece` passe encore une facture de
 brouillon à « émis » sans la valider, donc sans vente ni stock. L'écran ne
 le propose pas ; un test existant s'en sert (`pieces_base`).
+
+## D62 — Le serveur juge la saisie dans toutes les écritures (25/12/2026)
+
+Le lot 3 de la revue générale (A2, A10, B7, B10, C1, C2, D12, I1),
+demandé par le propriétaire. D27 n'était appliqué qu'à deux commandes.
+Décidé en codant :
+
+1. **Le facteur et le prix de référence se relisent en base**
+   (`noyau::unites`), à la vente, à l'achat et au retour fournisseur. Ce
+   que le poste envoie ne compte plus. **Le prix de référence se compare
+   TTC** : la base le garde hors taxe, le comptoir vend TTC (D8) ; sans
+   cette conversion, une remise de 18 % serait passée inaperçue.
+2. **Les plafonds se jugent dans le noyau, plus dans la poignée du
+   serveur** : la remise sur le prix relu, le crédit sur ce qui reste
+   VRAIMENT dû une fois le règlement écrit. Deux contournements fermés,
+   que la revue n'avait pas : annoncer un avoir qui n'existe pas, dire
+   « comptant » une vente jamais payée. Valider une facture à crédit est
+   jugé pareil.
+3. **Un acompte tient dans son total**, côté client comme fournisseur :
+   refusé au-delà, pas ramené en silence.
+4. **Le total d'une facture fournisseur est HT + TVA**, celui que lisent la
+   dette et les écrans : payée comptant, elle restait due de sa TVA.
+5. **Un règlement fournisseur vise une facture ouverte de ce
+   fournisseur**, par un moyen connu ; de même pour la dépense, le retour
+   et ses moyens.
+6. **La garde d'exercice est exhaustive** : chaque commande qui écrit est
+   dans `dossiers::date_d_ecriture` ou dans `ECRITURES_SANS_DATE`, et un
+   test du serveur échoue si elle n'est dans aucune. Émettre un bon,
+   importer des articles et reprendre un suivi de stock y échappaient.
+
+**Reste nommé, au propriétaire** :
+- le taux de TVA d'une LIGNE de vente n'est pas borné : un test existant
+  (`journaux_comptables_base`) vend avec « 18 » au lieu de 0,18 ;
+- le prix unitaire d'une pièce (devis, facture) se tape librement : le
+  baisser échappe au plafond de remise, qui n'y juge que le pourcentage.

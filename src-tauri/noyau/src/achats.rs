@@ -122,9 +122,12 @@ pub fn enregistrer_achat_date(
     }
     // D27 : une quantite negative ferait d'une reception une sortie
     // de stock sans retour fournisseur.
-    for l in &lignes {
+    let mut lignes = lignes;
+    for l in &mut lignes {
+        l.facteur = crate::unites::lire(conn, &l.article_id, &l.unite_vente_id)?.facteur;
         crate::coeur::saisie::verifier_ligne(l.quantite, l.facteur, l.prix_achat)?;
     }
+    juger_reglement_achat(mode_reglement.as_deref(), mode_paiement.as_deref(), acompte)?;
     let now = maintenant_iso();
     let (date_affaire, libelle_caisse) =
         crate::argent::date_de_la_reception(&now, date_reception.as_deref())?;
@@ -426,6 +429,27 @@ pub struct LigneRetourFournisseur {
     pub prix_achat: i64,
 }
 
+/// Le reglement d'un achat : le mode (absent, il est du) et le moyen quand
+/// de l'argent sort. L'acompte, lui, est borne au total plus loin.
+fn juger_reglement_achat(mode_reglement: Option<&str>, mode_paiement: Option<&str>, acompte: Option<i64>) -> Result<(), String> {
+    if let Some(m) = mode_reglement {
+        crate::coeur::saisie::verifier_mode_reglement(m)?;
+    }
+    if mode_reglement == Some("comptant") || acompte.unwrap_or(0) > 0 {
+        crate::coeur::saisie::verifier_moyen(mode_paiement)?;
+    }
+    Ok(())
+}
+
+/// Un retour au fournisseur : avoir (le defaut) ou remboursement.
+fn juger_retour_fournisseur(mode_resolution: Option<&str>, mode_encaissement: Option<&str>) -> Result<(), String> {
+    match mode_resolution {
+        None | Some("avoir") => Ok(()),
+        Some("remboursement") => crate::coeur::saisie::verifier_moyen(mode_encaissement),
+        Some(autre) => Err(format!("Mode de retour inconnu : {autre}")),
+    }
+}
+
 pub fn enregistrer_retour_fournisseur(
     conn: &mut rusqlite::Connection,
     fournisseur_id: String,
@@ -473,6 +497,12 @@ pub fn enregistrer_retour_fournisseur_sur(
             "SELECT statut FROM piece_commerciale WHERE id = ?1", rusqlite::params![p], |r| r.get(0),
         ).map_err(|_| "Facture d'origine introuvable".to_string())?;
         crate::coeur::pieces::peut_retourner_au_fournisseur(&statut)?;
+    }
+    juger_retour_fournisseur(mode_resolution.as_deref(), mode_encaissement.as_deref())?;
+    let mut lignes = lignes;
+    for l in &mut lignes {
+        l.facteur = crate::unites::lire(conn, &l.article_id, &l.unite_vente_id)?.facteur;
+        crate::coeur::saisie::verifier_ligne(l.quantite, l.facteur, l.prix_achat)?;
     }
 
     let now = maintenant_iso();
@@ -904,14 +934,13 @@ pub fn valider_facture_fournisseur(
     // Le total se recalcule ICI, depuis les lignes, jamais depuis un
     // montant transmis par l'ecran : un ecran perime ferait naitre une
     // dette qui ne correspond a rien de ce qui est facture.
-    let total: i64 = lignes
-        .iter()
-        .map(|(_, _, qte, prix, remise_pct, _)| {
-            let brut = (*prix as f64 * qte).round() as i64;
-            let remise = (brut as f64 * remise_pct / 100.0).round() as i64;
-            brut - remise
-        })
-        .sum();
+    // Celui que lisent la dette et les ecrans : HT + TVA des lignes. Sans la
+    // TVA, une facture payee comptant restait due de 18 % (B7).
+    let total: i64 = conn.query_row(
+        "SELECT CAST(COALESCE(SUM(montant_ht + montant_tva), 0) AS BIGINT) FROM ligne_piece WHERE piece_id = ?1",
+        rusqlite::params![piece_id], |r| r.get(0),
+    ).map_err(|e| e.to_string())?;
+    crate::argent::juger_validation(&mode_reglement, mode_paiement.as_deref(), acompte, total)?;
 
     // Chez le « Fournisseur divers », comptant seulement — meme regle
     // qu'a l'achat, sinon la dette envers personne revient par Pieces.
@@ -1380,9 +1409,12 @@ pub fn enregistrer_achat_date_sur_base(
     }
     // D27 : une quantite negative ferait d'une reception une sortie
     // de stock sans retour fournisseur.
-    for l in &lignes {
+    let mut lignes = lignes;
+    for l in &mut lignes {
+        l.facteur = crate::unites::lire_sur(base, &l.article_id, &l.unite_vente_id)?.facteur;
         crate::coeur::saisie::verifier_ligne(l.quantite, l.facteur, l.prix_achat)?;
     }
+    juger_reglement_achat(mode_reglement.as_deref(), mode_paiement.as_deref(), acompte)?;
     let dossier = base.dossier().to_string();
     let now = maintenant_iso();
     let (date_affaire, libelle_caisse) =
@@ -1693,6 +1725,12 @@ pub fn enregistrer_retour_fournisseur_sur_base(
             .map_err(|e| e.0)?
             .ok_or_else(|| "Facture d'origine introuvable".to_string())?;
         crate::coeur::pieces::peut_retourner_au_fournisseur(&statut)?;
+    }
+    juger_retour_fournisseur(mode_resolution.as_deref(), mode_encaissement.as_deref())?;
+    let mut lignes = lignes;
+    for l in &mut lignes {
+        l.facteur = crate::unites::lire_sur(base, &l.article_id, &l.unite_vente_id)?.facteur;
+        crate::coeur::saisie::verifier_ligne(l.quantite, l.facteur, l.prix_achat)?;
     }
     let now = maintenant_iso();
     let role = utilisateur_role.as_deref().unwrap_or("employe");
@@ -2031,13 +2069,17 @@ pub fn valider_facture_fournisseur_sur_base(
     }
 
     // Le total se recalcule depuis les lignes, jamais depuis l'ecran.
-    let total: i64 = lignes
-        .iter()
-        .map(|(_, _, qte, prix, remise_pct, _)| {
-            let brut = (*prix as f64 * qte).round() as i64;
-            brut - (brut as f64 * remise_pct / 100.0).round() as i64
-        })
-        .sum();
+    // Celui que lisent la dette et les ecrans : HT + TVA des lignes (B7).
+    let total: i64 = base
+        .lire_une(
+            "SELECT CAST(COALESCE(SUM(montant_ht + montant_tva), 0) AS BIGINT) FROM ligne_piece
+             WHERE piece_id = ?1 AND dossier_id = ?2",
+            &parametres![piece_id.clone(), dossier.clone()],
+            |r| r.get::<i64>(0),
+        )
+        .map_err(|e| e.0)?
+        .unwrap_or(0);
+    crate::argent::juger_validation(&mode_reglement, mode_paiement.as_deref(), acompte, total)?;
 
     // Chez le « Fournisseur divers », comptant seulement — meme regle
     // qu'a l'achat, sinon la dette envers personne revient par Pieces.

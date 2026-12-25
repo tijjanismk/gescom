@@ -66,6 +66,13 @@ pub fn remise_pct(prix_reference: i64, prix_pratique: i64) -> f64 {
     (prix_reference - prix_pratique) as f64 * 100.0 / prix_reference as f64
 }
 
+/// Le prix de reference tel qu'une vente le porte : TTC. La base le garde
+/// hors taxe (`unite_vente.prix_reference`), le comptoir vend TTC (D8) :
+/// comparer l'un a l'autre cacherait une remise de 18 %.
+pub fn reference_ttc(prix_reference: i64, taux: f64) -> i64 {
+    (prix_reference as f64 * (1.0 + taux)).round() as i64
+}
+
 /// Ce qu'une vente laisse a credit : son total, moins ce qui est paye
 /// maintenant et l'avoir applique.
 pub fn credit_de_la_vente(montants_lignes: &[i64], paye: i64, avoir: i64) -> i64 {

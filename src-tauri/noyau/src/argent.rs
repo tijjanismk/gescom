@@ -187,6 +187,44 @@ fn verifier_lignes_de_vente(lignes: &[ParamsLigneInput]) -> Result<(), String> {
     Ok(())
 }
 
+/// Ce qu'une validation de facture (client ou fournisseur) dit du
+/// reglement : le mode, le moyen quand de l'argent passe, l'acompte (A2,
+/// B7). Commun aux deux cotes et aux deux versions.
+pub(crate) fn juger_validation(
+    mode_reglement: &str,
+    mode_paiement: Option<&str>,
+    acompte: Option<i64>,
+    total: i64,
+) -> Result<(), String> {
+    use crate::coeur::saisie::{verifier_acompte, verifier_mode_reglement, verifier_moyen};
+    verifier_mode_reglement(mode_reglement)?;
+    if mode_reglement == "credit" {
+        verifier_acompte(acompte.unwrap_or(0), total)?;
+    }
+    if mode_reglement == "comptant" || acompte.unwrap_or(0) > 0 {
+        verifier_moyen(mode_paiement)?;
+    }
+    Ok(())
+}
+
+/// La facture qu'un reglement vise est bien une facture ouverte de CE
+/// fournisseur (A10) : le reglement de l'un se posait sur la dette de
+/// l'autre.
+fn juger_piece_reglee(trouvee: Option<(String, String, String)>, fournisseur_id: &str) -> Result<(), String> {
+    match trouvee {
+        Some((genre, statut, tiers)) => {
+            if genre != "facture_fournisseur" || tiers != fournisseur_id {
+                return Err("Cette facture n'est pas de ce fournisseur.".to_string());
+            }
+            if matches!(statut.as_str(), "brouillon" | "annule") {
+                return Err("Cette facture n'est pas une dette (brouillon ou annulée).".to_string());
+            }
+            Ok(())
+        }
+        None => Err("Facture introuvable.".to_string()),
+    }
+}
+
 pub fn creer_vente_sur(
     conn: &mut rusqlite::Connection,
     client_id: String,
@@ -229,7 +267,13 @@ pub fn creer_vente_datee_sur(
 
     // D27 — la saisie se juge ici, pas a l'ecran : la commande
     // s'appelle aussi sans lui.
+    crate::coeur::saisie::verifier_mode_reglement(&mode_reglement)?;
     verifier_lignes_de_vente(&lignes)?;
+    // Facteur et prix de reference RELUS en base : ceux du poste ne se
+    // croient pas. La remise se juge sur eux.
+    let mut lignes = lignes;
+    crate::unites::relire_vente(conn, &mut lignes)?;
+    crate::plafonds::exiger_remises(conn, &lignes.iter().map(|l| (l.prix_reference, l.prix_pratique)).collect::<Vec<_>>())?;
     if montant_paye.unwrap_or(0) > 0 {
         crate::coeur::saisie::verifier_mode_encaissement(mode_paiement.as_deref().unwrap_or("especes"))?;
     }
@@ -478,6 +522,7 @@ pub fn creer_vente_datee_sur(
             ).map_err(|e| e.to_string())?;
         }
     }
+    crate::plafonds::exiger_credit(&tx, crate::coeur::calcul::reste_exigible(total, total_regle))?;
 
     // ---- Statut final ----
     let statut = if total_regle >= total { "payee" }
@@ -670,6 +715,10 @@ pub fn valider_facture_sur(
         let encaisse = if mode_reglement == "comptant" { total_net } else { acompte.unwrap_or(0) };
         crate::coeur::saisie::verifier_vente_passage(&mode_reglement, total_net, encaisse)?;
     }
+    juger_validation(&mode_reglement, mode_paiement.as_deref(), acompte, total_net)?;
+    if mode_reglement == "credit" {
+        crate::plafonds::exiger_credit(conn, crate::coeur::calcul::reste_exigible(total_net, acompte.unwrap_or(0)))?;
+    }
     let le_comptant = client_generique && crate::passage::est_le_comptant(conn, &client_id);
 
     let tx = conn.transaction().map_err(|e| e.to_string())?;
@@ -807,7 +856,7 @@ pub fn valider_facture_sur(
                     uuid::Uuid::new_v4().to_string(), session_id,
                     mode_p, total_net, vente_id, now, now, auteur_id
                 ],
-            ).ok();
+            ).map_err(|e| e.to_string())?;
         }
     } else if let Some(ac) = acompte {
         if ac > 0 {
@@ -1069,6 +1118,15 @@ pub fn regler_dette_fournisseur_datee(
     // D27 : un montant negatif serait une sortie de caisse negative —
     // de l'argent qui apparait dans le tiroir.
     crate::coeur::saisie::verifier_montant(montant)?;
+    crate::coeur::saisie::verifier_mode_encaissement(&mode)?;
+    if let Some(p) = &piece_id {
+        use rusqlite::OptionalExtension;
+        let trouvee = conn.query_row(
+            "SELECT type_piece, statut, tiers_id FROM piece_commerciale WHERE id = ?1",
+            rusqlite::params![p], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional().map_err(|e| e.to_string())?;
+        juger_piece_reglee(trouvee, &fournisseur_id)?;
+    }
     // Le « Fournisseur divers » n'a pas de dette : un reglement sur lui
     // sortirait de l'argent du tiroir vers personne.
     crate::coeur::tiers::refuser_si_fournisseur_divers(
@@ -1563,7 +1621,13 @@ pub fn creer_vente_datee_sur_base(
 
     // D27 — la saisie se juge ici, pas a l'ecran : la commande
     // s'appelle aussi sans lui.
+    crate::coeur::saisie::verifier_mode_reglement(&mode_reglement)?;
     verifier_lignes_de_vente(&lignes)?;
+    // Facteur et prix de reference RELUS en base : ceux du poste ne se
+    // croient pas. La remise se juge sur eux.
+    let mut lignes = lignes;
+    crate::unites::relire_vente_sur(base, &mut lignes)?;
+    crate::plafonds::exiger_remises_sur(base, &lignes.iter().map(|l| (l.prix_reference, l.prix_pratique)).collect::<Vec<_>>())?;
     if montant_paye.unwrap_or(0) > 0 {
         crate::coeur::saisie::verifier_mode_encaissement(mode_paiement.as_deref().unwrap_or("especes"))?;
     }
@@ -1871,9 +1935,11 @@ pub fn creer_vente_datee_sur_base(
                     dossier.clone(),
                     libelle_caisse.clone()
                 ],
-            );
+            )
+            .map_err(|e| e.0)?;
         }
     }
+    crate::plafonds::exiger_credit_sur(&mut tx, crate::coeur::calcul::reste_exigible(total, total_regle))?;
 
     // ---- Statut final ----
     let statut = if total_regle >= total {
@@ -2058,6 +2124,10 @@ pub fn valider_facture_sur_base(
         let encaisse = if mode_reglement == "comptant" { total_net } else { acompte.unwrap_or(0) };
         crate::coeur::saisie::verifier_vente_passage(&mode_reglement, total_net, encaisse)?;
     }
+    juger_validation(&mode_reglement, mode_paiement.as_deref(), acompte, total_net)?;
+    if mode_reglement == "credit" {
+        crate::plafonds::exiger_credit_sur(base, crate::coeur::calcul::reste_exigible(total_net, acompte.unwrap_or(0)))?;
+    }
     let le_comptant = client_generique && crate::passage::est_le_comptant_sur(base, &client_id);
 
     let mut tx = base.transaction().map_err(|e| e.0)?;
@@ -2221,7 +2291,7 @@ pub fn valider_facture_sur_base(
 
         // Caisse — encaissement reel, session exigee.
         let session_id = crate::caisses::exiger_dans_tx(&mut tx, &dossier, None)?;
-        let _ = tx.executer(
+        tx.executer(
             "INSERT INTO mouvement_caisse
              (id, session_id, sens, moyen, montant, motif,
               operation_id, date_mouvement, cree_le, cree_par, origine, dossier_id)
@@ -2237,7 +2307,8 @@ pub fn valider_facture_sur_base(
                 auteur_id.clone(),
                 dossier.clone()
             ],
-        );
+        )
+        .map_err(|e| e.0)?;
     } else if let Some(ac) = acompte {
         if ac > 0 {
             let mode_p = mode_paiement.as_deref().unwrap_or("especes");
@@ -2644,6 +2715,18 @@ pub fn regler_dette_fournisseur_datee_sur_base(
     date_paiement: Option<String>,
 ) -> Result<serde_json::Value, String> {
     crate::coeur::saisie::verifier_montant(montant)?; // D27
+    crate::coeur::saisie::verifier_mode_encaissement(&mode)?;
+    if let Some(p) = &piece_id {
+        let dossier = base.dossier().to_string();
+        let trouvee = base
+            .lire_une(
+                "SELECT type_piece, statut, tiers_id FROM piece_commerciale WHERE id = ?1 AND dossier_id = ?2",
+                &parametres![p.clone(), dossier],
+                |r| Ok((r.get::<String>(0)?, r.get::<String>(1)?, r.get::<String>(2)?)),
+            )
+            .map_err(|e| e.0)?;
+        juger_piece_reglee(trouvee, &fournisseur_id)?;
+    }
     // Le « Fournisseur divers » n'a pas de dette : un reglement sur lui
     // sortirait de l'argent du tiroir vers personne.
     crate::coeur::tiers::refuser_si_fournisseur_divers(

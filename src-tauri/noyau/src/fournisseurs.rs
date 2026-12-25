@@ -355,6 +355,7 @@ pub fn enregistrer_entree_stock(
     fournisseur_id: Option<String>,
     utilisateur_role: Option<String>,
 ) -> Result<(), String> {
+    crate::coeur::saisie::verifier_ligne(quantite, 1.0, prix_achat.unwrap_or(0))?;
     let now = maintenant_iso();
     let role = utilisateur_role.as_deref().unwrap_or("employe");
     let auteur = crate::argent::id_utilisateur_par_role(&conn, role);
@@ -459,7 +460,7 @@ pub fn enregistrer_retour_sans_facture_sur(
     motif: Option<String>,
     utilisateur_role: Option<String>,
 ) -> Result<(), String> {
-    if quantite <= 0.0 {
+    if !quantite.is_finite() || quantite <= 0.0 {
         return Err("La quantité à rendre doit être positive.".to_string());
     }
 
@@ -574,6 +575,7 @@ pub fn enregistrer_ajustement_inventaire(
 ) -> Result<(), String> {
     // D36 : un article qui ne suit pas son stock ne se compte pas.
     crate::suivi_stock::exiger_suivi(conn, &article_id)?;
+    crate::coeur::saisie::verifier_comptage(quantite_reelle)?;
 
     let quantite_actuelle: f64 = conn.query_row(
         "SELECT COALESCE(quantite, 0) FROM stock_depot
@@ -1264,6 +1266,7 @@ pub fn enregistrer_entree_stock_sur_base(
     fournisseur_id: Option<String>,
     utilisateur_role: Option<String>,
 ) -> Result<(), String> {
+    crate::coeur::saisie::verifier_ligne(quantite, 1.0, prix_achat.unwrap_or(0))?;
     let dossier = base.dossier().to_string();
     let now = maintenant_iso();
     let role = utilisateur_role.as_deref().unwrap_or("employe");
@@ -1301,7 +1304,7 @@ pub fn enregistrer_retour_sans_facture_sur_base(
     motif: Option<String>,
     utilisateur_role: Option<String>,
 ) -> Result<(), String> {
-    if quantite <= 0.0 {
+    if !quantite.is_finite() || quantite <= 0.0 {
         return Err("La quantité à rendre doit être positive.".to_string());
     }
     let dossier = base.dossier().to_string();
@@ -1373,6 +1376,7 @@ pub fn enregistrer_ajustement_inventaire_sur_base(
 ) -> Result<(), String> {
     // D36 : un article qui ne suit pas son stock ne se compte pas.
     crate::suivi_stock::exiger_suivi_sur(base, &article_id)?;
+    crate::coeur::saisie::verifier_comptage(quantite_reelle)?;
     let dossier = base.dossier().to_string();
     let quantite_actuelle: f64 = base
         .lire_une(

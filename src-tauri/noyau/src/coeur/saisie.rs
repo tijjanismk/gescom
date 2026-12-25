@@ -36,6 +36,61 @@ pub fn verifier_mode_encaissement(mode: &str) -> Result<(), String> {
     }
 }
 
+/// Le moyen d'un encaissement ou d'une sortie, quand il peut manquer :
+/// absent, c'est le tiroir (especes).
+pub fn verifier_moyen(mode: Option<&str>) -> Result<(), String> {
+    verifier_mode_encaissement(mode.unwrap_or("especes"))
+}
+
+/// Comptant ou credit : tout autre mot passait pour du credit.
+pub fn verifier_mode_reglement(mode: &str) -> Result<(), String> {
+    match mode {
+        "comptant" | "credit" => Ok(()),
+        autre => Err(format!("Mode de règlement inconnu : « {autre} ». Attendu : comptant ou credit.")),
+    }
+}
+
+/// Un acompte : de zero au total, pas plus. Au-dela, la facture se disait
+/// payee et le surplus n'etait a personne.
+pub fn verifier_acompte(acompte: i64, total: i64) -> Result<(), String> {
+    if acompte < 0 {
+        return Err("Un acompte ne peut pas être négatif.".to_string());
+    }
+    if acompte > total {
+        return Err(format!(
+            "Acompte de {} F pour un total de {} F : saisir au plus le total.",
+            francs_bruts(acompte),
+            francs_bruts(total)
+        ));
+    }
+    Ok(())
+}
+
+/// Un taux de TVA, en fraction : 0,18 pour 18 %. « 18 » ferait 1 800 %.
+pub fn verifier_taux(taux: f64) -> Result<(), String> {
+    if !taux.is_finite() || !(0.0..=1.0).contains(&taux) {
+        return Err(format!("Taux de TVA invalide ({taux}) : entre 0 et 100 %."));
+    }
+    Ok(())
+}
+
+/// Ce qu'on a compte dans un magasin : zero ou plus.
+pub fn verifier_comptage(quantite: f64) -> Result<(), String> {
+    if !quantite.is_finite() || quantite < 0.0 {
+        return Err(format!("Quantité comptée invalide ({quantite}) : zéro ou plus."));
+    }
+    Ok(())
+}
+
+/// Un retour : son mode, et les moyens par lesquels l'argent passe. Un
+/// mode inconnu remontait le stock sans rien rendre au client.
+pub fn verifier_retour(mode_resolution: &str, moyens: &[Option<&str>]) -> Result<(), String> {
+    if !matches!(mode_resolution, "remboursement" | "avoir_conserve" | "echange") {
+        return Err(format!("Mode de retour inconnu : {mode_resolution}"));
+    }
+    moyens.iter().try_for_each(|m| verifier_moyen(*m))
+}
+
 /// Un montant encaisse : strictement positif.
 pub fn verifier_montant(montant: i64) -> Result<(), String> {
     if montant <= 0 {
@@ -191,6 +246,24 @@ mod tests {
         assert!(verifier_montant(0).is_err());
         assert!(verifier_montant(-50_000).is_err());
         assert!(verifier_montant(1).is_ok());
+    }
+
+    #[test]
+    fn un_acompte_tient_dans_son_total() {
+        assert!(verifier_acompte(0, 1_000).is_ok() && verifier_acompte(1_000, 1_000).is_ok());
+        assert!(verifier_acompte(-1, 1_000).is_err());
+        let e = verifier_acompte(500_000, 100_000).unwrap_err();
+        assert!(e.contains("500 000 F") && e.contains("100 000 F"), "{e}");
+    }
+
+    #[test]
+    fn les_mots_et_les_taux_inconnus_se_refusent() {
+        assert!(verifier_mode_reglement("comptant").is_ok() && verifier_mode_reglement("Comptant").is_err());
+        assert!(verifier_moyen(None).is_ok() && verifier_moyen(Some("Especes")).is_err());
+        assert!(verifier_taux(0.18).is_ok() && verifier_taux(18.0).is_err() && verifier_taux(-0.1).is_err());
+        assert!(verifier_comptage(0.0).is_ok() && verifier_comptage(-1.0).is_err() && verifier_comptage(f64::NAN).is_err());
+        assert!(verifier_retour("echange", &[None, Some("orange_money")]).is_ok());
+        assert!(verifier_retour("cadeau", &[]).is_err() && verifier_retour("remboursement", &[Some("avoir")]).is_err());
     }
 
     #[test]

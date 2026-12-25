@@ -322,6 +322,7 @@ fn verifier_lignes_piece(lignes: &[LignePieceInput]) -> Result<(), String> {
     for l in lignes {
         crate::coeur::saisie::verifier_ligne(l.quantite, 1.0, l.prix_unitaire)?;
         crate::coeur::saisie::verifier_remise_pct(l.remise_pct)?;
+        crate::coeur::saisie::verifier_taux(l.taux_tva)?;
     }
     Ok(())
 }

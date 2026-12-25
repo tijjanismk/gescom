@@ -30,6 +30,7 @@ pub fn sauvegarder_tva_article(
     article_id: String,
     taux_tva: f64,
 ) -> Result<(), String> {
+    crate::coeur::saisie::verifier_taux(taux_tva)?;
     conn.execute(
         "UPDATE article SET taux_tva_defaut = ?1, modifie_le = ?2 WHERE id = ?3",
         rusqlite::params![taux_tva, maintenant_iso(), article_id],
@@ -513,6 +514,7 @@ pub fn lire_taux_tva_sur_base(base: &mut Base) -> Result<Vec<serde_json::Value>,
 }
 
 pub fn sauvegarder_tva_article_sur_base(base: &mut Base, article_id: String, taux_tva: f64) -> Result<(), String> {
+    crate::coeur::saisie::verifier_taux(taux_tva)?;
     base.executer(
         "UPDATE article SET taux_tva_defaut = ?1, modifie_le = ?2 WHERE id = ?3",
         &parametres![taux_tva, maintenant_iso(), article_id],

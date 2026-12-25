@@ -102,6 +102,12 @@ Une règle qui n'est pas ici est une règle qu'aucun test ne protège.
 - `refuser_si_stock_bouge`, `source_a_rouvrir`, `peut_figer`,
   `peut_retourner_au_fournisseur` (D61).
 
+### saisie.rs, ajouts de D62
+- `verifier_moyen(Option)`, `verifier_mode_reglement`, `verifier_acompte`,
+  `verifier_taux`, `verifier_comptage`, `verifier_retour`.
+- `plafonds::reference_ttc(prix, taux)` : le prix de référence comme le
+  comptoir le vend.
+
 ### etats.rs (D61)
 - `changer_cheque(de, vers)`, `fermer_caisse(statut)`,
   `verifier_fond`, `annuler_reglement(statut_vente)`,

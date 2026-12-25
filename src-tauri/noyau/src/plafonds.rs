@@ -87,6 +87,49 @@ pub fn exiger_remboursement_sur(acces: &mut impl Acces, montant: i64) -> Result<
     }
 }
 
+/// La remise de chaque ligne d'une vente (prix de reference RELU, prix
+/// pratique), sous le plafond de qui agit.
+pub fn exiger_remises(conn: &Connection, lignes: &[(i64, i64)]) -> Result<(), String> {
+    match crate::auteur::courant() {
+        Some(id) => juger_remises(lignes, &de(conn, &id)),
+        None => Ok(()),
+    }
+}
+
+pub fn exiger_remises_sur(acces: &mut impl Acces, lignes: &[(i64, i64)]) -> Result<(), String> {
+    match crate::auteur::courant() {
+        Some(id) => {
+            let p = de_sur(acces, &id);
+            juger_remises(lignes, &p)
+        }
+        None => Ok(()),
+    }
+}
+
+fn juger_remises(lignes: &[(i64, i64)], p: &Plafonds) -> Result<(), String> {
+    lignes.iter().try_for_each(|(reference, pratique)| regle::verifier_remise(regle::remise_pct(*reference, *pratique), p))
+}
+
+/// Ce qu'un geste laisse VRAIMENT a credit, sous le plafond de qui agit.
+/// Appele une fois le reglement ecrit : ni l'avoir que le poste annonce,
+/// ni le mot « comptant », n'y changent rien.
+pub fn exiger_credit(conn: &Connection, reste: i64) -> Result<(), String> {
+    match crate::auteur::courant() {
+        Some(id) => regle::verifier_credit(reste, &de(conn, &id)),
+        None => Ok(()),
+    }
+}
+
+pub fn exiger_credit_sur(acces: &mut impl Acces, reste: i64) -> Result<(), String> {
+    match crate::auteur::courant() {
+        Some(id) => {
+            let p = de_sur(acces, &id);
+            regle::verifier_credit(reste, &p)
+        }
+        None => Ok(()),
+    }
+}
+
 fn plafonds_json(p: &Plafonds) -> serde_json::Value {
     serde_json::to_value(p).unwrap_or(serde_json::Value::Null)
 }

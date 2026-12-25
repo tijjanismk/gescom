@@ -748,8 +748,8 @@ pub fn registre() -> Registre {
 
         let date_vente = option_texte(&p, "dateVente").or_else(|| option_texte(&p, "date_vente"));
         exiger_antidatage_base(c.base, c.appelant, date_vente.as_deref())?;
-        exiger_plafonds_vente(&gescom_noyau::plafonds::de_sur(c.base, &c.appelant.utilisateur_id), &p, &lignes)?;
-
+        // Les plafonds de remise et de credit : dans le noyau, sur le prix
+        // relu en base et le credit vraiment laisse (C1, C2).
         argent::creer_vente_datee_sur_base(
             c.base,
             texte(&p, "clientId").or_else(|_| texte(&p, "client_id"))?,
@@ -2332,26 +2332,6 @@ fn exiger_antidatage_base(
 // l'ARGUMENT a son plafond. La regle est dans `coeur::plafonds` ; ici
 // on ne fait que lui apporter les plafonds de la personne de la session.
 
-/// (prix de reference, prix pratique, quantite) de chaque ligne.
-fn lignes_pour_plafond(lignes: &[argent::ParamsLigneInput]) -> Vec<(i64, i64, f64)> {
-    lignes.iter().map(|l| (l.prix_reference, l.prix_pratique, l.quantite)).collect()
-}
-
-fn exiger_plafonds_vente(
-    plafonds: &gescom_noyau::coeur::plafonds::Plafonds,
-    p: &Value,
-    lignes: &[argent::ParamsLigneInput],
-) -> Result<(), String> {
-    let mode = option_texte(p, "modeReglement").or_else(|| option_texte(p, "mode_reglement")).unwrap_or_default();
-    gescom_noyau::coeur::plafonds::verifier_vente(
-        &lignes_pour_plafond(lignes),
-        mode == "credit",
-        entier(p, "montantPaye").or_else(|| entier(p, "montant_paye")).unwrap_or(0),
-        entier(p, "avoirMontant").or_else(|| entier(p, "avoir_montant")).unwrap_or(0),
-        plafonds,
-    )
-}
-
 fn exiger_plafonds_piece(
     plafonds: &gescom_noyau::coeur::plafonds::Plafonds,
     p: &Value,
@@ -2383,4 +2363,24 @@ fn dossier_des_images_base(base: &gescom_noyau::base::Base) -> Option<std::path:
         return dossier_des_images(conn);
     }
     dirs::data_dir().map(|d| d.join("ml.gescom.app"))
+}
+
+#[cfg(test)]
+mod tests_exercice {
+    use gescom_noyau::dossiers::{date_d_ecriture, ECRITURES_SANS_DATE};
+
+    /// I1 : une commande qui ecrit est jugee contre les dates de travail,
+    /// ou nommee comme n'en ayant pas besoin. Jamais ni l'un ni l'autre.
+    #[test]
+    fn chaque_ecriture_a_sa_garde_d_exercice_ou_son_exemption() {
+        let registre = super::registre();
+        for nom in registre.noms() {
+            let ecrit = registre.trouver(nom).unwrap().ecrit;
+            let (gardee, exemptee) = (date_d_ecriture(nom).is_some(), ECRITURES_SANS_DATE.contains(&nom));
+            assert!(!ecrit || gardee != exemptee, "{nom} : gardee {gardee}, exemptee {exemptee} — choisir l'un des deux");
+        }
+        for nom in ECRITURES_SANS_DATE {
+            assert!(registre.trouver(nom).is_some(), "{nom} n'existe plus");
+        }
+    }
 }

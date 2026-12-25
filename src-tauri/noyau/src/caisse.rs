@@ -285,6 +285,7 @@ pub fn enregistrer_depense(
     if libelle.trim().is_empty() {
         return Err("Le libellé est obligatoire".to_string());
     }
+    crate::coeur::saisie::verifier_moyen(moyen.as_deref())?;
     let maintenant = maintenant_iso();
     let role = utilisateur_role.as_deref().unwrap_or("employe");
     let auteur = crate::argent::id_utilisateur_par_role(&conn, role);
@@ -839,6 +840,7 @@ pub fn enregistrer_depense_sur_base(
     if libelle.trim().is_empty() {
         return Err("Le libellé est obligatoire".to_string());
     }
+    crate::coeur::saisie::verifier_moyen(moyen.as_deref())?;
     let dossier = base.dossier().to_string();
     let maintenant = maintenant_iso();
     let role = utilisateur_role.as_deref().unwrap_or("employe");

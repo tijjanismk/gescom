@@ -35,6 +35,14 @@ semblent vivantes.
   et recompiler. Ne jamais lancer `target/debug/gescom-serveur.exe` à la
   main après avoir compilé la fenêtre.
 
+## Une commande qui écrit, à partir du 25/12/2026 (D62)
+
+- Elle va dans `dossiers::date_d_ecriture` (elle date une opération) ou
+  dans `dossiers::ECRITURES_SANS_DATE`. Sinon
+  `chaque_ecriture_a_sa_garde_d_exercice_ou_son_exemption` échoue.
+- Une ligne qui porte une unité relit son facteur et son prix par
+  `noyau::unites` : ce que le poste envoie ne se croit pas.
+
 ## Reporté le 28/10/2026 (décision du propriétaire)
 
 - **Deux dossiers n'ont pas chacun leur société.** `parametres_societe`

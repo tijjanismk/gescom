@@ -17,6 +17,7 @@ pub mod historique;
 pub mod plafonds;
 pub mod coeur;
 pub mod persistance;
+pub mod unites;
 pub mod fichier_reglage;
 pub mod portes;
 

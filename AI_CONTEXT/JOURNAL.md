@@ -3629,3 +3629,14 @@ Branche `correctif/lot-2-etats`, partie du lot 1.
 - L'écran Pièces ne propose plus « Annuler » là où le serveur refuserait
   toujours : facture fournisseur sans bon, avoir fournisseur.
 - **Pas vu** : les écrans Pièces, Chèques et Caisse dans la vraie fenêtre.
+
+## 25/12/2026 — le lot 3 : juger la saisie (D62)
+
+Branche `correctif/lot-3-saisie`, partie du lot 2.
+
+- Onze scénarios sur douze échouaient avant la correction.
+- Deux refus ajoutés en trop ont été retirés parce qu'un test existant
+  s'appuyait dessus et que personne ne les demandait : le comptage négatif
+  à la clôture (lot 2), le taux de TVA d'une ligne de vente (lot 3).
+- L'écran envoie déjà des valeurs justes : rien n'y change.
+- **Pas vu** : les refus dans la vraie fenêtre.
