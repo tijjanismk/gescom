@@ -73,6 +73,19 @@ pub fn appliquer_avoir_vente(
     // paiement en face — le client perdait son credit.
     let conn = conn.transaction().map_err(|e| e.to_string())?;
 
+    // La vente se LIT avant de consommer (A1) : elle est de ce client, et
+    // l'avoir n'en paie que ce qu'elle doit.
+    let (statut_vente, total_vente, deja_paye): (String, i64, i64) = conn.query_row(
+        "SELECT v.statut,
+                CAST(COALESCE((SELECT SUM(prix_pratique * quantite) FROM ligne_vente WHERE vente_id = v.id), 0) AS INTEGER),
+                CAST(COALESCE((SELECT SUM(montant) FROM paiement WHERE vente_id = v.id), 0) AS INTEGER)
+         FROM vente v WHERE v.id = ?1 AND v.client_id = ?2",
+        rusqlite::params![vente_id, client_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).map_err(|_| "Cette vente n'est pas de ce client.".to_string())?;
+    let montant_demande =
+        crate::coeur::annulations::avoir_applicable(&statut_vente, total_vente, deja_paye, montant_demande)?;
+
     // Lire les avoirs ouverts du client (du plus ancien au plus récent)
     let avoirs: Vec<(String, i64, Option<String>)> = {
         let mut stmt = conn.prepare(
@@ -593,6 +606,22 @@ pub fn appliquer_avoir_vente_sur_base(
     }
 
     let mut tx = base.transaction().map_err(|e| e.0)?;
+    // La vente se LIT avant de consommer (A1) : elle est de ce client, et
+    // l'avoir n'en paie que ce qu'elle doit.
+    let (statut_vente, total_vente, deja_paye) = tx
+        .lire_une(
+            "SELECT v.statut,
+                    CAST(COALESCE((SELECT SUM(prix_pratique * quantite) FROM ligne_vente WHERE vente_id = v.id), 0) AS BIGINT),
+                    CAST(COALESCE((SELECT SUM(montant) FROM paiement WHERE vente_id = v.id), 0) AS BIGINT)
+             FROM vente v WHERE v.id = ?1 AND v.client_id = ?2 AND v.dossier_id = ?3",
+            &parametres![vente_id.clone(), client_id.clone(), dossier.clone()],
+            |r| Ok((r.get::<String>(0)?, r.get::<i64>(1)?, r.get::<i64>(2)?)),
+        )
+        .map_err(|e| e.0)?
+        .ok_or_else(|| "Cette vente n'est pas de ce client.".to_string())?;
+    let montant_demande =
+        crate::coeur::annulations::avoir_applicable(&statut_vente, total_vente, deja_paye, montant_demande)?;
+
     let avoirs: Vec<(String, i64, Option<String>)> = tx
         .lire_plusieurs(
             "SELECT id, montant, piece_id FROM avoir

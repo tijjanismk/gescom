@@ -104,7 +104,7 @@ pub fn lire_dettes_fournisseurs(
                 CAST(COALESCE(
                   (SELECT SUM(pf.montant)
                    FROM paiement_fournisseur pf
-                   WHERE pf.fournisseur_id = f.id), 0
+                   WHERE pf.fournisseur_id = f.id AND NOT EXISTS (SELECT 1 FROM piece_commerciale pa WHERE pa.id = pf.piece_id AND pa.statut = 'annule')), 0
                 ) AS INTEGER) as total_paye
          FROM fournisseur f
          WHERE f.actif = 1
@@ -572,7 +572,7 @@ pub fn lire_dettes_fournisseurs_sur_base(base: &mut Base) -> Result<Vec<serde_js
                 ) AS BIGINT),
                 CAST(COALESCE(
                   (SELECT SUM(pf.montant) FROM paiement_fournisseur pf
-                   WHERE pf.fournisseur_id = f.id), 0
+                   WHERE pf.fournisseur_id = f.id AND NOT EXISTS (SELECT 1 FROM piece_commerciale pa WHERE pa.id = pf.piece_id AND pa.statut = 'annule')), 0
                 ) AS BIGINT)
          FROM fournisseur f
          WHERE f.actif = 1 AND f.dossier_id = ?1

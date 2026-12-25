@@ -57,7 +57,7 @@ pub fn lire_fournisseurs_avec_dettes(
                 , 0) AS INTEGER) as total_achats,
                 CAST(COALESCE(
                   (SELECT SUM(pf.montant) FROM paiement_fournisseur pf
-                   WHERE pf.fournisseur_id = f.id)
+                   WHERE pf.fournisseur_id = f.id AND NOT EXISTS (SELECT 1 FROM piece_commerciale pa WHERE pa.id = pf.piece_id AND pa.statut = 'annule'))
                 , 0) AS INTEGER) as total_paye
          FROM fournisseur f
          ORDER BY f.nom"
@@ -680,7 +680,8 @@ pub fn lire_fiche_fournisseur(
 
     let total_paye: i64 = conn.query_row(
         "SELECT CAST(COALESCE(SUM(montant), 0) AS INTEGER)
-         FROM paiement_fournisseur WHERE fournisseur_id = ?1",
+         FROM paiement_fournisseur pf
+         WHERE pf.fournisseur_id = ?1 AND NOT EXISTS (SELECT 1 FROM piece_commerciale pa WHERE pa.id = pf.piece_id AND pa.statut = 'annule')",
         rusqlite::params![fournisseur_id], |r| r.get(0),
     ).unwrap_or(0);
 
@@ -937,7 +938,9 @@ use crate::base::{Acces, Base};
 use crate::parametres;
 
 /// Le total du (FAF) moins les avoirs non rembourses (D9), tel que
-/// deux ecrans le lisent.
+/// deux ecrans le lisent. Une facture annulee en sort, et ce qui a ete
+/// paye dessus aussi (`paiement_fournisseur`, plus bas) : c'est son avoir
+/// qui porte ce que le fournisseur doit (D63).
 const DETTE_PIECES: &str = "
     CAST(COALESCE(
       (SELECT COALESCE(SUM(
@@ -981,7 +984,7 @@ pub fn lire_fournisseurs_avec_dettes_sur_base(base: &mut Base) -> Result<Vec<ser
         &format!(
             "SELECT f.id, f.nom, f.telephone, {DETTE_PIECES},
                     CAST(COALESCE((SELECT SUM(pf.montant) FROM paiement_fournisseur pf
-                                   WHERE pf.fournisseur_id = f.id), 0) AS BIGINT)
+                                   WHERE pf.fournisseur_id = f.id AND NOT EXISTS (SELECT 1 FROM piece_commerciale pa WHERE pa.id = pf.piece_id AND pa.statut = 'annule')), 0) AS BIGINT)
              FROM fournisseur f
              WHERE f.dossier_id = ?1
              ORDER BY f.nom"
@@ -1447,8 +1450,8 @@ pub fn lire_fiche_fournisseur_sur_base(base: &mut Base, fournisseur_id: String) 
         .lire_une(
             &format!(
                 "SELECT {DETTE_PIECES},
-                        CAST(COALESCE((SELECT SUM(montant) FROM paiement_fournisseur
-                                       WHERE fournisseur_id = f.id), 0) AS BIGINT)
+                        CAST(COALESCE((SELECT SUM(pf.montant) FROM paiement_fournisseur pf
+                                       WHERE pf.fournisseur_id = f.id AND NOT EXISTS (SELECT 1 FROM piece_commerciale pa WHERE pa.id = pf.piece_id AND pa.statut = 'annule')), 0) AS BIGINT)
                  FROM fournisseur f WHERE f.id = ?1 AND f.dossier_id = ?2"
             ),
             &parametres![fournisseur_id.clone(), dossier.clone()],

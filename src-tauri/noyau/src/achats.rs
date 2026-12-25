@@ -450,6 +450,52 @@ fn juger_retour_fournisseur(mode_resolution: Option<&str>, mode_encaissement: Op
     }
 }
 
+/// L'annulation d'un achat, portee par le meme code que le retour : les
+/// montants de la facture d'origine (HT, TVA, taux) pour ce qui repart,
+/// et ce que `coeur::annulations` a juge de l'argent.
+struct AnnulationAchat {
+    montants: Vec<(i64, i64, f64)>,
+    juge: crate::coeur::annulations::AchatAnnule,
+}
+
+/// Ce qui repart encore d'une facture fournisseur, avec ses montants au
+/// prorata. `lignes` : (article, unite, quantite, facteur, prix, ht, tva, taux).
+type LigneFacture = (String, String, f64, f64, i64, i64, i64, f64);
+fn lignes_a_rendre(
+    lignes: Vec<LigneFacture>,
+    deja: &std::collections::HashMap<String, f64>,
+) -> Result<(Vec<LigneRetourFournisseur>, Vec<(i64, i64, f64)>), String> {
+    if lignes.is_empty() {
+        return Err("Cette facture n'a aucune ligne à rendre".to_string());
+    }
+    let cles: Vec<(String, f64, f64)> = lignes.iter().map(|l| (l.0.clone(), l.2, l.3)).collect();
+    let restes = crate::coeur::annulations::restant_a_rendre(&cles, deja);
+    let mut rendues = Vec::new();
+    let mut montants = Vec::new();
+    for ((article_id, unite_vente_id, quantite, facteur, prix_achat, ht, tva, taux), reste) in lignes.into_iter().zip(restes) {
+        if reste <= 0.0 {
+            continue;
+        }
+        let part = |m: i64| (m as f64 * reste / quantite).round() as i64;
+        montants.push((part(ht), part(tva), taux));
+        rendues.push(LigneRetourFournisseur { article_id, unite_vente_id, quantite: reste, facteur, prix_achat });
+    }
+    if rendues.is_empty() {
+        return Err("Toute la marchandise de cette facture est déjà repartie chez le fournisseur.".to_string());
+    }
+    Ok((rendues, montants))
+}
+
+/// La note de la facture : annulee, ou gardee et soldee par son avoir
+/// quand ce qui a ete paye ne tombe pas juste (`juger_achat_annule`).
+fn note_annulation(annulee: bool, numero_avoir: &str) -> String {
+    if annulee {
+        "Annulée par avoir fournisseur".to_string()
+    } else {
+        format!("Rendue en entier, soldée par l'avoir {numero_avoir}")
+    }
+}
+
 pub fn enregistrer_retour_fournisseur(
     conn: &mut rusqlite::Connection,
     fournisseur_id: String,
@@ -489,6 +535,31 @@ pub fn enregistrer_retour_fournisseur_sur(
     motif: Option<String>,
     utilisateur_role: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let r = retour_fournisseur_dans(
+        &tx, fournisseur_id, depot_id, lignes, piece_origine_id, mode_resolution,
+        mode_encaissement, motif, utilisateur_role, None,
+    )?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(r)
+}
+
+/// Le corps du retour, DANS la transaction de l'appelant : le retour
+/// seul, ou l'annulation d'une facture qui le fait suivre de la sienne.
+#[allow(clippy::too_many_arguments)]
+fn retour_fournisseur_dans(
+    tx: &rusqlite::Connection,
+    fournisseur_id: String,
+    depot_id: Option<String>,
+    lignes: Vec<LigneRetourFournisseur>,
+    piece_origine_id: Option<String>,
+    mode_resolution: Option<String>,
+    mode_encaissement: Option<String>,
+    motif: Option<String>,
+    utilisateur_role: Option<String>,
+    annulation: Option<AnnulationAchat>,
+) -> Result<serde_json::Value, String> {
+    let conn = tx;
     if lignes.is_empty() {
         return Err("Aucune ligne a retourner".to_string());
     }
@@ -573,19 +644,18 @@ pub fn enregistrer_retour_fournisseur_sur(
         crate::utils::exiger_session_caisse(conn)?;
     }
 
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
-
     // Reserve DANS la transaction : si l'enregistrement echoue plus
     // bas, le retour arriere annule aussi l'increment, et la serie
     // n'a pas de trou.
-    let numero = crate::argent::reserver_numero(&tx, "avoir_fournisseur")?;
+    let numero = crate::argent::reserver_numero(tx, "avoir_fournisseur")?;
     let op_id = uuid::Uuid::new_v4().to_string();
     let piece_id = uuid::Uuid::new_v4().to_string();
     let mut total: i64 = 0;
 
     // Un AVF rembourse en especes est deja solde : statut 'paye', il ne
     // doit pas reduire la dette en plus de l'entree de caisse.
-    let statut_piece = if rembourse { "paye" } else { "emis" };
+    let clos = annulation.as_ref().map_or(rembourse, |a| !a.juge.avoir_ouvert);
+    let statut_piece = if clos { "paye" } else { "emis" };
 
     tx.execute(
         "INSERT INTO piece_commerciale
@@ -600,10 +670,14 @@ pub fn enregistrer_retour_fournisseur_sur(
         ],
     ).map_err(|e| e.to_string())?;
 
-    for l in &lignes {
+    for (i, l) in lignes.iter().enumerate() {
         let quantite_base = l.quantite * l.facteur;
-        let montant = (l.prix_achat as f64 * l.quantite).round() as i64;
-        total += montant;
+        // Une annulation rend les montants de la facture, TVA comprise.
+        let (montant, tva, taux) = match &annulation {
+            Some(a) => a.montants[i],
+            None => ((l.prix_achat as f64 * l.quantite).round() as i64, 0, 0.0),
+        };
+        total += montant + tva;
 
         // Sortie de stock — ON CONFLICT, jamais un UPDATE nu.
         // Le stock suit desormais son mouvement : le declencheur
@@ -635,19 +709,20 @@ pub fn enregistrer_retour_fournisseur_sur(
              (id, piece_id, article_id, unite_vente_id, quantite,
               prix_unitaire, remise_pct, remise_montant,
               taux_tva, montant_tva, montant_ht, cree_le)
-             VALUES (?1,?2,?3,?4,?5,?6,0.0,0,0.0,0,?7,?8)",
+             VALUES (?1,?2,?3,?4,?5,?6,0.0,0,?9,?10,?7,?8)",
             rusqlite::params![
                 uuid::Uuid::new_v4().to_string(),
                 piece_id, l.article_id, l.unite_vente_id,
-                l.quantite, l.prix_achat, montant, now
+                l.quantite, l.prix_achat, montant, now, taux, tva
             ],
         ).map_err(|e| e.to_string())?;
     }
 
     // Remboursement : l'argent revient dans le tiroir.
-    if rembourse && total > 0 {
+    let entree = annulation.as_ref().map_or(total, |a| a.juge.entree);
+    if rembourse && entree > 0 {
         let mode_e = mode_encaissement.as_deref().unwrap_or("especes");
-        let sid = crate::utils::exiger_session_caisse(&tx)?;
+        let sid = crate::utils::exiger_session_caisse(tx)?;
         {
             tx.execute(
                 "INSERT INTO mouvement_caisse
@@ -656,7 +731,7 @@ pub fn enregistrer_retour_fournisseur_sur(
                  VALUES (?1,?2,'entree',?3,?4,'retour_fournisseur',?5,?6,?7,?8,'app')",
                 rusqlite::params![
                     uuid::Uuid::new_v4().to_string(),
-                    sid, mode_e, total, op_id, now, now, auteur
+                    sid, mode_e, entree, op_id, now, now, auteur
                 ],
             ).map_err(|e| e.to_string())?;
         }
@@ -674,8 +749,6 @@ pub fn enregistrer_retour_fournisseur_sur(
             now
         ],
     ).ok();
-
-    tx.commit().map_err(|e| e.to_string())?;
 
     Ok(serde_json::json!({
         "piece_id": piece_id,
@@ -1114,8 +1187,12 @@ pub fn annuler_facture_fournisseur_par_avoir(
     motif: Option<String>,
     utilisateur_role: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    // Une seule transaction : le retour et la facture annulee vont
+    // ensemble. En deux ecritures, un arret entre les deux laissait une
+    // facture qu'on pouvait annuler une seconde fois (B5).
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
     let (type_piece, statut, fournisseur_id, numero): (String, String, String, String) =
-        conn.query_row(
+        tx.query_row(
             "SELECT type_piece, statut, tiers_id, numero
              FROM piece_commerciale WHERE id = ?1",
             rusqlite::params![piece_id],
@@ -1142,11 +1219,12 @@ pub fn annuler_facture_fournisseur_par_avoir(
 
     // Les lignes, avec le facteur de leur unite : le retour compte en
     // unite de base, comme tout mouvement de stock.
-    let lignes: Vec<LigneRetourFournisseur> = {
-        let mut st = conn
+    let lignes: Vec<LigneFacture> = {
+        let mut st = tx
             .prepare(
                 "SELECT lp.article_id, lp.unite_vente_id, lp.quantite,
-                        COALESCE(uv.facteur, 1.0), lp.prix_unitaire
+                        COALESCE(uv.facteur, 1.0), lp.prix_unitaire,
+                        lp.montant_ht, lp.montant_tva, lp.taux_tva
                  FROM ligne_piece lp
                  LEFT JOIN unite_vente uv ON uv.id = lp.unite_vente_id
                  WHERE lp.piece_id = ?1",
@@ -1154,29 +1232,54 @@ pub fn annuler_facture_fournisseur_par_avoir(
             .map_err(|e| e.to_string())?;
         let v = st
             .query_map(rusqlite::params![piece_id], |r| {
-                Ok(LigneRetourFournisseur {
-                    article_id: r.get(0)?,
-                    unite_vente_id: r.get(1)?,
-                    quantite: r.get(2)?,
-                    facteur: r.get(3)?,
-                    prix_achat: r.get(4)?,
-                })
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
             })
             .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
         v
     };
 
-    if lignes.is_empty() {
-        return Err("Cette facture n'a aucune ligne à rendre".to_string());
-    }
+    // Ce que les retours de CETTE facture ont deja renvoye : quantites
+    // (en unite de base) et valeur.
+    let deja: std::collections::HashMap<String, f64> = {
+        let mut st = tx
+            .prepare(
+                "SELECT lp.article_id, SUM(lp.quantite * COALESCE(uv.facteur, 1.0))
+                 FROM piece_commerciale pc
+                 JOIN ligne_piece lp ON lp.piece_id = pc.id
+                 LEFT JOIN unite_vente uv ON uv.id = lp.unite_vente_id
+                 WHERE pc.type_piece = 'avoir_fournisseur' AND pc.statut <> 'annule'
+                   AND pc.piece_origine_id = ?1
+                 GROUP BY lp.article_id",
+            )
+            .map_err(|e| e.to_string())?;
+        let v = st
+            .query_map(rusqlite::params![piece_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
+        v
+    };
+    let (lignes, montants) = lignes_a_rendre(lignes, &deja)?;
+    let (verse, deja_rendu): (i64, i64) = tx.query_row(
+        "SELECT CAST(COALESCE((SELECT SUM(montant) FROM paiement_fournisseur WHERE piece_id = ?1), 0) AS INTEGER),
+                CAST(COALESCE((SELECT SUM(lp.montant_ht + lp.montant_tva)
+                               FROM piece_commerciale pc JOIN ligne_piece lp ON lp.piece_id = pc.id
+                               WHERE pc.type_piece = 'avoir_fournisseur' AND pc.statut <> 'annule'
+                                 AND pc.piece_origine_id = ?1), 0) AS INTEGER)",
+        rusqlite::params![piece_id], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).map_err(|e| e.to_string())?;
+    let juge = crate::coeur::annulations::juger_achat_annule(
+        verse, deja_rendu, montants.iter().map(|m| m.0 + m.1).sum(),
+        mode_resolution.as_deref() == Some("remboursement"),
+    )?;
 
     // Le depot n'est pas transmis : `enregistrer_retour_fournisseur`
     // prend celui de la facture d'origine, ce qui est precisement ce
     // qu'on veut — la marchandise repart d'ou elle etait entree.
-    let resultat = enregistrer_retour_fournisseur_sur(
-        conn,
+    let mut resultat = retour_fournisseur_dans(
+        &tx,
         fournisseur_id,
         None,
         lignes,
@@ -1185,23 +1288,28 @@ pub fn annuler_facture_fournisseur_par_avoir(
         mode_encaissement,
         Some(motif.unwrap_or_else(|| format!("Annulation de la facture {numero}"))),
         utilisateur_role,
+        Some(AnnulationAchat { montants, juge }),
     )?;
 
     // La facture porte la trace de son annulation. Le statut 'annule'
     // la sort des totaux sans la faire disparaitre : c'est la trace, et
     // la cacher serait pire.
     let now = maintenant_iso();
-    conn.execute(
+    tx.execute(
         "UPDATE piece_commerciale
-         SET statut = 'annule', note = ?1, modifie_le = ?2
+         SET statut = CASE WHEN ?4 = 1 THEN 'annule' ELSE statut END, note = ?1, modifie_le = ?2
          WHERE id = ?3",
         rusqlite::params![
-            "Annulée par avoir fournisseur",
+            note_annulation(juge.facture_annulee, resultat["numero"].as_str().unwrap_or("")),
             now,
-            piece_id
+            piece_id,
+            juge.facture_annulee as i64
         ],
     )
     .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    resultat["facture_annulee"] = serde_json::json!(juge.facture_annulee);
+    resultat["rembourse"] = serde_json::json!(juge.entree);
 
     Ok(resultat)
 }
@@ -1261,6 +1369,7 @@ fn journaliser(
 }
 
 /// Une ligne de facture fournisseur, sans remise ni TVA.
+#[allow(clippy::too_many_arguments)]
 fn inserer_ligne_achat(
     acces: &mut impl Acces,
     piece_id: &str,
@@ -1271,6 +1380,21 @@ fn inserer_ligne_achat(
     montant: i64,
     now: &str,
 ) -> Result<(), String> {
+    inserer_ligne_avoir(acces, piece_id, article_id, unite_vente_id, quantite, prix, (montant, 0, 0.0), now)
+}
+
+/// Une ligne fournisseur avec sa taxe : (HT, TVA, taux).
+#[allow(clippy::too_many_arguments)]
+fn inserer_ligne_avoir(
+    acces: &mut impl Acces,
+    piece_id: &str,
+    article_id: &str,
+    unite_vente_id: &str,
+    quantite: f64,
+    prix: i64,
+    (ht, tva, taux): (i64, i64, f64),
+    now: &str,
+) -> Result<(), String> {
     let dossier = acces.dossier().to_string();
     acces
         .executer(
@@ -1278,7 +1402,7 @@ fn inserer_ligne_achat(
              (id, piece_id, article_id, unite_vente_id, quantite,
               prix_unitaire, remise_pct, remise_montant,
               taux_tva, montant_tva, montant_ht, cree_le, dossier_id)
-             VALUES (?1,?2,?3,?4,?5,?6,0.0,0,0.0,0,?7,?8,?9)",
+             VALUES (?1,?2,?3,?4,?5,?6,0.0,0,?10,?11,?7,?8,?9)",
             &parametres![
                 uuid::Uuid::new_v4().to_string(),
                 piece_id,
@@ -1286,9 +1410,11 @@ fn inserer_ligne_achat(
                 unite_vente_id,
                 quantite,
                 prix,
-                montant,
+                ht,
                 now,
-                dossier
+                dossier,
+                taux,
+                tva
             ],
         )
         .map_err(|e| e.0)
@@ -1711,12 +1837,36 @@ pub fn enregistrer_retour_fournisseur_sur_base(
     motif: Option<String>,
     utilisateur_role: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    let mut tx = base.transaction().map_err(|e| e.0)?;
+    let r = retour_fournisseur_dans_sur(
+        &mut tx, fournisseur_id, depot_id, lignes, piece_origine_id, mode_resolution,
+        mode_encaissement, motif, utilisateur_role, None,
+    )?;
+    tx.valider().map_err(|e| e.0)?;
+    Ok(r)
+}
+
+/// Le corps du retour, DANS la transaction de l'appelant : le retour
+/// seul, ou l'annulation d'une facture qui le fait suivre de la sienne.
+#[allow(clippy::too_many_arguments)]
+fn retour_fournisseur_dans_sur(
+    tx: &mut impl Acces,
+    fournisseur_id: String,
+    depot_id: Option<String>,
+    lignes: Vec<LigneRetourFournisseur>,
+    piece_origine_id: Option<String>,
+    mode_resolution: Option<String>,
+    mode_encaissement: Option<String>,
+    motif: Option<String>,
+    utilisateur_role: Option<String>,
+    annulation: Option<AnnulationAchat>,
+) -> Result<serde_json::Value, String> {
     if lignes.is_empty() {
         return Err("Aucune ligne a retourner".to_string());
     }
-    let dossier = base.dossier().to_string();
+    let dossier = tx.dossier().to_string();
     if let Some(p) = &piece_origine_id {
-        let statut = base
+        let statut = tx
             .lire_une(
                 "SELECT statut FROM piece_commerciale WHERE id = ?1 AND dossier_id = ?2",
                 &parametres![p.clone(), dossier.clone()],
@@ -1729,12 +1879,12 @@ pub fn enregistrer_retour_fournisseur_sur_base(
     juger_retour_fournisseur(mode_resolution.as_deref(), mode_encaissement.as_deref())?;
     let mut lignes = lignes;
     for l in &mut lignes {
-        l.facteur = crate::unites::lire_sur(base, &l.article_id, &l.unite_vente_id)?.facteur;
+        l.facteur = crate::unites::lire_sur(tx, &l.article_id, &l.unite_vente_id)?.facteur;
         crate::coeur::saisie::verifier_ligne(l.quantite, l.facteur, l.prix_achat)?;
     }
     let now = maintenant_iso();
     let role = utilisateur_role.as_deref().unwrap_or("employe");
-    let auteur = id_utilisateur_par_role_sur(base, role);
+    let auteur = id_utilisateur_par_role_sur(tx, role);
 
     // La marchandise repart d'ou elle est entree : le depot de la
     // facture d'achat, pas le defaut (meme regle que D43).
@@ -1742,7 +1892,7 @@ pub fn enregistrer_retour_fournisseur_sur_base(
         Some(d) if !d.is_empty() => d,
         _ => {
             let du_lot: Option<String> = match piece_origine_id.as_ref() {
-                Some(p) => base
+                Some(p) => tx
                     .lire_une(
                         "SELECT depot_id FROM piece_commerciale WHERE id = ?1 AND dossier_id = ?2",
                         &parametres![p.clone(), dossier.clone()],
@@ -1756,37 +1906,36 @@ pub fn enregistrer_retour_fournisseur_sur_base(
             };
             match du_lot {
                 Some(d) => d,
-                None => depot_par_defaut_sur(base)?,
+                None => depot_par_defaut_sur(tx)?,
             }
         }
     };
 
-    verifier_stock_disponible_sur(base, &depot_id, &lignes)?;
+    verifier_stock_disponible_sur(tx, &depot_id, &lignes)?;
 
     // Un retour au « Fournisseur divers » se rembourse : un avoir sur
     // lui ne se consommerait jamais (pas d'achat a credit chez lui).
     crate::coeur::tiers::verifier_retour_fournisseur_divers(
-        est_fournisseur_divers_sur(base, &fournisseur_id)?,
+        est_fournisseur_divers_sur(tx, &fournisseur_id)?,
         mode_resolution.as_deref(),
     )?;
 
     let rembourse = mode_resolution.as_deref() == Some("remboursement");
     let session = if rembourse {
-        Some(crate::caisses::exiger_sur(base, None)?)
+        Some(crate::caisses::exiger_sur(tx, None)?)
     } else {
         None
     };
 
-    let mut tx = base.transaction().map_err(|e| e.0)?;
-
-    let numero = reserver_numero_sur(&mut tx, "avoir_fournisseur")?;
+    let numero = reserver_numero_sur(tx, "avoir_fournisseur")?;
     let op_id = uuid::Uuid::new_v4().to_string();
     let piece_id = uuid::Uuid::new_v4().to_string();
     let mut total: i64 = 0;
 
     // Un AVF rembourse est deja solde : 'paye', il ne reduit pas la
     // dette en plus de l'entree de caisse.
-    let statut_piece = if rembourse { "paye" } else { "emis" };
+    let clos = annulation.as_ref().map_or(rembourse, |a| !a.juge.avoir_ouvert);
+    let statut_piece = if clos { "paye" } else { "emis" };
 
     tx.executer(
         "INSERT INTO piece_commerciale
@@ -1810,10 +1959,14 @@ pub fn enregistrer_retour_fournisseur_sur_base(
     )
     .map_err(|e| e.0)?;
 
-    for l in &lignes {
+    for (i, l) in lignes.iter().enumerate() {
         let quantite_base = l.quantite * l.facteur;
-        let montant = (l.prix_achat as f64 * l.quantite).round() as i64;
-        total += montant;
+        // Une annulation rend les montants de la facture, TVA comprise.
+        let (montant, tva, taux) = match &annulation {
+            Some(a) => a.montants[i],
+            None => ((l.prix_achat as f64 * l.quantite).round() as i64, 0, 0.0),
+        };
+        total += montant + tva;
         let prix_base = if l.facteur > 0.0 {
             (l.prix_achat as f64 / l.facteur).round() as i64
         } else {
@@ -1843,14 +1996,15 @@ pub fn enregistrer_retour_fournisseur_sur_base(
         )
         .map_err(|e| e.0)?;
 
-        inserer_ligne_achat(
-            &mut tx, &piece_id, &l.article_id, &l.unite_vente_id, l.quantite, l.prix_achat,
-            montant, &now,
+        inserer_ligne_avoir(
+            tx, &piece_id, &l.article_id, &l.unite_vente_id, l.quantite, l.prix_achat,
+            (montant, tva, taux), &now,
         )?;
     }
 
     // Remboursement : l'argent revient dans le tiroir.
-    if rembourse && total > 0 {
+    let entree = annulation.as_ref().map_or(total, |a| a.juge.entree);
+    if rembourse && entree > 0 {
         let sid = session.ok_or_else(|| "CAISSE_FERMEE".to_string())?;
         tx.executer(
             "INSERT INTO mouvement_caisse
@@ -1861,7 +2015,7 @@ pub fn enregistrer_retour_fournisseur_sur_base(
                 uuid::Uuid::new_v4().to_string(),
                 sid,
                 mode_encaissement.as_deref().unwrap_or("especes"),
-                total,
+                entree,
                 op_id,
                 now.clone(),
                 auteur.clone(),
@@ -1872,7 +2026,7 @@ pub fn enregistrer_retour_fournisseur_sur_base(
     }
 
     journaliser(
-        &mut tx,
+        tx,
         "retour_fournisseur",
         "piece",
         &piece_id,
@@ -1884,8 +2038,6 @@ pub fn enregistrer_retour_fournisseur_sur_base(
         ),
         &now,
     );
-
-    tx.valider().map_err(|e| e.0)?;
 
     Ok(serde_json::json!({
         "piece_id": piece_id,
@@ -2220,8 +2372,12 @@ pub fn annuler_facture_fournisseur_par_avoir_sur_base(
     motif: Option<String>,
     utilisateur_role: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let dossier = base.dossier().to_string();
-    let (type_piece, statut, fournisseur_id, numero): (String, String, String, String) = base
+    // Une seule transaction : le retour et la facture annulee vont
+    // ensemble. En deux ecritures, un arret entre les deux laissait une
+    // facture qu'on pouvait annuler une seconde fois (B5).
+    let mut tx = base.transaction().map_err(|e| e.0)?;
+    let dossier = tx.dossier().to_string();
+    let (type_piece, statut, fournisseur_id, numero): (String, String, String, String) = tx
         .lire_une(
             "SELECT type_piece, statut, tiers_id, numero
              FROM piece_commerciale WHERE id = ?1 AND dossier_id = ?2",
@@ -2253,34 +2409,74 @@ pub fn annuler_facture_fournisseur_par_avoir_sur_base(
         );
     }
 
-    let lignes: Vec<LigneRetourFournisseur> = base
+    let lignes: Vec<LigneFacture> = tx
         .lire_plusieurs(
             "SELECT lp.article_id, lp.unite_vente_id, lp.quantite,
-                    COALESCE(uv.facteur, 1.0), lp.prix_unitaire
+                    COALESCE(uv.facteur, 1.0), lp.prix_unitaire,
+                    lp.montant_ht, lp.montant_tva, lp.taux_tva
              FROM ligne_piece lp
              LEFT JOIN unite_vente uv ON uv.id = lp.unite_vente_id
              WHERE lp.piece_id = ?1 AND lp.dossier_id = ?2",
             &parametres![piece_id.clone(), dossier.clone()],
             |r| {
-                Ok(LigneRetourFournisseur {
-                    article_id: r.get::<String>(0)?,
-                    unite_vente_id: r.get::<String>(1)?,
-                    quantite: r.get::<f64>(2)?,
-                    facteur: r.get::<f64>(3)?,
-                    prix_achat: r.get::<i64>(4)?,
-                })
+                Ok((
+                    r.get::<String>(0)?,
+                    r.get::<String>(1)?,
+                    r.get::<f64>(2)?,
+                    r.get::<f64>(3)?,
+                    r.get::<i64>(4)?,
+                    r.get::<i64>(5)?,
+                    r.get::<i64>(6)?,
+                    r.get::<f64>(7)?,
+                ))
             },
         )
         .map_err(|e| e.0)?;
 
-    if lignes.is_empty() {
-        return Err("Cette facture n'a aucune ligne à rendre".to_string());
-    }
+    // Ce que les retours de CETTE facture ont deja renvoye : quantites
+    // (en unite de base) et valeur.
+    let deja: std::collections::HashMap<String, f64> = tx
+        .lire_plusieurs(
+            "SELECT lp.article_id,
+                    CAST(SUM(lp.quantite * COALESCE(uv.facteur, 1.0)) AS DOUBLE PRECISION)
+             FROM piece_commerciale pc
+             JOIN ligne_piece lp ON lp.piece_id = pc.id
+             LEFT JOIN unite_vente uv ON uv.id = lp.unite_vente_id
+             WHERE pc.type_piece = 'avoir_fournisseur' AND pc.statut <> 'annule'
+               AND pc.piece_origine_id = ?1 AND pc.dossier_id = ?2
+             GROUP BY lp.article_id",
+            &parametres![piece_id.clone(), dossier.clone()],
+            |r| Ok((r.get::<String>(0)?, r.get::<f64>(1)?)),
+        )
+        .map_err(|e| e.0)?
+        .into_iter()
+        .collect();
+    let (lignes, montants) = lignes_a_rendre(lignes, &deja)?;
+    let mut somme = |sql: &str| -> Result<i64, String> {
+        Ok(tx
+            .lire_une(sql, &parametres![piece_id.clone(), dossier.clone()], |r| r.get::<i64>(0))
+            .map_err(|e| e.0)?
+            .unwrap_or(0))
+    };
+    let verse = somme(
+        "SELECT CAST(COALESCE(SUM(montant), 0) AS BIGINT)
+         FROM paiement_fournisseur WHERE piece_id = ?1 AND dossier_id = ?2",
+    )?;
+    let deja_rendu = somme(
+        "SELECT CAST(COALESCE(SUM(lp.montant_ht + lp.montant_tva), 0) AS BIGINT)
+         FROM piece_commerciale pc JOIN ligne_piece lp ON lp.piece_id = pc.id
+         WHERE pc.type_piece = 'avoir_fournisseur' AND pc.statut <> 'annule'
+           AND pc.piece_origine_id = ?1 AND pc.dossier_id = ?2",
+    )?;
+    let juge = crate::coeur::annulations::juger_achat_annule(
+        verse, deja_rendu, montants.iter().map(|m| m.0 + m.1).sum(),
+        mode_resolution.as_deref() == Some("remboursement"),
+    )?;
 
     // Le retour integral fait tout : stock, AVF, dette ou caisse. Le
     // depot n'est pas transmis, il prend celui de la facture.
-    let resultat = enregistrer_retour_fournisseur_sur_base(
-        base,
+    let mut resultat = retour_fournisseur_dans_sur(
+        &mut tx,
         fournisseur_id,
         None,
         lignes,
@@ -2289,16 +2485,22 @@ pub fn annuler_facture_fournisseur_par_avoir_sur_base(
         mode_encaissement,
         Some(motif.unwrap_or_else(|| format!("Annulation de la facture {numero}"))),
         utilisateur_role,
+        Some(AnnulationAchat { montants, juge }),
     )?;
 
     let now = maintenant_iso();
-    base.executer(
+    let note = note_annulation(juge.facture_annulee, resultat["numero"].as_str().unwrap_or(""));
+    let nouveau = if juge.facture_annulee { "annule".to_string() } else { statut };
+    tx.executer(
         "UPDATE piece_commerciale
-         SET statut = 'annule', note = ?1, modifie_le = ?2
-         WHERE id = ?3 AND dossier_id = ?4",
-        &parametres!["Annulée par avoir fournisseur", now, piece_id, dossier],
+         SET statut = ?1, note = ?2, modifie_le = ?3
+         WHERE id = ?4 AND dossier_id = ?5",
+        &parametres![nouveau, note, now, piece_id.clone(), dossier.clone()],
     )
     .map_err(|e| e.0)?;
+    tx.valider().map_err(|e| e.0)?;
+    resultat["facture_annulee"] = serde_json::json!(juge.facture_annulee);
+    resultat["rembourse"] = serde_json::json!(juge.entree);
 
     Ok(resultat)
 }

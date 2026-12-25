@@ -497,7 +497,7 @@ pub fn lire_fournisseurs_pagines(
                 ) AS INTEGER) as total_achats,
                 CAST(COALESCE(
                   (SELECT SUM(pf.montant) FROM paiement_fournisseur pf
-                   WHERE pf.fournisseur_id = f.id), 0
+                   WHERE pf.fournisseur_id = f.id AND NOT EXISTS (SELECT 1 FROM piece_commerciale pa WHERE pa.id = pf.piece_id AND pa.statut = 'annule')), 0
                 ) AS INTEGER) as total_paye,
                 (SELECT COUNT(*) FROM mouvement_stock ms
                  WHERE ms.type_mouvement = 'achat'
@@ -1023,7 +1023,7 @@ pub fn lire_fournisseurs_pagines_sur_base(
                              AND pc.type_piece IN ('facture_fournisseur','avoir_fournisseur')
                              AND pc.statut NOT IN ('annule', 'brouillon')), 0) AS BIGINT),
                         CAST(COALESCE((SELECT SUM(pf.montant) FROM paiement_fournisseur pf
-                                       WHERE pf.fournisseur_id = f.id), 0) AS BIGINT),
+                                       WHERE pf.fournisseur_id = f.id AND NOT EXISTS (SELECT 1 FROM piece_commerciale pa WHERE pa.id = pf.piece_id AND pa.statut = 'annule')), 0) AS BIGINT),
                         (SELECT COUNT(*) FROM mouvement_stock ms
                          WHERE ms.type_mouvement = 'achat' AND ms.fournisseur_id = f.id)
                  FROM fournisseur f

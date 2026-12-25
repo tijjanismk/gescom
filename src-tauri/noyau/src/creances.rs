@@ -289,6 +289,13 @@ pub fn annuler_reglement(
         remboursement, dans_session_ouverte, mode != "avoir");
     let sort_de_caisse = effet == crate::coeur::calcul::EffetCaisse::ContrePassation;
 
+    // Ce que l'annulation rend au client, un retour ne doit pas le lui
+    // avoir deja rendu (A5).
+    let en_avoir = mode == "avoir";
+    if en_avoir || (sort_de_caisse && remboursement) {
+        crate::retours::versements(conn, &vente_id)?.peut_rendre_reglement(montant, en_avoir)?;
+    }
+
     // Caisse ouverte exigee UNIQUEMENT si de l'argent bouge (D46) :
     // corriger une erreur de saisie sur une session close ne touche pas
     // au tiroir, et ne doit donc pas etre bloque par une caisse fermee.
@@ -315,6 +322,15 @@ pub fn annuler_reglement(
             maintenant, auteur_id, maintenant, auteur_id, paiement_id
         ],
     ).map_err(|e| e.to_string())?;
+    // L'avoir consomme redevient un credit du client, sans `piece_id`
+    // comme apres une annulation de facture (D44).
+    if en_avoir {
+        conn.execute(
+            "INSERT INTO avoir (id, client_id, montant, statut, cree_le, origine)
+             SELECT ?1, client_id, ?2, 'ouvert', ?3, 'annulation' FROM vente WHERE id = ?4",
+            rusqlite::params![uuid::Uuid::new_v4().to_string(), montant, maintenant, vente_id],
+        ).map_err(|e| e.to_string())?;
+    }
 
     // ---- Statuts recalcules sur les paiements REELS (D36) ----
     let (total, total_paye): (i64, i64) = conn.query_row(
@@ -385,6 +401,7 @@ pub fn annuler_reglement(
     Ok(serde_json::json!({
         "montant_annule":  montant,
         "sortie_de_caisse": sort_de_caisse,
+        "avoir_rendu":     if en_avoir { montant } else { 0 },
         "nouveau_statut":  statut,
         "reste_du":        crate::coeur::calcul::reste_exigible(total, total_paye),
     }))
@@ -1499,6 +1516,12 @@ pub fn annuler_reglement_sur_base(
         .unwrap_or(false);
     let effet = crate::coeur::calcul::effet_caisse_annulation(remboursement, dans_session_ouverte, mode != "avoir");
     let sort_de_caisse = effet == crate::coeur::calcul::EffetCaisse::ContrePassation;
+    // Ce que l'annulation rend au client, un retour ne doit pas le lui
+    // avoir deja rendu (A5).
+    let en_avoir = mode == "avoir";
+    if en_avoir || (sort_de_caisse && remboursement) {
+        crate::retours::versements_sur(base, &vente_id)?.peut_rendre_reglement(montant, en_avoir)?;
+    }
     // v3, C-3 : un remboursement, sous le plafond de qui agit.
     if sort_de_caisse && remboursement {
         crate::plafonds::exiger_remboursement_sur(base, montant)?;
@@ -1519,6 +1542,24 @@ pub fn annuler_reglement_sur_base(
         ],
     )
     .map_err(|e| e.0)?;
+    // L'avoir consomme redevient un credit du client, sans `piece_id`
+    // comme apres une annulation de facture (D44).
+    if en_avoir {
+        let client_id = tx
+            .lire_une(
+                "SELECT client_id FROM vente WHERE id = ?1 AND dossier_id = ?2",
+                &parametres![vente_id.clone(), dossier.clone()],
+                |r| r.get::<String>(0),
+            )
+            .map_err(|e| e.0)?
+            .ok_or_else(|| "Vente introuvable".to_string())?;
+        tx.executer(
+            "INSERT INTO avoir (id, client_id, montant, statut, cree_le, origine, dossier_id)
+             VALUES (?1, ?2, ?3, 'ouvert', ?4, 'annulation', ?5)",
+            &parametres![uuid::Uuid::new_v4().to_string(), client_id, montant, maintenant.clone(), dossier.clone()],
+        )
+        .map_err(|e| e.0)?;
+    }
 
     // ---- Statuts recalcules sur les paiements REELS (D36).
     let (total, total_paye) = total_et_paye(&mut tx, &vente_id)?.ok_or_else(|| "Vente introuvable".to_string())?;
@@ -1574,6 +1615,7 @@ pub fn annuler_reglement_sur_base(
     Ok(serde_json::json!({
         "montant_annule":   montant,
         "sortie_de_caisse": sort_de_caisse,
+        "avoir_rendu":      if en_avoir { montant } else { 0 },
         "nouveau_statut":   statut,
         "reste_du":         crate::coeur::calcul::reste_exigible(total, total_paye),
     }))

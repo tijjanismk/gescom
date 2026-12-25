@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+pub mod annulations;
 pub mod calcul;
 pub mod tva;
 pub mod stock;

@@ -2514,3 +2514,40 @@ Décidé en codant :
   (`journaux_comptables_base`) vend avec « 18 » au lieu de 0,18 ;
 - le prix unitaire d'une pièce (devis, facture) se tape librement : le
   baisser échappe au plafond de remise, qui n'y juge que le pourcentage.
+
+## D63 — Une annulation rend ce qui a été versé, pas plus (25/12/2026)
+
+Le lot 4 de la revue générale (A1, A5, A7, B4, B5, B11). Règles pures
+dans `coeur::annulations`, appelées par les deux versions. Décidé en
+codant ; **les points 2 et 4 touchent l'argent : à valider par le
+propriétaire**.
+
+1. **Un avoir se consomme sur la vente qu'il paie** : celle de ce client,
+   ni annulée ni irrécouvrable, et jamais plus que ce qu'elle doit. Le
+   surplus reste au client.
+2. **Un échange éteint d'abord la dette** (D33 appliqué à l'échange). Le
+   client qui n'a rien payé ne reçoit ni argent ni avoir : il ne doit plus
+   que l'article pris. La fenêtre le dit avant et après.
+3. **Annuler un règlement par avoir rend l'avoir.** Refusé si un retour a
+   déjà rendu ce règlement ; de même quand l'annulation sort des espèces.
+4. **Annuler un achat** ne ressort que la marchandise pas encore rendue,
+   en une seule transaction :
+   - rien n'a été payé : la dette s'efface, aucun crédit ; « le
+     fournisseur rembourse » est refusé, il n'a rien à rendre ;
+   - tout a été payé : l'avoir (ou l'argent) vaut ce qui a été payé ;
+   - payé ou rendu en partie : le remboursement vaut l'acompte ; en avoir,
+     **la facture reste dans la liste, soldée par son avoir**, comme après
+     un retour ordinaire. C'est la seule écriture juste sans nouvelle
+     colonne.
+5. **Ce qui a été payé sur une facture annulée ne se compte plus à côté de
+   son avoir** : la liste et la fiche fournisseur retranchaient les deux et
+   contredisaient le relevé. Les anciennes annulations s'affichent donc
+   autrement, sans qu'une ligne soit réécrite.
+6. **Annuler une facture client** rend la valeur de ce qui revient, moins
+   la dette, dans la limite du versé ; l'avoir revient en avoir (D15).
+
+**Reste nommé** : un ancien achat impayé annulé par avoir avant ce lot
+garde son crédit inventé (à corriger à la main) ; un retour fournisseur
+ordinaire ne rend pas la TVA ; `annuler_facture_par_avoir` (sans écran)
+ne juge pas le plafond de remboursement ; A6 et A11 ne sont dans aucun lot
+de la revue.

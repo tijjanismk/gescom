@@ -30,7 +30,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { ModalRetour } from "@/components/ModalsRetour";
+import { ModalRetour, formaterMontant } from "@/components/ModalsRetour";
 import type { ArticleAchat, Vente } from "@/components/ModalsRetour";
 import {
   FiltresAvances, FILTRES_VIDES, type FiltresState,
@@ -1085,7 +1085,11 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
         modeEncaissement: rembourse ? "especes" : null,
         utilisateurRole: UTILISATEUR_ACTIF?.role ?? "employe",
       });
-      await message(`${res.numero} créé`, { title: "Avoir fournisseur", kind: "info" });
+      await message(
+        `${res.numero} créé.`
+        + (res.rembourse > 0 ? `\nLe fournisseur rend ${formaterMontant(res.rembourse)}.` : "")
+        + (res.facture_annulee ? "" : `\n${p.numero} reste dans la liste, soldée par cet avoir : la dette tient compte de ce qui a déjà été payé ou rendu.`),
+        { title: "Avoir fournisseur", kind: "info" });
       charger();
     } catch (e) {
       await message(`Erreur : ${e}`, { title: "Erreur", kind: "error" });

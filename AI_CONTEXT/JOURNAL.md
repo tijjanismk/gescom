@@ -3640,3 +3640,16 @@ Branche `correctif/lot-3-saisie`, partie du lot 2.
   à la clôture (lot 2), le taux de TVA d'une ligne de vente (lot 3).
 - L'écran envoie déjà des valeurs justes : rien n'y change.
 - **Pas vu** : les refus dans la vraie fenêtre.
+
+## 25/12/2026 — le lot 4 : les avoirs et les annulations (D63)
+
+Branche `correctif/lot-4-avoirs`, partie du lot 3.
+
+- Les quinze scénarios échouaient avant la correction.
+- Trouvé en les écrivant : la liste et la fiche fournisseur comptaient
+  deux fois une facture payée puis annulée (son avoir ET son paiement),
+  là où le relevé disait juste. Le test compare les trois lectures.
+- Lot 3 : `routes` a expiré huit fois quand tout tournait ensemble, et
+  passe seul (21 sur 21). Les séries lancent désormais le serveur après le
+  noyau.
+- **Pas vu** : les trois messages changés, dans la vraie fenêtre.

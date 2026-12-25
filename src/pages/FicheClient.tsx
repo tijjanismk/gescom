@@ -187,7 +187,7 @@ function ModalAnnulerReglement({
     setChargement(true);
     try {
       const r = await invoke<{
-        montant_annule: number; sortie_de_caisse: boolean; reste_du: number;
+        montant_annule: number; sortie_de_caisse: boolean; avoir_rendu: number; reste_du: number;
       }>("annuler_reglement", {
         paiementId: reglement.id,
         motif: motif.trim(),
@@ -198,7 +198,9 @@ function ModalAnnulerReglement({
         `Règlement de ${fmt(r.montant_annule)} annulé.\n\n`
         + (r.sortie_de_caisse
             ? "L'argent est sorti de la caisse."
-            : "Aucun mouvement de caisse.")
+            : r.avoir_rendu > 0
+              ? `L'avoir de ${fmt(r.avoir_rendu)} est rendu au client.`
+              : "Aucun mouvement de caisse.")
         + `\nReste dû sur cette facture : ${fmt(r.reste_du)}`,
         { title: "Règlement annulé", kind: "info" });
       onAnnule();

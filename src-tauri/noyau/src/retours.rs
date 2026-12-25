@@ -108,6 +108,62 @@ pub fn lire_ventes_recentes(
 //  ENREGISTRER UN RETOUR
 // =====================================================================
 
+/// L'argent d'une vente : ce qui a ete verse, sous quelle forme, et ce
+/// que ses retours ont deja rendu. Version fenetre.
+pub(crate) fn versements(conn: &rusqlite::Connection, vente_id: &str) -> Result<crate::coeur::annulations::Versements, String> {
+    let lire = |sql: &str| -> Result<i64, String> {
+        conn.query_row(sql, rusqlite::params![vente_id], |r| r.get(0)).map_err(|e| e.to_string())
+    };
+    Ok(crate::coeur::annulations::Versements {
+        total: lire("SELECT CAST(COALESCE(SUM(prix_pratique * quantite), 0) AS INTEGER)
+                     FROM ligne_vente WHERE vente_id = ?1")?,
+        paye: lire("SELECT CAST(COALESCE(SUM(montant), 0) AS INTEGER)
+                    FROM paiement WHERE vente_id = ?1")?,
+        verse: lire("SELECT CAST(COALESCE(SUM(montant), 0) AS INTEGER)
+                     FROM paiement WHERE vente_id = ?1 AND mode NOT IN ('retour', 'avoir')")?,
+        verse_avoir: lire("SELECT CAST(COALESCE(SUM(montant), 0) AS INTEGER)
+                           FROM paiement WHERE vente_id = ?1 AND mode = 'avoir'")?,
+        rembourse: lire("SELECT CAST(COALESCE(SUM(mc.montant), 0) AS INTEGER)
+                         FROM mouvement_caisse mc
+                         WHERE mc.motif IN ('remboursement','remboursement_reliquat')
+                           AND mc.operation_id IN (SELECT id FROM retour WHERE vente_id = ?1)")?,
+        avoirs_rendus: lire("SELECT CAST(COALESCE(SUM(a.montant), 0) AS INTEGER)
+                             FROM avoir a
+                             WHERE a.retour_id IN (SELECT id FROM retour WHERE vente_id = ?1)")?,
+    })
+}
+
+/// Un retour ou un echange eteint `montant` de la dette : un paiement
+/// `retour`, sans argent, et le statut qui suit. Version fenetre.
+fn eteindre_dette(
+    tx: &rusqlite::Connection, vente_id: &str, montant: i64, utilisateur_id: &str, maintenant: &str,
+) -> Result<(), String> {
+    tx.execute(
+        "INSERT INTO paiement
+         (id, vente_id, montant, mode, date_paiement,
+          auteur_id, cree_le, cree_par, origine)
+         VALUES (?1,?2,?3,'retour',?4,?5,?4,?5,'retour')",
+        rusqlite::params![uuid::Uuid::new_v4().to_string(), vente_id, montant, maintenant, utilisateur_id],
+    ).map_err(|e| e.to_string())?;
+    let v = versements(tx, vente_id)?;
+    tx.execute(
+        "UPDATE vente SET statut = ?1, modifie_le = ?2 WHERE id = ?3",
+        rusqlite::params![statut_de(v.total, v.paye), maintenant, vente_id],
+    ).map_err(|e| e.to_string())?;
+    // D41 : un retour qui laisse 5 F au plus sur la dette la solde, dans
+    // cette transaction, avec sa trace.
+    crate::creances::solder_residu(tx, vente_id, utilisateur_id, maintenant)?;
+    Ok(())
+}
+
+fn statut_de(total: i64, paye: i64) -> &'static str {
+    match crate::coeur::calcul::statut_vente(total, paye) {
+        crate::coeur::calcul::StatutVente::Payee => "payee",
+        crate::coeur::calcul::StatutVente::PartiellementPayee => "partiellement_payee",
+        crate::coeur::calcul::StatutVente::CreanceOuverte => "creance_ouverte",
+    }
+}
+
 pub fn enregistrer_retour(
     conn: &mut rusqlite::Connection,
     vente_id: String,
@@ -228,23 +284,12 @@ pub fn enregistrer_retour_sur(
     //  Sans cela, une vente à crédit de 10 000 F jamais réglée dont la
     //  marchandise revient sortait 10 000 F de la caisse ET laissait la
     //  créance ouverte — l'argent partait deux fois.
-    let total_vente: i64 = tx.query_row(
-        "SELECT CAST(COALESCE(SUM(prix_pratique * quantite), 0) AS INTEGER)
-         FROM ligne_vente WHERE vente_id = ?1",
-        rusqlite::params![vente_id], |r| r.get(0),
-    ).unwrap_or(0);
-
-    let deja_paye: i64 = tx.query_row(
-        "SELECT CAST(COALESCE(SUM(montant), 0) AS INTEGER)
-         FROM paiement WHERE vente_id = ?1",
-        rusqlite::params![vente_id], |r| r.get(0),
-    ).unwrap_or(0);
-
+    let argent = versements(&tx, &vente_id)?;
     // Ce qui reste dû AVANT ce retour.
-    let reste_du = (total_vente - deja_paye).max(0);
+    let reste_du = argent.reste_du();
 
     // Le retour s'impute d'abord sur la dette (sauf echange).
-    let part_creance = if mode_resolution == "echange" {
+    let mut part_creance = if mode_resolution == "echange" {
         0
     } else {
         montant_credit.min(reste_du)
@@ -257,38 +302,11 @@ pub fn enregistrer_retour_sur(
     // un prix a change apres la vente, ou si des retours successifs se
     // cumulent au-dela du vendu, on rendrait plus que ce que le client
     // a verse. On plafonne donc explicitement au versement net.
-    let rembourse_deja: i64 = tx.query_row(
-        "SELECT CAST(COALESCE(SUM(mc.montant), 0) AS INTEGER)
-         FROM mouvement_caisse mc
-         WHERE mc.motif IN ('remboursement','remboursement_reliquat')
-           AND mc.operation_id IN (SELECT id FROM retour WHERE vente_id = ?1)",
-        rusqlite::params![vente_id], |r| r.get(0),
-    ).unwrap_or(0);
-
-    // Versements REELS du client : on exclut les paiements de mode
-    // 'retour' (ecritures internes) et 'avoir' (pas d'argent recu).
-    let verse_reel: i64 = tx.query_row(
-        "SELECT CAST(COALESCE(SUM(montant), 0) AS INTEGER)
-         FROM paiement
-         WHERE vente_id = ?1 AND mode NOT IN ('retour', 'avoir')",
-        rusqlite::params![vente_id], |r| r.get(0),
-    ).unwrap_or(0);
-    // Ce qu'il a paye avec un avoir : pas d'argent recu, mais un credit
-    // consomme — il revient en avoir, jamais en especes (D15).
-    let verse_avoir: i64 = tx.query_row(
-        "SELECT CAST(COALESCE(SUM(montant), 0) AS INTEGER)
-         FROM paiement WHERE vente_id = ?1 AND mode = 'avoir'",
-        rusqlite::params![vente_id], |r| r.get(0),
-    ).unwrap_or(0);
-    let avoirs_deja_rendus: i64 = tx.query_row(
-        "SELECT CAST(COALESCE(SUM(a.montant), 0) AS INTEGER)
-         FROM avoir a
-         WHERE a.retour_id IN (SELECT id FROM retour WHERE vente_id = ?1)",
-        rusqlite::params![vente_id], |r| r.get(0),
-    ).unwrap_or(0);
-
-    let plafond_especes = verse_reel - rembourse_deja;
-    let plafond_total = verse_reel + verse_avoir - rembourse_deja - avoirs_deja_rendus;
+    // Le detail des versements : `coeur::annulations::Versements`.
+    let crate::coeur::annulations::Versements {
+        verse: verse_reel, verse_avoir, rembourse: rembourse_deja, avoirs_rendus: avoirs_deja_rendus, ..
+    } = argent;
+    let (plafond_especes, plafond_total) = (argent.plafond_especes(), argent.plafond_total());
     let part_client_brute = montant_credit - part_creance;
     let (part_especes, part_avoir, non_attribue) =
         crate::coeur::calcul::repartir_retour(part_client_brute, plafond_especes, plafond_total);
@@ -296,7 +314,9 @@ pub fn enregistrer_retour_sur(
 
     // Ce qui ne peut etre ni impute ni rendu : une anomalie dans le
     // journal, que le cahier du jour montre — pas une ligne sur stderr.
-    if non_attribue > 0 {
+    // Pas en echange : la valeur repart en marchandise, et ce qui en reste
+    // s'impute plus bas.
+    if non_attribue > 0 && mode_resolution != "echange" {
         crate::journal::anomalie(&tx, "retour", &retour_id, Some(&utilisateur_id), serde_json::json!({
             "message": format!("Retour : {non_attribue} F ni imputables ni remboursables (versé {verse_reel}, par avoir {verse_avoir}, déjà remboursé {rembourse_deja}, avoirs rendus {avoirs_deja_rendus})"),
             "non_attribue": non_attribue, "verse": verse_reel, "verse_avoir": verse_avoir,
@@ -347,33 +367,8 @@ pub fn enregistrer_retour_sur(
     // Aucun argent ne bouge, la caisse n'est pas touchée.
     // Pas pour l'echange : la marchandise part vers un autre article,
     // le credit finance le remplacement et non la dette.
-    if part_creance > 0 && mode_resolution != "echange" {
-        tx.execute(
-            "INSERT INTO paiement
-             (id, vente_id, montant, mode, date_paiement,
-              auteur_id, cree_le, cree_par, origine)
-             VALUES (?1,?2,?3,'retour',?4,?5,?6,?7,'retour')",
-            rusqlite::params![
-                uuid::Uuid::new_v4().to_string(),
-                vente_id, part_creance, maintenant,
-                utilisateur_id, maintenant, utilisateur_id
-            ],
-        ).map_err(|e| e.to_string())?;
-
-        // Recalculer le statut via le coeur testé.
-        let paye_apres = deja_paye + part_creance;
-        let statut = match crate::coeur::calcul::statut_vente(total_vente, paye_apres) {
-            crate::coeur::calcul::StatutVente::Payee => "payee",
-            crate::coeur::calcul::StatutVente::PartiellementPayee => "partiellement_payee",
-            crate::coeur::calcul::StatutVente::CreanceOuverte => "creance_ouverte",
-        };
-        tx.execute(
-            "UPDATE vente SET statut = ?1, modifie_le = ?2 WHERE id = ?3",
-            rusqlite::params![statut, maintenant, vente_id],
-        ).ok();
-        // D41 : un retour qui laisse 5 F au plus sur la dette la solde,
-        // dans cette transaction, avec sa trace.
-        crate::creances::solder_residu(&tx, &vente_id, &utilisateur_id, &maintenant)?;
+    if part_creance > 0 {
+        eteindre_dette(&tx, &vente_id, part_creance, &utilisateur_id, &maintenant)?;
     }
 
     // D40 — un avoir au comptant atterrit dans le pot commun
@@ -457,7 +452,7 @@ pub fn enregistrer_retour_sur(
                 let qte_base_remp = qte_remp * facteur_remp;
                 let montant_remplacement: i64 =
                     (prix_remp as f64 * qte_remp).round() as i64;
-                let reliquat = montant_credit - montant_remplacement;
+                let mut reliquat = montant_credit - montant_remplacement;
 
                 // Décrémenter le stock de l'article de remplacement.
                 // Le stock suit desormais son mouvement : le declencheur
@@ -478,7 +473,13 @@ pub fn enregistrer_retour_sur(
                     ],
                 ).map_err(|e| e.to_string())?;
 
-                // Gérer le reliquat.
+                // Gérer le reliquat. Il eteint d'abord la dette (A7) : le
+                // client qui n'a pas paye ne recoit ni argent ni avoir.
+                if reliquat > 0 && reste_du > 0 {
+                    part_creance = reliquat.min(reste_du);
+                    eteindre_dette(&tx, &vente_id, part_creance, &utilisateur_id, &maintenant)?;
+                    reliquat -= part_creance;
+                }
                 if reliquat > 0 {
                     // Client reçoit de l'argent ou un avoir.
                     match mode_reliquat_positif.as_deref() {
@@ -817,6 +818,80 @@ pub fn lire_ventes_recentes_sur_base(base: &mut Base) -> Result<Vec<serde_json::
     Ok(ventes)
 }
 
+/// L'argent d'une vente : ce qui a ete verse, sous quelle forme, et ce
+/// que ses retours ont deja rendu.
+pub(crate) fn versements_sur(acces: &mut impl Acces, vente_id: &str) -> Result<crate::coeur::annulations::Versements, String> {
+    let p = parametres![vente_id, acces.dossier().to_string()];
+    Ok(crate::coeur::annulations::Versements {
+        total: montant(
+            acces,
+            "SELECT CAST(COALESCE(SUM(prix_pratique * quantite), 0) AS BIGINT)
+             FROM ligne_vente WHERE vente_id = ?1 AND dossier_id = ?2",
+            &p,
+        )?,
+        paye: montant(
+            acces,
+            "SELECT CAST(COALESCE(SUM(montant), 0) AS BIGINT)
+             FROM paiement WHERE vente_id = ?1 AND dossier_id = ?2",
+            &p,
+        )?,
+        verse: montant(
+            acces,
+            "SELECT CAST(COALESCE(SUM(montant), 0) AS BIGINT)
+             FROM paiement
+             WHERE vente_id = ?1 AND mode NOT IN ('retour', 'avoir') AND dossier_id = ?2",
+            &p,
+        )?,
+        verse_avoir: montant(
+            acces,
+            "SELECT CAST(COALESCE(SUM(montant), 0) AS BIGINT)
+             FROM paiement WHERE vente_id = ?1 AND mode = 'avoir' AND dossier_id = ?2",
+            &p,
+        )?,
+        rembourse: montant(
+            acces,
+            "SELECT CAST(COALESCE(SUM(mc.montant), 0) AS BIGINT)
+             FROM mouvement_caisse mc
+             WHERE mc.motif IN ('remboursement','remboursement_reliquat')
+               AND mc.dossier_id = ?2
+               AND mc.operation_id IN (SELECT id FROM retour WHERE vente_id = ?1)",
+            &p,
+        )?,
+        avoirs_rendus: montant(
+            acces,
+            "SELECT CAST(COALESCE(SUM(a.montant), 0) AS BIGINT)
+             FROM avoir a
+             WHERE a.dossier_id = ?2
+               AND a.retour_id IN (SELECT id FROM retour WHERE vente_id = ?1)",
+            &p,
+        )?,
+    })
+}
+
+/// Un retour ou un echange eteint `part` de la dette : un paiement
+/// `retour`, sans argent, et le statut qui suit. Le residu (D41) se solde
+/// une fois tout le geste ecrit, par l'appelant.
+fn eteindre_dette_sur(
+    tx: &mut impl Acces, vente_id: &str, part: i64, utilisateur_id: &str, maintenant: &str,
+) -> Result<(), String> {
+    let dossier = tx.dossier().to_string();
+    tx.executer(
+        "INSERT INTO paiement
+         (id, vente_id, montant, mode, date_paiement,
+          auteur_id, cree_le, cree_par, origine, dossier_id)
+         VALUES (?1,?2,?3,'retour',?4,?5,?4,?5,'retour',?6)",
+        &parametres![uuid::Uuid::new_v4().to_string(), vente_id, part, maintenant, utilisateur_id, dossier.clone()],
+    )
+    .map_err(|e| e.0)?;
+    let v = versements_sur(tx, vente_id)?;
+    tx.executer(
+        "UPDATE vente SET statut = ?1, modifie_le = ?2 WHERE id = ?3 AND dossier_id = ?4",
+        &parametres![statut_de(v.total, v.paye), maintenant, vente_id, dossier],
+    )
+    .map_err(|e| e.0)?;
+    Ok(())
+}
+
 /// Une somme d'argent lue dans la transaction, 0 si rien.
 fn montant(acces: &mut impl Acces, sql: &str, params: &[crate::base::Valeur]) -> Result<i64, String> {
     Ok(acces.lire_une(sql, params, |r| r.get::<i64>(0)).map_err(|e| e.0)?.unwrap_or(0))
@@ -1102,61 +1177,22 @@ fn retourner_une_ligne(
     let quantite_base = quantite * facteur;
 
     // ---- GARDE 2 : le retour eteint d'abord la dette (D33).
-    let total_vente = montant(
-        tx,
-        "SELECT CAST(COALESCE(SUM(prix_pratique * quantite), 0) AS BIGINT)
-         FROM ligne_vente WHERE vente_id = ?1 AND dossier_id = ?2",
-        &parametres![vente_id, dossier.clone()],
-    )?;
-    let deja_paye = montant(
-        tx,
-        "SELECT CAST(COALESCE(SUM(montant), 0) AS BIGINT)
-         FROM paiement WHERE vente_id = ?1 AND dossier_id = ?2",
-        &parametres![vente_id, dossier.clone()],
-    )?;
-    let reste_du = (total_vente - deja_paye).max(0);
+    let argent = versements_sur(tx, vente_id)?;
+    let reste_du = argent.reste_du();
     let part_creance = if mode_resolution == "echange" { 0 } else { montant_credit.min(reste_du) };
 
     // Seconde borne : jamais plus que ce que le client a verse.
-    let rembourse_deja = montant(
-        tx,
-        "SELECT CAST(COALESCE(SUM(mc.montant), 0) AS BIGINT)
-         FROM mouvement_caisse mc
-         WHERE mc.motif IN ('remboursement','remboursement_reliquat')
-           AND mc.dossier_id = ?2
-           AND mc.operation_id IN (SELECT id FROM retour WHERE vente_id = ?1)",
-        &parametres![vente_id, dossier.clone()],
-    )?;
-    let verse_reel = montant(
-        tx,
-        "SELECT CAST(COALESCE(SUM(montant), 0) AS BIGINT)
-         FROM paiement
-         WHERE vente_id = ?1 AND mode NOT IN ('retour', 'avoir') AND dossier_id = ?2",
-        &parametres![vente_id, dossier.clone()],
-    )?;
-    // Ce qu'il a paye avec un avoir : pas d'argent recu, mais un credit
-    // consomme — il revient en avoir, jamais en especes (D15).
-    let verse_avoir = montant(
-        tx,
-        "SELECT CAST(COALESCE(SUM(montant), 0) AS BIGINT)
-         FROM paiement WHERE vente_id = ?1 AND mode = 'avoir' AND dossier_id = ?2",
-        &parametres![vente_id, dossier.clone()],
-    )?;
-    let avoirs_deja_rendus = montant(
-        tx,
-        "SELECT CAST(COALESCE(SUM(a.montant), 0) AS BIGINT)
-         FROM avoir a
-         WHERE a.dossier_id = ?2
-           AND a.retour_id IN (SELECT id FROM retour WHERE vente_id = ?1)",
-        &parametres![vente_id, dossier.clone()],
-    )?;
-    let plafond_especes = verse_reel - rembourse_deja;
-    let plafond_total = verse_reel + verse_avoir - rembourse_deja - avoirs_deja_rendus;
+    let crate::coeur::annulations::Versements {
+        verse: verse_reel, verse_avoir, rembourse: rembourse_deja, avoirs_rendus: avoirs_deja_rendus, ..
+    } = argent;
+    let (plafond_especes, plafond_total) = (argent.plafond_especes(), argent.plafond_total());
     let part_client_brute = montant_credit - part_creance;
     let (part_especes, part_avoir, non_attribue) =
         crate::coeur::calcul::repartir_retour(part_client_brute, plafond_especes, plafond_total);
     let part_client = part_especes + part_avoir;
-    if non_attribue > 0 {
+    // Pas en echange : la valeur repart en marchandise, et ce qui en reste
+    // s'impute dans `remplacer_et_regler`.
+    if non_attribue > 0 && mode_resolution != "echange" {
         crate::journal::anomalie_sur(tx, "retour", &retour_id, Some(utilisateur_id), serde_json::json!({
             "message": format!("Retour : {non_attribue} F ni imputables ni remboursables (versé {verse_reel}, par avoir {verse_avoir}, déjà remboursé {rembourse_deja}, avoirs rendus {avoirs_deja_rendus})"),
             "non_attribue": non_attribue, "verse": verse_reel, "verse_avoir": verse_avoir,
@@ -1210,34 +1246,8 @@ fn retourner_une_ligne(
     .map_err(|e| e.0)?;
 
     // ---- 2 bis. La part qui eteint la dette : un paiement 'retour'.
-    if part_creance > 0 && mode_resolution != "echange" {
-        tx.executer(
-            "INSERT INTO paiement
-             (id, vente_id, montant, mode, date_paiement,
-              auteur_id, cree_le, cree_par, origine, dossier_id)
-             VALUES (?1,?2,?3,'retour',?4,?5,?4,?5,'retour',?6)",
-            &parametres![
-                uuid::Uuid::new_v4().to_string(),
-                vente_id,
-                part_creance,
-                maintenant,
-                utilisateur_id,
-                dossier.clone()
-            ],
-        )
-        .map_err(|e| e.0)?;
-
-        let paye_apres = deja_paye + part_creance;
-        let statut = match crate::coeur::calcul::statut_vente(total_vente, paye_apres) {
-            crate::coeur::calcul::StatutVente::Payee => "payee",
-            crate::coeur::calcul::StatutVente::PartiellementPayee => "partiellement_payee",
-            crate::coeur::calcul::StatutVente::CreanceOuverte => "creance_ouverte",
-        };
-        tx.executer(
-            "UPDATE vente SET statut = ?1, modifie_le = ?2 WHERE id = ?3 AND dossier_id = ?4",
-            &parametres![statut, maintenant, vente_id, dossier.clone()],
-        )
-        .map_err(|e| e.0)?;
+    if part_creance > 0 {
+        eteindre_dette_sur(tx, vente_id, part_creance, utilisateur_id, maintenant)?;
     }
 
     // D40 — pas d'avoir au client de passage.
@@ -1318,13 +1328,15 @@ fn retourner_une_ligne(
 /// L'echange, une fois pour tout le geste : les articles pris sortent du
 /// magasin de la vente (D43, sinon le magasin par defaut), et la
 /// difference entre ce qui est rendu et ce qui est pris se regle en UNE
-/// fois — le client paie le complement, ou recoit le reliquat (argent
-/// dans la limite de ce qu'il a verse, sinon avoir). Rend le reliquat
-/// (positif : au client ; negatif : paye par lui).
+/// fois — le client paie le complement, ou le reliquat eteint d'abord sa
+/// dette (A7) et le reste lui revient (argent dans la limite de ce qu'il a
+/// verse, sinon avoir). Rend la dette eteinte et le reliquat (positif : au
+/// client ; negatif : paye par lui).
 #[allow(clippy::too_many_arguments)]
 fn remplacer_et_regler(
     tx: &mut impl Acces,
     avoir: &mut AvoirDuRetour,
+    vente_id: &str,
     rendues: &[LigneRendue],
     pris: &[ArticlePris],
     mode_encaissement: Option<&str>,
@@ -1332,7 +1344,7 @@ fn remplacer_et_regler(
     mode_encaissement_reliquat: Option<&str>,
     utilisateur_id: &str,
     maintenant: &str,
-) -> Result<i64, String> {
+) -> Result<(i64, i64), String> {
     let dossier = tx.dossier().to_string();
     let premier = rendues.first().ok_or_else(|| "Aucun article rendu.".to_string())?;
     let credit: i64 = rendues.iter().map(|l| l.montant_credit).sum();
@@ -1396,7 +1408,15 @@ fn remplacer_et_regler(
         montant_pris += (prix_remp as f64 * p.quantite).round() as i64;
     }
 
-    let reliquat = credit - montant_pris;
+    let mut reliquat = credit - montant_pris;
+    let mut part_dette = 0;
+    if reliquat > 0 {
+        part_dette = reliquat.min(versements_sur(tx, vente_id)?.reste_du());
+        if part_dette > 0 {
+            eteindre_dette_sur(tx, vente_id, part_dette, utilisateur_id, maintenant)?;
+            reliquat -= part_dette;
+        }
+    }
     // Le reliquat en avoir se porte sur la piece AVC article par article,
     // au prorata de ce que chacun a rendu.
     let en_avoir = |tx: &mut _, avoir: &mut AvoirDuRetour, total: i64| -> Result<(), String> {
@@ -1466,7 +1486,7 @@ fn remplacer_et_regler(
         )
         .map_err(|e| e.0)?;
     }
-    Ok(reliquat)
+    Ok((part_dette, reliquat))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1495,20 +1515,22 @@ pub fn enregistrer_retour_sur_base(
         &mut tx, &mut avoir, &vente_id, &ligne_vente_id, quantite, &mode_resolution,
         mode_encaissement.as_deref(), &utilisateur_id, &maintenant,
     )?;
+    let mut part_creance = l.part_creance;
     if mode_resolution == "echange" {
         if let (Some(article_id), Some(unite_vente_id), Some(quantite)) =
             (article_remplacement_id, unite_remplacement_id, quantite_remplacement)
         {
-            remplacer_et_regler(
-                &mut tx, &mut avoir, std::slice::from_ref(&l),
+            part_creance += remplacer_et_regler(
+                &mut tx, &mut avoir, &vente_id, std::slice::from_ref(&l),
                 &[ArticlePris { article_id, unite_vente_id, quantite }],
                 mode_encaissement.as_deref(), mode_reliquat_positif.as_deref(),
                 mode_encaissement_reliquat.as_deref(), &utilisateur_id, &maintenant,
-            )?;
+            )?
+            .0;
         }
     }
     // D41 : le retour qui eteint la dette a 5 F pres la solde ici.
-    if l.part_creance > 0 {
+    if part_creance > 0 {
         crate::creances::solder_residu_sur(&mut tx, &vente_id, &utilisateur_id, &maintenant)?;
     }
 
@@ -1517,7 +1539,7 @@ pub fn enregistrer_retour_sur_base(
     Ok(serde_json::json!({
         "retour_id":      l.retour_id,
         "montant_credit": l.montant_credit,
-        "part_creance":   l.part_creance,
+        "part_creance":   part_creance,
         "part_client":    l.part_client,
         "part_especes":   l.part_especes,
         "part_avoir":     l.part_avoir,
@@ -1558,14 +1580,14 @@ pub fn enregistrer_retour_groupe_sur_base(
             mode_encaissement.as_deref(), &utilisateur_id, &maintenant,
         )?);
     }
-    let reliquat = if mode_resolution == "echange" {
+    let (part_dette, reliquat) = if mode_resolution == "echange" {
         remplacer_et_regler(
-            &mut tx, &mut avoir, &rendues, &pris,
+            &mut tx, &mut avoir, &vente_id, &rendues, &pris,
             mode_encaissement.as_deref(), mode_reliquat_positif.as_deref(),
             mode_encaissement_reliquat.as_deref(), &utilisateur_id, &maintenant,
         )?
     } else {
-        0
+        (0, 0)
     };
     let somme = |f: fn(&LigneRendue) -> i64| rendues.iter().map(f).sum::<i64>();
     let part_especes = somme(|l| l.part_especes);
@@ -1576,7 +1598,8 @@ pub fn enregistrer_retour_groupe_sur_base(
     }
     // D41 : une fois TOUT le geste ecrit — pas article par article, ou
     // un residu solde au premier serait eteint par le suivant.
-    if somme(|l| l.part_creance) > 0 {
+    let part_creance = somme(|l| l.part_creance) + part_dette;
+    if part_creance > 0 {
         crate::creances::solder_residu_sur(&mut tx, &vente_id, &utilisateur_id, &maintenant)?;
     }
 
@@ -1585,7 +1608,7 @@ pub fn enregistrer_retour_groupe_sur_base(
     Ok(serde_json::json!({
         "retours":        rendues.iter().map(|l| l.retour_id.clone()).collect::<Vec<_>>(),
         "montant_credit": somme(|l| l.montant_credit),
-        "part_creance":   somme(|l| l.part_creance),
+        "part_creance":   part_creance,
         "part_client":    somme(|l| l.part_client),
         "part_especes":   part_especes,
         "part_avoir":     somme(|l| l.part_avoir),

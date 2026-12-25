@@ -2041,7 +2041,8 @@ pub fn annuler_facture_par_avoir_sur(
     let numero_avoir = reserver_numero(&tx, "avoir_client")?;
     let avoir_piece_id = uuid::Uuid::new_v4().to_string();
     let mut total_avoir: i64 = 0;
-    let mut acompte: i64 = 0;
+    // Ce qui revient au client, en argent et en avoir.
+    let (mut en_argent, mut en_avoir): (i64, i64) = (0, 0);
 
     // ---- 1. Piece AVC, copie des lignes de la facture ----
     tx.execute(
@@ -2078,11 +2079,10 @@ pub fn annuler_facture_par_avoir_sur(
             rusqlite::params![vente_id], |r| r.get(0),
         ).unwrap_or(0);
 
-        acompte = tx.query_row(
-            "SELECT CAST(COALESCE(SUM(montant), 0) AS INTEGER)
-             FROM paiement WHERE vente_id = ?1 AND mode <> 'avoir'",
-            rusqlite::params![vente_id], |r| r.get(0),
-        ).unwrap_or(0);
+        // Lu AVANT de remettre le stock : ce qui revient vaut ce que les
+        // retours n'ont pas deja ramene, et ne se rend qu'une fois (B11).
+        let argent = crate::retours::versements(&tx, &vente_id)?;
+        let mut credit: i64 = 0;
 
         // Reintegration du stock, ligne par ligne.
         //
@@ -2093,18 +2093,18 @@ pub fn annuler_facture_par_avoir_sur(
         // que les bases anciennes.
         let mut st = tx.prepare(
             "SELECT lv.id, lv.article_id, lv.quantite, COALESCE(u.facteur, 1.0),
-                    COALESCE(lv.depot_source_id, ?2)
+                    COALESCE(lv.depot_source_id, ?2), lv.prix_pratique
              FROM ligne_vente lv
              LEFT JOIN unite_vente u ON u.id = lv.unite_vente_id
              WHERE lv.vente_id = ?1"
         ).map_err(|e| e.to_string())?;
-        let l: Vec<(String, String, f64, f64, String)> = st.query_map(
+        let l: Vec<(String, String, f64, f64, String, i64)> = st.query_map(
             rusqlite::params![vente_id, depot_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         ).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
         drop(st);
 
-        for (ligne_id, art, qte, facteur, depot_ligne) in l {
+        for (ligne_id, art, qte, facteur, depot_ligne, prix) in l {
             // Ce qui est deja revenu par un retour ne revient pas une
             // seconde fois : sans cela, annuler une facture dont une
             // ligne avait ete retournee creditait le stock deux fois.
@@ -2116,6 +2116,7 @@ pub fn annuler_facture_par_avoir_sur(
                 rusqlite::params![vente_id, ligne_id, art], |r| r.get(0),
             ).unwrap_or(0.0);
 
+            credit += (prix as f64 * (qte - deja).max(0.0)).round() as i64;
             let base = (qte - deja).max(0.0) * facteur;
             if base <= 0.0 { continue; }
 
@@ -2140,9 +2141,12 @@ pub fn annuler_facture_par_avoir_sur(
             rusqlite::params![now, vente_id],
         ).map_err(|e| e.to_string())?;
 
-        // ---- 3. Sort de l'acompte deja encaisse ----
-        if acompte > 0 {
-            if rembourse {
+        // ---- 3. Ce que le client a verse lui revient : l'argent en
+        // argent (ou en avoir s'il prefere), l'avoir en avoir (D15).
+        let (especes, avoir) = argent.rendre(credit);
+        (en_argent, en_avoir) = if rembourse { (especes, avoir) } else { (0, especes + avoir) };
+        {
+            if en_argent > 0 {
                 let m = moyen.as_deref().unwrap_or("especes");
                 let session: Option<String> = tx.query_row(
                     "SELECT id FROM session_caisse WHERE statut = 'ouverte' LIMIT 1",
@@ -2155,7 +2159,7 @@ pub fn annuler_facture_par_avoir_sur(
                           operation_id, date_mouvement, cree_le, cree_par, origine)
                          VALUES (?1,?2,'sortie',?3,?4,'remboursement',?5,?6,?7,?8,?9,'app')",
                         rusqlite::params![
-                            uuid::Uuid::new_v4().to_string(), sid, m, acompte,
+                            uuid::Uuid::new_v4().to_string(), sid, m, en_argent,
                             format!("Annulation {}", numero_src),
                             avoir_piece_id, now, now, auteur
                         ],
@@ -2165,19 +2169,22 @@ pub fn annuler_facture_par_avoir_sur(
                         "Aucune session de caisse ouverte — impossible de                          rembourser l'acompte. Ouvrir la caisse, ou choisir                          un avoir client.".to_string()
                     );
                 }
-            } else {
+            }
+            if en_avoir > 0 {
                 // Credit conserve : le client l'utilisera sur une prochaine vente.
                 tx.execute(
                     "INSERT INTO avoir
                      (id, client_id, montant, statut, cree_le, origine)
                      VALUES (?1,?2,?3,'ouvert',?4,'annulation')",
                     rusqlite::params![
-                        uuid::Uuid::new_v4().to_string(), client_id, acompte, now
+                        uuid::Uuid::new_v4().to_string(), client_id, en_avoir, now
                     ],
                 ).map_err(|e| e.to_string())?;
             }
         }
     }
+
+    let acompte = en_argent + en_avoir;
 
     // ---- 4. Marquer la facture ----
     tx.execute(
@@ -4106,7 +4113,8 @@ pub fn annuler_facture_par_avoir_sur_base(
     let numero_avoir = reserver_numero_sur(&mut tx, "avoir_client")?;
     let avoir_piece_id = uuid::Uuid::new_v4().to_string();
     let mut total_avoir: i64 = 0;
-    let mut acompte: i64 = 0;
+    // Ce qui revient au client, en argent et en avoir.
+    let (mut en_argent, mut en_avoir): (i64, i64) = (0, 0);
 
     // ---- 1. Piece AVC, copie des lignes. Toujours 'paye' : une AVC
     // d'annulation est close des son emission (D44).
@@ -4149,22 +4157,17 @@ pub fn annuler_facture_par_avoir_sur_base(
             .map_err(|e| e.0)?
             .unwrap_or(0);
 
-        acompte = tx
-            .lire_une(
-                "SELECT CAST(COALESCE(SUM(montant), 0) AS BIGINT)
-                 FROM paiement WHERE vente_id = ?1 AND mode <> 'avoir' AND dossier_id = ?2",
-                &parametres![vente_id.clone(), dossier.clone()],
-                |r| r.get::<i64>(0),
-            )
-            .map_err(|e| e.0)?
-            .unwrap_or(0);
+        // Lu AVANT de remettre le stock : ce qui revient vaut ce que les
+        // retours n'ont pas deja ramene, et ne se rend qu'une fois (B11).
+        let argent = crate::retours::versements_sur(&mut tx, &vente_id)?;
+        let mut credit: i64 = 0;
 
         // Reintegration du stock, ligne par ligne, dans le depot de la
         // LIGNE : une vente repartie rend a chaque magasin sa part.
-        let l: Vec<(String, String, f64, f64, String)> = tx
+        let l: Vec<(String, String, f64, f64, String, i64)> = tx
             .lire_plusieurs(
                 "SELECT lv.id, lv.article_id, lv.quantite, COALESCE(u.facteur, 1.0),
-                        COALESCE(lv.depot_source_id, ?2)
+                        COALESCE(lv.depot_source_id, ?2), lv.prix_pratique
                  FROM ligne_vente lv
                  LEFT JOIN unite_vente u ON u.id = lv.unite_vente_id
                  WHERE lv.vente_id = ?1 AND lv.dossier_id = ?3",
@@ -4176,12 +4179,13 @@ pub fn annuler_facture_par_avoir_sur_base(
                         r.get::<f64>(2)?,
                         r.get::<f64>(3)?,
                         r.get::<String>(4)?,
+                        r.get::<i64>(5)?,
                     ))
                 },
             )
             .map_err(|e| e.0)?;
 
-        for (ligne_id, art, qte, facteur, depot_ligne) in l {
+        for (ligne_id, art, qte, facteur, depot_ligne, prix) in l {
             // Ce qui est deja revenu par un retour ne revient pas deux
             // fois.
             let deja: f64 = tx
@@ -4196,6 +4200,7 @@ pub fn annuler_facture_par_avoir_sur_base(
                 .map_err(|e| e.0)?
                 .unwrap_or(0.0);
 
+            credit += (prix as f64 * (qte - deja).max(0.0)).round() as i64;
             let base_qte = (qte - deja).max(0.0) * facteur;
             if base_qte <= 0.0 {
                 continue;
@@ -4230,9 +4235,12 @@ pub fn annuler_facture_par_avoir_sur_base(
         )
         .map_err(|e| e.0)?;
 
-        // ---- 3. Sort de l'acompte deja encaisse.
-        if acompte > 0 {
-            if rembourse {
+        // ---- 3. Ce que le client a verse lui revient : l'argent en
+        // argent (ou en avoir s'il prefere), l'avoir en avoir (D15).
+        let (especes, avoir) = argent.rendre(credit);
+        (en_argent, en_avoir) = if rembourse { (especes, avoir) } else { (0, especes + avoir) };
+        {
+            if en_argent > 0 {
                 let m = moyen.as_deref().unwrap_or("especes");
                 let sid = crate::caisses::exiger_sur(&mut tx, None).map_err(|_| {
                     "Aucune session de caisse ouverte — impossible de rembourser \
@@ -4248,7 +4256,7 @@ pub fn annuler_facture_par_avoir_sur_base(
                         uuid::Uuid::new_v4().to_string(),
                         sid,
                         m,
-                        acompte,
+                        en_argent,
                         format!("Annulation {}", numero_src),
                         avoir_piece_id.clone(),
                         now.clone(),
@@ -4258,7 +4266,8 @@ pub fn annuler_facture_par_avoir_sur_base(
                     ],
                 )
                 .map_err(|e| e.0)?;
-            } else {
+            }
+            if en_avoir > 0 {
                 // Credit conserve, sans `piece_id` (D44).
                 tx.executer(
                     "INSERT INTO avoir
@@ -4267,7 +4276,7 @@ pub fn annuler_facture_par_avoir_sur_base(
                     &parametres![
                         uuid::Uuid::new_v4().to_string(),
                         client_id.clone(),
-                        acompte,
+                        en_avoir,
                         now.clone(),
                         dossier.clone()
                     ],
@@ -4276,6 +4285,8 @@ pub fn annuler_facture_par_avoir_sur_base(
             }
         }
     }
+
+    let acompte = en_argent + en_avoir;
 
     // ---- 4. Marquer la facture.
     tx.executer(

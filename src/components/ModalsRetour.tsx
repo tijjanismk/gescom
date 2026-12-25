@@ -231,7 +231,7 @@ export function ModalRetour({
           : `À rendre au client : ${formaterMontant(r.reliquat)}.`);
       } else if (r.reliquat < 0) {
         dire.push(`Le client paie la différence : ${formaterMontant(-r.reliquat)}.`);
-      } else {
+      } else if (r.part_creance === 0) {
         dire.push("Échange soldé exactement.");
       }
 
@@ -444,6 +444,11 @@ export function ModalRetour({
                   <span>{reliquat > 0 ? "Reliquat au client" : reliquat < 0 ? "Le client paie" : "Échange soldé"}</span>
                   <span>{formaterMontant(Math.abs(reliquat))}</span>
                 </div>
+                {reliquat > 0 && !comptant && (
+                  <p className="text-xs text-muted-foreground">
+                    S'il doit encore sur cette vente, sa dette s'éteint d'abord ; seul le reste lui est rendu.
+                  </p>
+                )}
                 {reliquat > 0 && (
                   <div className="flex items-center justify-between gap-2">
                     {comptant ? (

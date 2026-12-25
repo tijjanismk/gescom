@@ -102,6 +102,14 @@ Une règle qui n'est pas ici est une règle qu'aucun test ne protège.
 - `refuser_si_stock_bouge`, `source_a_rouvrir`, `peut_figer`,
   `peut_retourner_au_fournisseur` (D61).
 
+### annulations.rs (D63)
+- `Versements` (lu par `retours::versements` et `versements_sur`) :
+  `reste_du`, `plafond_especes`, `plafond_total`, `rendre(credit)` rend
+  (espèces, avoir), `peut_rendre_reglement`.
+- `avoir_applicable(statut, total, paye, demande)`.
+- `restant_a_rendre`, `juger_achat_annule` : ce qui repart d'un achat
+  annulé et ce que le fournisseur doit.
+
 ### saisie.rs, ajouts de D62
 - `verifier_moyen(Option)`, `verifier_mode_reglement`, `verifier_acompte`,
   `verifier_taux`, `verifier_comptage`, `verifier_retour`.
