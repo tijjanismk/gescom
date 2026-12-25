@@ -35,6 +35,13 @@ semblent vivantes.
   et recompiler. Ne jamais lancer `target/debug/gescom-serveur.exe` à la
   main après avoir compilé la fenêtre.
 
+## Une commande qui lit, à partir du 25/12/2026 (D64)
+
+- Elle a une règle dans `coeur::lecture::regles`, ou sa raison dans
+  `LECTURES_OUVERTES`. Sinon `chaque_lecture_est_classee` échoue.
+- Une clé masquée arrive à `null` : l'écran l'affiche « — », et ne la
+  remplace pas par 0 (`?? 0`).
+
 ## Une commande qui écrit, à partir du 25/12/2026 (D62)
 
 - Elle va dans `dossiers::date_d_ecriture` (elle date une opération) ou

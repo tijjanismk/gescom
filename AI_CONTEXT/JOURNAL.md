@@ -3653,3 +3653,15 @@ Branche `correctif/lot-4-avoirs`, partie du lot 3.
   passe seul (21 sur 21). Les séries lancent désormais le serveur après le
   noyau.
 - **Pas vu** : les trois messages changés, dans la vraie fenêtre.
+
+## 25/12/2026 — le lot 5 : qui lit quoi (D64)
+
+Branche `correctif/lot-5-lectures`, partie du lot 4.
+
+- 78 commandes de lecture n'avaient aucune règle. Presque toutes sont
+  anodines, mais rien ne le disait : la raison de chacune est écrite.
+- Le test passe par le vrai serveur : avant, la caissière lisait
+  « Avance sur salaire — Awa, 5 000 ».
+- Aucune requête SQL n'a changé : PostgreSQL n'a pas été rejoué.
+- **Pas vu** : les écrans d'une caissière dans la vraie fenêtre (Caisse,
+  Retours, fiche client, filtres des Pièces, cahier du jour).

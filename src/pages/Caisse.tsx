@@ -43,7 +43,8 @@ interface MouvementCaisse {
   id: string;
   sens: "entree" | "sortie";
   moyen: string;
-  montant: number;
+  /** null : un salaire ou une avance, pour qui ne lit pas la paie. */
+  montant: number | null;
   motif: string;
   date_mouvement: string;
   /** Texte saisi pour une dépense — vide pour les mouvements automatiques. */
@@ -76,6 +77,9 @@ function fmtMotif(motif: string): string {
     remboursement: "Remboursement",
     remboursement_reliquat: "Remboursement reliquat",
     complement_echange: "Complément échange",
+    salaire: "Salaire",
+    avance_salaire: "Avance sur salaire",
+    avance_salaire_annulee: "Avance annulée",
     ouverture: "Fond d'ouverture",
     fermeture: "Clôture",
     autre: "Autre",
@@ -608,7 +612,7 @@ export function Caisse() {
                   <span className={`text-sm font-semibold ${
                     m.sens === "entree" ? "text-green-600" : "text-red-500"
                   }`}>
-                    {m.sens === "entree" ? "+" : "-"}{fmt(m.montant)}
+                    {m.sens === "entree" ? "+" : "-"}{m.montant === null ? " masqué" : fmt(m.montant)}
                   </span>
                 </div>
               ))}

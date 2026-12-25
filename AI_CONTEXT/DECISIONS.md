@@ -2551,3 +2551,44 @@ garde son crédit inventé (à corriger à la main) ; un retour fournisseur
 ordinaire ne rend pas la TVA ; `annuler_facture_par_avoir` (sans écran)
 ne juge pas le plafond de remboursement ; A6 et A11 ne sont dans aucun lot
 de la revue.
+
+## D64 — La table des lectures ferme par défaut (25/12/2026)
+
+Le lot 5 de la revue générale (C5, C9, D6 et l'inventaire).
+
+**Tranché par le propriétaire le 25/12/2026** (exemple : Fanta, caissière,
+sans le droit de voir les soldes) :
+
+1. **La caisse ouverte par un autre** : elle voit le fond, les entrées et
+   les sorties du tiroir où elle travaille. Un salaire ou une avance s'y
+   voit comme une sortie, **sans le nom ni le montant**.
+2. **La liste de tous les avoirs ouverts** est réservée à qui voit les
+   soldes ou gère les avoirs. L'avoir du client servi se lit toujours.
+3. **La fiche d'un client** montre ses factures sans payé ni reste, et
+   « Impayés seulement » ne filtre plus. Le reste d'UNE facture se lit en
+   l'ouvrant ou sur le reçu.
+
+**Décidé en codant** :
+
+4. **Une lecture est classée, ou le test échoue** : une règle dans
+   `coeur::lecture::regles`, ou sa raison dans `LECTURES_OUVERTES`
+   (`chaque_lecture_est_classee`, côté serveur).
+5. Le résumé de TVA suit le rapport de TVA (`rapports:lire`).
+6. **Le cahier du jour** cache le prix d'achat (achats, retours, qui sont
+   tous chiffrés au coût) et le reste de chaque client à qui n'a pas ces
+   droits ; de même la créance dans le palmarès des clients, et le payé
+   d'une pièce fournisseur.
+7. **Une valeur cachée s'affiche « — » ou « masqué »**, jamais 0.
+
+**Écarté** : `lire_fournisseur_detail` (C5) ne rend que l'identité du
+fournisseur, la revue se trompait.
+
+**Limites, à connaître** :
+- le total des sorties de la caisse reste juste : qui connaît toutes les
+  autres sorties retrouve le montant d'un salaire par soustraction ;
+- la liste de l'écran Pièces garde le reste de chaque facture, dont
+  dépend le bouton « Encaisser » : filtrée sur un client, elle dit encore
+  sa dette ;
+- les journaux comptables montrent les achats à leur prix : une écriture
+  équilibrée ne se masque pas ;
+- la fiche client montre le chiffre d'affaires du client.

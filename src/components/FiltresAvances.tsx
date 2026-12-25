@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { appeler as invoke } from "@/lib/pont";
+import { peut } from "@/lib/droits";
 import { X, RotateCcw, ChevronDown, ChevronUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -296,7 +297,9 @@ export function FiltresAvances({ filtres, onChange, cote, suiviLivraison }: Filt
               </div>
             )}
 
-            {/* Cases à cocher */}
+            {/* Cases à cocher. Côté client, c'est la liste des dettes : le
+                serveur ignore ces filtres sans `tiers:lire_solde` (D64). */}
+            {(cote === "fournisseur" || peut("tiers:lire_solde")) && (
             <div className="flex flex-col gap-2 pb-0.5">
               <label className="flex items-center gap-2 cursor-pointer">
                 <input type="checkbox"
@@ -317,6 +320,7 @@ export function FiltresAvances({ filtres, onChange, cote, suiviLivraison }: Filt
                 </span>
               </label>
             </div>
+            )}
 
             {/* Réinitialiser */}
             {nb > 0 && (

@@ -36,7 +36,7 @@ interface Session {
 }
 interface Mouvement {
   id: string; sens: "entree" | "sortie"; moyen: string;
-  montant: number; motif: string; libelle: string;
+  montant: number | null; motif: string; libelle: string | null;
   categorie: string; date_mouvement: string;
 }
 interface RapportEcarts {
@@ -277,7 +277,7 @@ export function OngletHistoriqueCaisse() {
                               <td className={`py-1.5 w-28 text-right font-medium ${
                                 m.sens === "entree" ? "text-green-700" : "text-red-700"
                               }`}>
-                                {m.sens === "entree" ? "+" : "−"} {fmt(m.montant)}
+                                {m.sens === "entree" ? "+" : "−"} {m.montant === null ? "masqué" : fmt(m.montant)}
                               </td>
                             </tr>
                           ))}

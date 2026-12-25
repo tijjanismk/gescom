@@ -83,11 +83,15 @@ export function Retours() {
     }
   }, []);
 
+  const voitTousLesAvoirs = peutUne("tiers:lire_solde", "avoirs:gerer");
+
   async function charger() {
     setChargement(true);
     try {
       const [a, arts, bs] = await Promise.all([
-        invoke<Avoir[]>("lire_avoirs_ouverts_tous"),
+        // Refusé sans ce droit (D64) : on ne le demande pas, sinon tout
+        // l'écran tomberait avec lui.
+        voitTousLesAvoirs ? invoke<Avoir[]>("lire_avoirs_ouverts_tous") : Promise.resolve([] as Avoir[]),
         invoke<ArticleAchat[]>("lire_articles_avec_unites"),
         invoke<boolean>("lire_config_bon_sortie").catch(() => false),
       ]);
@@ -138,7 +142,9 @@ export function Retours() {
       <div className="flex gap-1 mb-6 border-b border-border">
         {[
           { key: "retours", label: "Retours", icone: RotateCcw },
-          { key: "avoirs", label: `Avoirs ouverts (${avoirs.length})`, icone: Gift },
+          ...(voitTousLesAvoirs
+            ? [{ key: "avoirs", label: `Avoirs ouverts (${avoirs.length})`, icone: Gift }]
+            : []),
           // Rendre au fournisseur, c'est manier ses prix d'achat : les
           // deux gestes du serveur demandent `achats:creer` ou
           // `fournisseurs:regler` (et, sans eux, les prix arrivent à

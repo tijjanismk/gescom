@@ -2384,3 +2384,31 @@ mod tests_exercice {
         }
     }
 }
+
+#[cfg(test)]
+mod tests_lecture {
+    use gescom_noyau::coeur::lecture::{raison_d_ouverture, regles, LECTURES_OUVERTES};
+
+    /// Lot 5 (D64) : la table des lectures ferme par defaut. Une commande
+    /// qui n'ecrit pas a une regle de lecture, ou une raison ecrite de
+    /// n'en avoir aucune. Jamais ni l'un ni l'autre.
+    #[test]
+    fn chaque_lecture_est_classee() {
+        let registre = super::registre();
+        let mut oubliees = Vec::new();
+        for nom in registre.noms() {
+            if registre.trouver(nom).unwrap().ecrit {
+                continue;
+            }
+            match (regles(nom).is_empty(), raison_d_ouverture(nom)) {
+                (true, None) => oubliees.push(nom.to_string()),
+                (false, Some(r)) => panic!("{nom} a une regle ET une raison de n'en avoir aucune ({r})"),
+                _ => {}
+            }
+        }
+        assert!(oubliees.is_empty(), "lectures sans regle ni raison dans coeur/lecture.rs : {oubliees:?}");
+        for nom in LECTURES_OUVERTES.iter().flat_map(|(_, noms)| noms.iter()) {
+            assert!(registre.trouver(nom).is_some(), "{nom} n'existe plus");
+        }
+    }
+}

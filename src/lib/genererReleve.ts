@@ -268,7 +268,8 @@ export interface LigneHistorique {
   numero_facture: string;
   mode: string;
   montant: number;
-  reste_apres: number;
+  /** null : caché à qui ne voit pas les soldes (D64). */
+  reste_apres: number | null;
   auteur_nom: string;
   est_annulation: boolean;
   deja_annule: boolean;
@@ -324,7 +325,7 @@ export function genererHistoriqueReglementsHTML(
       <td>${MOYENS_RECU[l.mode] ?? esc(l.mode)}</td>
       <td class="det">${esc(l.auteur_nom)}</td>
       <td class="d ${l.est_annulation ? "rouge" : "fort"}">${fmt(l.montant)}</td>
-      <td class="d det">${fmt(l.reste_apres)}</td>
+      <td class="d det">${l.reste_apres === null ? "—" : fmt(l.reste_apres)}</td>
     </tr>`).join("");
 
   // Avec un en-tête image, l'image remplace le nom et les coordonnées,

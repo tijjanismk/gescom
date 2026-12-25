@@ -40,6 +40,7 @@ pub const CAISSE_LIRE_AUTRES: &str = "caisse:lire_autres";
 pub const CRM_SUIVRE: &str = "crm:suivre";
 
 /// Une regle de lecture d'une commande.
+#[derive(Clone, Copy)]
 pub enum Regle {
     /// Sans la permission, la commande est refusee.
     Refus(&'static str),
@@ -59,6 +60,8 @@ pub enum Regle {
     /// `tableau` de la reponse que `si` designe, ces cles valent `null`
     /// (a n'importe quelle profondeur de l'element). L'Historique : les
     /// lignes de la paie perdent leurs montants, les autres les gardent.
+    /// `tableau` vide : la reponse est elle-meme le tableau ; un objet
+    /// vaut un seul element.
     MasqueElements {
         permissions: &'static [&'static str],
         tableau: &'static str,
@@ -82,6 +85,8 @@ pub enum Regle {
 #[derive(Clone, Copy)]
 pub enum ParamNeutre {
     Faux,
+    /// Le filtre n'est pas demande.
+    Absent,
     Texte(&'static str),
 }
 
@@ -92,8 +97,13 @@ const SOLDES_CLIENT: &[&str] = &["total_creances", "encours"];
 const SOLDES_FOURNISSEUR: &[&str] = &["dette", "total_dettes", "total_paye", "total_achats"];
 const TOTAUX_PIECE: &[&str] = &[
     "prix_unitaire", "montant_ht", "montant_tva", "remise_montant",
-    "total_ht", "total_tva", "total_net", "total_ttc", "total_paye", "reste", "reste_du",
+    "total_ht", "total_tva", "total_net", "total_ttc", "total_paye", "reste", "reste_du", "encaisse",
 ];
+/// Ce qui, d'une facture a l'autre, s'additionne en dette du client.
+const RESTES_CLIENT: &[&str] = &["total_paye", "encaisse", "reste", "reste_du", "reste_apres"];
+/// Qui lit la liste de TOUS les avoirs ouverts : ce que la boutique doit
+/// a chacun (choix du proprietaire, 25/12/2026).
+const AVOIRS_DE_TOUS: &[&str] = &[TIERS_LIRE_SOLDE, "avoirs:gerer"];
 const ACHATS: &[&str] = &[ACHATS_LIRE_PRIX, "achats:creer"];
 // `personnel:avancer` lit la liste : on ne donne pas une avance sans
 // choisir a qui. Les montants restent masques (PAIE_LIRE).
@@ -153,6 +163,27 @@ fn ligne_d_avance(v: &Value) -> bool {
     v.get("entite_type").and_then(Value::as_str) == Some("avance")
 }
 
+/// Un salaire sorti du tiroir (`paie::MOTIF_CAISSE`) : son libelle nomme
+/// la personne, son montant dit ce qu'elle gagne (D6).
+fn sortie_de_salaire(v: &Value) -> bool {
+    v.get("motif").and_then(Value::as_str) == Some("salaire")
+}
+
+/// Une avance ou un pret sorti du tiroir, ou revenu (`avances::MOTIF_CAISSE`).
+fn sortie_d_avance(v: &Value) -> bool {
+    matches!(v.get("motif").and_then(Value::as_str), Some("avance_salaire" | "avance_salaire_annulee"))
+}
+
+const LIGNE_DE_CAISSE: &[&str] = &["montant", "libelle"];
+const CAISSE_SANS_SALAIRES: [Regle; 2] = [
+    Regle::MasqueElements { permissions: PAIE_LIRE, tableau: "", si: sortie_de_salaire, cles: LIGNE_DE_CAISSE },
+    Regle::MasqueElements { permissions: AVANCES_LIRE, tableau: "", si: sortie_d_avance, cles: LIGNE_DE_CAISSE },
+];
+
+fn toujours(_: &Value) -> bool {
+    true
+}
+
 fn piece_fournisseur(v: &Value) -> bool {
     v.pointer("/piece/tiers_type").and_then(Value::as_str) == Some("fournisseur")
 }
@@ -165,16 +196,97 @@ fn lignes_fournisseur(v: &Value) -> bool {
         .is_some_and(|t| t.iter().any(|l| l.get("tiers_type").and_then(Value::as_str) == Some("fournisseur")))
 }
 
-/// Les regles d'une commande. Une commande absente n'en a aucune.
+/// Les lectures SANS regle, chacune avec sa raison (D64). La table
+/// ouvrait par defaut : seize commandes y echappaient sans que personne
+/// l'ait voulu. Une commande de lecture est dans `regles` ou ici — un
+/// test du serveur echoue si elle n'est nulle part.
+pub const LECTURES_OUVERTES: &[(&str, &[&str])] = &[
+    (
+        "la session et ses droits : ce que chacun lit de lui-meme",
+        &["lire_dossiers", "choisir_dossier", "oublier_dossier_memorise", "lire_mes_droits", "lire_permissions_utilisateur"],
+    ),
+    (
+        "la porte de la commande demande deja sa permission",
+        &["lire_affectations", "lire_dossiers_utilisateur", "lire_filtres_historique", "lire_anomalies_a_verifier", "lire_plafonds"],
+    ),
+    (
+        "juge bloc par bloc dans la commande (`accueil_equipe`)",
+        &["lire_accueil_equipe"],
+    ),
+    (
+        "le reglage de la boutique, des postes et des papiers : aucun chiffre",
+        &[
+            "lire_exercices", "lire_avis_fin_exercice", "lire_plan_comptable", "lire_reglages_documents",
+            "lire_etat_impression", "noter_impression", "lire_config_scanner", "lire_menu", "lire_assistant",
+            "lire_reglages_dossier", "lire_postes", "lire_sessions_reseau", "lire_mode_caisse", "lire_horloge",
+            "lire_logo_base64", "lire_entete_base64", "lire_pied_base64", "lire_catalogue_permissions", "lire_roles",
+            "lire_utilisateurs", "lire_config_avoirs", "lire_config_bon_sortie", "lire_config_suivi_livraison",
+            "lire_config_signatures", "lire_config_sauvegarde", "lire_parametres_societe", "diagnostiquer_base",
+        ],
+    ),
+    (
+        "l'identite d'un tiers : nom, telephone, adresse, jamais ce qu'il doit",
+        &[
+            "lire_clients", "lire_client_generique", "lire_passages", "lire_fournisseurs", "exporter_fournisseurs_csv",
+            "lire_fournisseur_detail", "lire_historique_relances",
+        ],
+    ),
+    (
+        "le catalogue et le stock en quantites, au prix de VENTE",
+        &[
+            "lire_depots", "lire_depot_defaut", "lire_stock_multi_depots", "lire_stock_depot", "lire_stock_article_depots",
+            "lire_stocks", "lire_stocks_pagines", "lire_categories", "lire_taux_tva", "chercher_article_par_code_barre",
+            "lire_articles_avec_codes_barres", "lire_articles_codes_barres", "lire_transferts", "lire_bon_transfert",
+            "lire_livraison_piece",
+        ],
+    ),
+    (
+        "le document en main : une vente, une piece, un recu, un cheque remis",
+        &[
+            "lire_ventes_recentes", "lire_ventes_recentes_paginee", "lire_piece_de_vente", "lire_vente_de_piece",
+            "lire_donnees_recu", "lire_cheques",
+        ],
+    ),
+    (
+        "l'avoir d'UN client, celui qu'on sert (choix du proprietaire, 25/12/2026)",
+        &["lire_avoirs_client", "total_avoirs_client"],
+    ),
+    (
+        "la caisse ou l'on travaille, meme ouverte par un autre (choix du proprietaire, 25/12/2026)",
+        &["lire_resume_caisse", "lire_depenses_du_jour"],
+    ),
+];
+
+/// La raison pour laquelle cette lecture n'a pas de regle, si on l'a dite.
+pub fn raison_d_ouverture(commande: &str) -> Option<&'static str> {
+    LECTURES_OUVERTES.iter().find(|(_, noms)| noms.contains(&commande)).map(|(raison, _)| *raison)
+}
+
+/// Les regles d'une commande. Une LECTURE absente doit l'etre avec sa
+/// raison, dans `LECTURES_OUVERTES`.
 pub fn regles(commande: &str) -> &'static [Regle] {
     use Regle::*;
     match commande {
         // --- rapports:lire : le chiffre de la boutique ---
         "lire_resume_dashboard" | "lire_ventes_periode" | "lire_top_articles" | "lire_top_clients"
-        | "lire_rapport_top_clients" | "lire_rapport_tva"
-        | "lire_journal_du_jour" | "lire_resume_par_depot" | "lire_ventes_a_decouvert" => {
+        | "lire_rapport_tva" | "lire_resume_tva"
+        | "lire_resume_par_depot" | "lire_ventes_a_decouvert" => {
             &[Refus(RAPPORTS_LIRE)]
         }
+        "lire_rapport_top_clients" => &[
+            Refus(RAPPORTS_LIRE),
+            Masque { permissions: &[TIERS_LIRE_SOLDE], cles: &["creances"], si: None },
+        ],
+        // Le cahier du jour melange tout : le prix d'achat (les entrees du
+        // jour, et TOUS les retours, valorises au cout) et le reste de
+        // chaque client gardent leur propre regle.
+        "lire_journal_du_jour" => &[
+            Refus(RAPPORTS_LIRE),
+            MasqueElements { permissions: &[ACHATS_LIRE_PRIX], tableau: "achats", si: toujours, cles: &["prix_unitaire", "montant"] },
+            MasqueElements { permissions: &[ACHATS_LIRE_PRIX], tableau: "retours", si: toujours, cles: &["prix_unitaire", "montant"] },
+            MasqueElements { permissions: &[ACHATS_LIRE_PRIX], tableau: "totaux", si: toujours, cles: &["achats"] },
+            MasqueElements { permissions: &[TIERS_LIRE_SOLDE], tableau: "impayes", si: toujours, cles: &["paye", "rendu", "reste"] },
+        ],
         // Gescom Equipe : le cout des salaires, pour qui prepare ou
         // valide la paie seulement.
         "lire_rapport_ca_mensuel" => &[
@@ -221,6 +333,27 @@ pub fn regles(commande: &str) -> &'static [Regle] {
         | "lire_irrecouvrable" | "lire_etat_dette_fournisseur" | "lire_etat_dettes_global"
         | "lire_dettes_fournisseurs" | "lire_fournisseurs_avec_dettes"
         | "lire_factures_fournisseur_ouvertes" => &[Refus(TIERS_LIRE_SOLDE)],
+
+        // La fiche d'un client : ses factures sans le reste de chacune,
+        // qui s'additionnait en dette. Le reste d'UNE piece se lit en
+        // l'ouvrant (choix du proprietaire, 25/12/2026).
+        "lire_pieces_client" | "lire_reglements_client" => {
+            &[Masque { permissions: &[TIERS_LIRE_SOLDE], cles: RESTES_CLIENT, si: None }]
+        }
+        // « Impayes seulement » EST la liste des dettes (C9).
+        "lire_toutes_pieces_client" => &[Neutre(
+            &[TIERS_LIRE_SOLDE],
+            &[
+                ("impayeSeulement", ParamNeutre::Faux),
+                ("impaye_seulement", ParamNeutre::Faux),
+                ("enRetardSeulement", ParamNeutre::Faux),
+                ("en_retard_seulement", ParamNeutre::Faux),
+            ],
+        )],
+        "lire_ventes_paginees" => &[Neutre(&[TIERS_LIRE_SOLDE], &[("statut", ParamNeutre::Absent)])],
+        "lire_avoirs_ouverts_tous" => &[RefusSaufUne(AVOIRS_DE_TOUS)],
+        // L'ecran qui les reactive demande `chantiers:gerer`.
+        "lire_avoirs_expires" => &[RefusSaufUne(&[TIERS_LIRE_SOLDE, "avoirs:gerer", "chantiers:gerer"])],
 
         // --- tiers:lire_solde : le solde incident d'une fiche ou d'une liste ---
         "lire_fiche_client" => &[Masque { permissions: &[TIERS_LIRE_SOLDE], cles: SOLDES_CLIENT, si: None }],
@@ -297,7 +430,14 @@ pub fn regles(commande: &str) -> &'static [Regle] {
 
         // --- caisse:lire_autres : les sessions des autres ---
         "lire_sessions_caisse" => &[AMoi(CAISSE_LIRE_AUTRES, "ouvert_par_id")],
-        "lire_mouvements_session" => &[SessionCaisseAMoi(CAISSE_LIRE_AUTRES)],
+        "lire_mouvements_session" => &[
+            SessionCaisseAMoi(CAISSE_LIRE_AUTRES),
+            CAISSE_SANS_SALAIRES[0],
+            CAISSE_SANS_SALAIRES[1],
+        ],
+        // Le tiroir ou l'on travaille se lit en entier, sauf ce que gagne
+        // une personne (D6, choix du proprietaire, 25/12/2026).
+        "lire_mouvements_caisse_du_jour" => &CAISSE_SANS_SALAIRES,
 
         _ => &[],
     }
@@ -338,6 +478,7 @@ pub fn neutraliser(commande: &str, a: impl Fn(&str) -> bool, params: &mut Value)
                         cle.to_string(),
                         match neutre {
                             ParamNeutre::Faux => Value::Bool(false),
+                            ParamNeutre::Absent => Value::Null,
                             ParamNeutre::Texte(t) => Value::String(t.to_string()),
                         },
                     );
@@ -364,8 +505,11 @@ pub fn filtrer(commande: &str, a: impl Fn(&str) -> bool, utilisateur_id: &str, r
                 if permissions.iter().any(|p| a(p)) {
                     continue;
                 }
-                if let Some(t) = reponse.get_mut(*tableau).and_then(Value::as_array_mut) {
-                    t.iter_mut().filter(|e| si(e)).for_each(|e| masquer(e, cles));
+                let cible = if tableau.is_empty() { Some(&mut *reponse) } else { reponse.get_mut(*tableau) };
+                match cible {
+                    Some(Value::Array(t)) => t.iter_mut().filter(|e| si(e)).for_each(|e| masquer(e, cles)),
+                    Some(o @ Value::Object(_)) if si(o) => masquer(o, cles),
+                    _ => {}
                 }
             }
             Regle::AMoi(p, cle) if !a(p) => {
@@ -610,8 +754,97 @@ mod tests {
     }
 
     #[test]
+    fn un_salaire_pris_dans_le_tiroir_se_voit_sans_nom_ni_montant() {
+        // D6 : « Salaire PAIE-… — Awa, 45 000 » se lisait de tout compte.
+        assert!(sortie_de_salaire(&json!({ "motif": crate::paie::MOTIF_CAISSE })));
+        assert!(sortie_d_avance(&json!({ "motif": crate::avances::MOTIF_CAISSE })));
+        assert!(sortie_d_avance(&json!({ "motif": crate::avances::MOTIF_CAISSE_ANNULEE })));
+        let jour = json!([
+            { "motif": "salaire", "sens": "sortie", "montant": 45000, "libelle": "Salaire PAIE-1 — Awa" },
+            { "motif": "avance_salaire", "sens": "sortie", "montant": 5000, "libelle": "Avance sur salaire — Awa" },
+            { "motif": "depense", "sens": "sortie", "montant": 700, "libelle": "Transport" },
+        ]);
+        for cmd in ["lire_mouvements_caisse_du_jour", "lire_mouvements_session"] {
+            let mut v = jour.clone();
+            filtrer(cmd, sans, "u", &mut v);
+            for i in [0, 1] {
+                assert_eq!((&v[i]["montant"], &v[i]["libelle"]), (&Value::Null, &Value::Null), "{cmd}");
+                assert_eq!(v[i]["sens"], "sortie", "{cmd} : la sortie se voit");
+            }
+            assert_eq!(v[2], jour[2], "{cmd} : une depense reste lisible");
+            // Qui donne une avance la lit, pas le salaire.
+            let mut w = jour.clone();
+            filtrer(cmd, avec("personnel:avancer"), "u", &mut w);
+            assert_eq!((&w[0]["montant"], &w[1]["montant"]), (&Value::Null, &json!(5000)), "{cmd}");
+            let mut x = jour.clone();
+            filtrer(cmd, avec("paie:valider"), "u", &mut x);
+            assert_eq!(x, jour, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn les_impayes_ne_se_filtrent_pas_sans_voir_les_soldes() {
+        let mut p = json!({ "impayeSeulement": true, "en_retard_seulement": true, "statut": "emis" });
+        neutraliser("lire_toutes_pieces_client", sans, &mut p);
+        for cle in ["impayeSeulement", "impaye_seulement", "enRetardSeulement", "en_retard_seulement"] {
+            assert_eq!(p[cle], false, "{cle}");
+        }
+        assert_eq!(p["statut"], "emis", "chercher un brouillon reste permis");
+        let mut q = json!({ "impayeSeulement": true });
+        neutraliser("lire_toutes_pieces_client", avec(TIERS_LIRE_SOLDE), &mut q);
+        assert_eq!(q["impayeSeulement"], true);
+        let mut r = json!({ "statut": "creance_ouverte" });
+        neutraliser("lire_ventes_paginees", sans, &mut r);
+        assert_eq!(r["statut"], Value::Null);
+    }
+
+    #[test]
+    fn la_fiche_client_ne_s_additionne_pas_en_dette() {
+        let pieces = json!([{ "numero": "FAC-1", "total_ttc": 9000, "total_paye": 2000, "encaisse": 2000, "reste": 7000 }]);
+        let mut v = pieces.clone();
+        filtrer("lire_pieces_client", sans, "u", &mut v);
+        assert_eq!(v, json!([{ "numero": "FAC-1", "total_ttc": 9000, "total_paye": null, "encaisse": null, "reste": null }]));
+        let mut w = pieces.clone();
+        filtrer("lire_pieces_client", avec(TIERS_LIRE_SOLDE), "u", &mut w);
+        assert_eq!(w, pieces);
+        let mut r = json!([{ "montant": 2000, "reste_apres": 7000 }]);
+        filtrer("lire_reglements_client", sans, "u", &mut r);
+        assert_eq!(r, json!([{ "montant": 2000, "reste_apres": null }]));
+    }
+
+    #[test]
+    fn la_liste_de_tous_les_avoirs_demande_un_droit() {
+        assert_eq!(refus("lire_avoirs_ouverts_tous", sans), Some(TIERS_LIRE_SOLDE));
+        assert_eq!(refus("lire_avoirs_ouverts_tous", avec("avoirs:gerer")), None);
+        assert_eq!(refus("lire_avoirs_expires", avec("chantiers:gerer")), None);
+        assert_eq!(refus("total_avoirs_client", sans), None, "l'avoir du client servi");
+        assert_eq!(refus("lire_resume_tva", sans), Some(RAPPORTS_LIRE));
+    }
+
+    #[test]
+    fn le_cahier_du_jour_garde_le_prix_d_achat_et_le_reste_de_chacun() {
+        let cahier = json!({
+            "ventes": [{ "prix_unitaire": 1000, "montant": 2000 }],
+            "achats": [{ "description": "Sucre", "prix_unitaire": 800, "montant": 8000 }],
+            "retours": [{ "sens": "client", "quantite": 2.0, "prix_unitaire": 800, "montant": 1600 }],
+            "impayes": [{ "client": "Awa", "total": 5000, "paye": 1000, "rendu": 0, "reste": 4000 }],
+            "totaux": { "achats": 8000, "ca_jour": 2000 },
+        });
+        let mut v = cahier.clone();
+        filtrer("lire_journal_du_jour", avec(RAPPORTS_LIRE), "u", &mut v);
+        assert_eq!(v["ventes"], cahier["ventes"]);
+        assert_eq!((&v["achats"][0]["montant"], &v["achats"][0]["description"]), (&Value::Null, &json!("Sucre")));
+        assert_eq!((&v["retours"][0]["montant"], &v["retours"][0]["quantite"]), (&Value::Null, &json!(2.0)));
+        assert_eq!((&v["impayes"][0]["reste"], &v["impayes"][0]["total"]), (&Value::Null, &json!(5000)));
+        assert_eq!(v["totaux"], json!({ "achats": null, "ca_jour": 2000 }));
+        let mut w = cahier.clone();
+        filtrer("lire_journal_du_jour", |_| true, "u", &mut w);
+        assert_eq!(w, cahier);
+    }
+
+    #[test]
     fn chaque_permission_nommee_existe_au_catalogue() {
-        for p in [ACHATS_LIRE_PRIX, RAPPORTS_LIRE, TIERS_LIRE_SOLDE, CAISSE_LIRE_AUTRES, CRM_SUIVRE, "achats:creer"]
+        for p in [ACHATS_LIRE_PRIX, RAPPORTS_LIRE, TIERS_LIRE_SOLDE, CAISSE_LIRE_AUTRES, CRM_SUIVRE, "achats:creer", "avoirs:gerer", "chantiers:gerer"]
             .into_iter()
             .chain(PAIE_LIRE.iter().copied())
             .chain(AVANCES_LIRE.iter().copied())

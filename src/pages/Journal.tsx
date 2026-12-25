@@ -84,12 +84,14 @@ interface Journal {
     // du détail des ventes ; retours_jour : ce qui en est déduit.
     ca_jour: number; ca_jour_ht: number; encaisse_jour: number;
     ventes_jour: number; retours_jour: number;
-    hors_jour: number; impayes: number; achats: number;
+    hors_jour: number; impayes: number; achats: number | null;
     depenses: number; reglement_fournisseur: number; nb_ventes: number;
   };
 }
 
-function fmt(n: number): string {
+/** null : le serveur cache ce chiffre (prix d'achat, reste d'un client). */
+function fmt(n: number | null): string {
+  if (n === null) return "—";
   return new Intl.NumberFormat("fr-ML").format(n) + " F";
 }
 function fmtHeure(iso: string): string {
@@ -406,7 +408,7 @@ export function Journal() {
             <tr>
               <td className={`${TD} font-bold`} colSpan={4}>TOTAL ACHATS</td>
               <td className={`${TD} text-right font-bold`}>
-                {fmt(t?.achats ?? 0)}
+                {fmt(t?.achats ?? null)}
               </td>
             </tr>
           </tfoot>
@@ -664,7 +666,7 @@ export function Journal() {
               <tr>
                 <td className={TD}>Achats marchandises</td>
                 <td className={`${TD} text-right text-red-600`}>
-                  − {fmt(t?.achats ?? 0)}
+                  − {fmt(t?.achats ?? null)}
                 </td>
               </tr>
               <tr>
@@ -743,7 +745,7 @@ export function Journal() {
  * ferait chercher.
  */
 function genererJournalHTML(d: Journal): string {
-  const f = (n: number) => new Intl.NumberFormat("fr-ML").format(n) + " F";
+  const f = fmt;
   const h = (iso: string) =>
     new Date(iso).toLocaleTimeString("fr-ML", {
       hour: "2-digit", minute: "2-digit",
@@ -860,7 +862,7 @@ function genererJournalHTML(d: Journal): string {
     <tr><td class="cle">Dont hors du jour</td>
         <td class="val">${f(t?.hors_jour ?? 0)}</td></tr>
     <tr><td class="cle">Achats marchandises</td>
-        <td class="val">− ${f(t?.achats ?? 0)}</td></tr>
+        <td class="val">− ${f(t?.achats ?? null)}</td></tr>
     <tr><td class="cle">Règlements fournisseur</td>
         <td class="val">− ${f(t?.reglement_fournisseur ?? 0)}</td></tr>
     <tr><td class="cle">Dépenses</td>

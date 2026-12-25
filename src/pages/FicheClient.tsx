@@ -81,7 +81,7 @@ interface Reglement {
    * Solde de la facture concernée juste APRÈS ce versement — pas la
    * dette totale du client. C'est la dette qui descend ligne par ligne.
    */
-  reste_apres: number;
+  reste_apres: number | null;
 }
 
 // =====================================================================
@@ -1046,9 +1046,11 @@ export function FicheClient({ clientId, onRetour, onHistorique }: FicheClientPro
                             pas la dette totale du client. */}
                         <td className={`px-3 py-2 text-right whitespace-nowrap
                                         text-xs ${
-                          r.reste_apres > 0
-                            ? "text-orange-800" : "text-green-700"}`}>
-                          {r.reste_apres > 0 ? fmt(r.reste_apres) : "soldée"}
+                          r.reste_apres === null ? "text-muted-foreground"
+                            : r.reste_apres > 0
+                              ? "text-orange-800" : "text-green-700"}`}>
+                          {r.reste_apres === null ? "—"
+                            : r.reste_apres > 0 ? fmt(r.reste_apres) : "soldée"}
                         </td>
                         <td className="px-3 py-2 text-right whitespace-nowrap">
                           {/* D53 : la dette éteinte par un retour n'est

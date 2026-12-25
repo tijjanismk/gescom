@@ -1486,3 +1486,71 @@ fn une_base_neuve_ne_sert_que_l_assistant_jusqu_a_ce_qu_il_soit_fait() {
     ).unwrap();
     assert_ne!(code, 200);
 }
+
+/// Lot 5 de la revue du 20/11 (C5, C9, D6, l'inventaire ; D64) : la table
+/// des lectures ferme par defaut. Fanta, caissiere, travaille dans la
+/// caisse ouverte par le patron.
+#[test]
+fn la_caissiere_ne_lit_ni_les_salaires_ni_la_liste_des_dettes() {
+    let srv = lancer();
+    let port = srv.port;
+    let (admin, _) = connexion(port);
+    let ok = |jeton: &str, cmd: &str, p: Value| -> Value {
+        let (code, v) = rpc(port, jeton, cmd, p);
+        assert_eq!(code, 200, "{cmd} : {v}");
+        v["donnee"].clone()
+    };
+    ok(&admin, "creer_utilisateur", json!({
+        "nom": "Fanta", "pseudo": "fanta", "email": null, "motDePasse": "fanta-secret", "roleNom": "caissier"
+    }));
+    let (code, v) = requete(
+        port, "POST", "/connexion",
+        Some(&json!({ "identifiant": "fanta", "mot_de_passe": "fanta-secret", "poste_nom": "c", "poste_empreinte": "routes-lot5", "version_protocole": 1 })),
+        None,
+    ).unwrap();
+    assert_eq!(code, 200, "{v}");
+    let fanta = v["jeton"].as_str().unwrap().to_string();
+
+    // Une avance prise dans le tiroir : la sortie se voit, pas pour qui.
+    ok(&admin, "ouvrir_session_caisse", json!({ "fondOuverture": 50000 }));
+    let awa = ok(&admin, "creer_employe", json!({ "fiche": { "nom": "Awa", "fonction": "vendeuse", "salaire_mensuel": 60000 } }));
+    ok(&admin, "donner_avance", json!({ "employeId": awa["id"], "montant": 5000, "duTiroir": true }));
+    let avance = |v: &Value| v.as_array().unwrap().iter().find(|m| m["motif"] == "avance_salaire").cloned().expect("la sortie");
+    let m = avance(&ok(&admin, "lire_mouvements_caisse_du_jour", json!({})));
+    assert_eq!(m["montant"], 5000, "le patron lit tout : {m}");
+    let m = avance(&ok(&fanta, "lire_mouvements_caisse_du_jour", json!({})));
+    assert!(m["montant"].is_null() && m["libelle"].is_null() && m["sens"] == "sortie", "{m}");
+    // Le tiroir ou elle travaille, elle le compte.
+    let r = ok(&fanta, "lire_resume_caisse", json!({}));
+    assert_eq!((&r["fond_ouverture"], &r["solde_theorique"]), (&json!(50000), &json!(45000)), "{r}");
+
+    // Ce que la boutique doit a tous : refuse. L'avoir d'un client : lu.
+    let client = ok(&admin, "creer_client_rapide", json!({ "nom": "Moussa" }))["id"].clone();
+    ok(&admin, "accorder_avoir_client", json!({ "clientId": client, "montant": 3000, "motif": "geste" }));
+    for (cmd, p) in [
+        ("lire_avoirs_ouverts_tous", json!({})),
+        ("lire_avoirs_expires", json!({})),
+        ("lire_resume_tva", json!({ "dateDebut": "2000-01-01", "dateFin": "2099-01-01" })),
+    ] {
+        ok(&admin, cmd, p.clone());
+        let (code, v) = rpc(port, &fanta, cmd, p);
+        assert_eq!(code, 403, "{cmd} : {v}");
+    }
+    assert_eq!(ok(&fanta, "total_avoirs_client", json!({ "clientId": client })), 3000);
+
+    // Un devis sans echeance n'est pas en retard : s'il reste dans la
+    // liste filtree, c'est que le filtre est ignore. La fiche, elle, n'a
+    // plus de reste.
+    let article = ok(&admin, "lire_articles_avec_unites", json!({}))[0].clone();
+    ok(&admin, "creer_piece", json!({ "clientId": client, "typePiece": "devis", "lignes": [{
+        "article_id": article["id"], "unite_vente_id": article["unites"][0]["id"], "quantite": 1.0,
+        "prix_unitaire": 1000, "remise_pct": 0.0, "taux_tva": 0.0
+    }] }));
+    let numeros = |v: Value| v.as_array().unwrap().len();
+    let tout = numeros(ok(&fanta, "lire_toutes_pieces_client", json!({})));
+    let filtre = numeros(ok(&fanta, "lire_toutes_pieces_client", json!({ "enRetardSeulement": true })));
+    assert_eq!(filtre, tout, "« en retard seulement » trahirait la dette");
+    assert_ne!(numeros(ok(&admin, "lire_toutes_pieces_client", json!({ "enRetardSeulement": true }))), tout, "le patron filtre");
+    let p = ok(&fanta, "lire_pieces_client", json!({ "clientId": client }));
+    assert!(p[0]["reste"].is_null() && p[0]["total_paye"].is_null() && p[0]["total_ttc"].is_i64(), "{p}");
+}

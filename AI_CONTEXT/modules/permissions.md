@@ -80,6 +80,13 @@ seule qui le faisait (`lire_articles_avec_unites`, `role == "patron"`)
 prend désormais `voir_prix_achat: bool` : la fenêtre v1 le donne au
 patron, le serveur toujours, puis masque selon la permission.
 
+**La table ferme par défaut (25/12/2026, D64)** : une lecture sans règle a
+sa raison dans `LECTURES_OUVERTES`, sinon le test
+`chaque_lecture_est_classee` échoue. Un salaire pris dans le tiroir perd
+son nom et son montant (`MasqueElements`), la liste de tous les avoirs
+demande `tiers:lire_solde` ou `avoirs:gerer`, la fiche client perd ses
+restes.
+
 Deux lignes de partage :
 - `tiers:lire_solde` cache ce que **doit un tiers** (état, relevé,
   encours, listes de dettes). Le reste d'**une** pièce ou d'**un** reçu
