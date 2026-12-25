@@ -7,6 +7,7 @@ import { useState, useEffect } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { lirePlafond } from "@/lib/saisie";
 
 export interface Plafonds {
   remise_max_pct: number | null;
@@ -16,7 +17,7 @@ export interface Plafonds {
 
 export const SANS_PLAFOND: Plafonds = { remise_max_pct: null, remboursement_max: null, credit_max: null };
 
-const CHAMPS: { cle: keyof Plafonds; libelle: string; unite: string }[] = [
+const CHAMPS: { cle: keyof Plafonds; libelle: string; unite: "%" | "F" }[] = [
   { cle: "remise_max_pct", libelle: "Remise max.", unite: "%" },
   { cle: "remboursement_max", libelle: "Remboursement max.", unite: "F" },
   { cle: "credit_max", libelle: "Crédit max. par vente", unite: "F" },
@@ -50,16 +51,10 @@ export function EditeurPlafonds({ valeur, onEnregistrer, nom, aide }: {
   }, [valeur.remise_max_pct, valeur.remboursement_max, valeur.credit_max]);
 
   async function enregistrer() {
-    const lire = (s: string, entier: boolean): number | null => {
-      const t = s.replace(/\s/g, "").replace(",", ".");
-      if (t === "") return null;
-      const n = Number(t);
-      return Number.isFinite(n) ? (entier ? Math.round(n) : n) : NaN;
-    };
     const p: Plafonds = {
-      remise_max_pct: lire(saisie.remise_max_pct, false),
-      remboursement_max: lire(saisie.remboursement_max, true),
-      credit_max: lire(saisie.credit_max, true),
+      remise_max_pct: lirePlafond(saisie.remise_max_pct, "%"),
+      remboursement_max: lirePlafond(saisie.remboursement_max, "F"),
+      credit_max: lirePlafond(saisie.credit_max, "F"),
     };
     if (Object.values(p).some(v => v !== null && Number.isNaN(v))) {
       setEtat({ texte: "Un nombre, ou rien pour « pas de plafond ».", erreur: true });

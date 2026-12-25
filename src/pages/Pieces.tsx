@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { peut, peutUne } from "@/lib/droits";
 import { appeler as invoke } from "@/lib/pont";
+import { lireMontant, montantIllisible } from "@/lib/montant";
 import {
   Plus, Printer, Loader2, Search, X, Wallet, PackageCheck, MoreHorizontal, Eye,
   RotateCcw,
@@ -945,8 +946,8 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
           recherche:         recherche || null,
           dateDebut:         filtresAvances.date_debut ? filtresAvances.date_debut + "T00:00:00" : null,
           dateFin:           filtresAvances.date_fin   ? filtresAvances.date_fin   + "T23:59:59" : null,
-          montantMin:        filtresAvances.montant_min ? parseInt(filtresAvances.montant_min) : null,
-          montantMax:        filtresAvances.montant_max ? parseInt(filtresAvances.montant_max) : null,
+          montantMin:        lireMontant(filtresAvances.montant_min),
+          montantMax:        lireMontant(filtresAvances.montant_max),
           // `impayeSeulement` : la cle etait mal ecrite (impaySeulement)
           // et le serveur ne la lisait pas — la case ne filtrait rien.
           impayeSeulement:   filtresAvances.impaye_seulement    || null,
@@ -1457,6 +1458,11 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
           cote={onglet}
           suiviLivraison={suiviLivraison}
         />
+        {(montantIllisible(filtresAvances.montant_min) || montantIllisible(filtresAvances.montant_max)) && (
+          <p role="alert" className="mt-2 text-xs text-red-600">
+            Montant illisible : la liste n'est pas filtrée sur ce montant.
+          </p>
+        )}
       </div>
 
       {/* ── Tableau ── */}

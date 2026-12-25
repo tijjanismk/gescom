@@ -7,10 +7,12 @@
 // sans toucher aux absences. Le compte de la ligne est ce que la paie
 // d'un journalier lira ; le motif, la paie ne le lit pas.
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Loader2 } from "lucide-react";
 import { appeler as invoke } from "@/lib/pont";
 import { peut } from "@/lib/droits";
+import { EchecLecture } from "@/components/EchecLecture";
+import { creerTour } from "@/lib/reponse";
 
 interface Grille {
   mois: string;
@@ -54,20 +56,28 @@ const COULEUR: Record<string, string> = {
 
 export function JoursTravailles() {
   const [mois, setMois] = useState(new Date().toISOString().slice(0, 7));
-  const [g, setG] = useState<Grille | null>(null);
+  // La grille lue, avec le mois demandé. Celle d'un autre mois ne reste
+  // pas à l'écran : un clic y marquait des jours du mois d'avant (H9).
+  const [lue, setLue] = useState<{ mois: string; grille: Grille } | null>(null);
+  const g = lue?.mois === mois ? lue.grille : null;
+  const [erreur, setErreur] = useState<string | null>(null);
+  const tour = useRef(creerTour()).current;
   const [avis, setAvis] = useState<string | null>(null);
   const [enCours, setEnCours] = useState(false);
   const [menu, setMenu] = useState<Menu | null>(null);
   const gere = peut("personnel:gerer");
 
   const charger = useCallback(async () => {
+    const estLaDerniere = tour();
+    setErreur(null);
     try {
-      setG(await invoke<Grille>("lire_presences_mois", { mois }));
+      const grille = await invoke<Grille>("lire_presences_mois", { mois });
+      if (estLaDerniere()) setLue({ mois, grille });
     } catch (e) {
-      setAvis(String(e));
+      if (estLaDerniere()) { setLue(null); setErreur(String(e)); }
     }
-  }, [mois]);
-  useEffect(() => { charger(); }, [charger]);
+  }, [mois, tour]);
+  useEffect(() => { setMenu(null); setAvis(null); charger(); }, [charger]);
 
   async function faire(action: () => Promise<unknown>) {
     setMenu(null);
@@ -88,10 +98,9 @@ export function JoursTravailles() {
     }
   }
 
-  if (!g) return <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />;
-
+  const aujourdhui = g?.aujourd_hui ?? "";
   const hors = (p: Grille["personnes"][number], j: string) =>
-    j > g.aujourd_hui || (p.date_entree !== null && j < p.date_entree) || (p.date_depart !== null && j > p.date_depart);
+    j > aujourdhui || (p.date_entree !== null && j < p.date_entree) || (p.date_depart !== null && j > p.date_depart);
   // Un jour payé par une fiche validée ne se change plus : une
   // rectificative de la fiche le rouvre (le serveur le refuse aussi).
   const fige = (p: Grille["personnes"][number], j: string) =>
@@ -113,7 +122,11 @@ export function JoursTravailles() {
         Le motif ne change pas la paie : au prorata, chaque A ou ½ retire, congé compris. Un congé payé se marque P.
       </p>
       {avis && <p className="text-sm text-red-600" role="status">{avis}</p>}
-      {g.personnes.length === 0 ? (
+      {erreur ? (
+        <EchecLecture quoi="Les jours de ce mois" erreur={erreur} onReessayer={charger} />
+      ) : !g ? (
+        <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+      ) : g.personnes.length === 0 ? (
         <p className="text-sm text-muted-foreground">Personne dans ce mois.</p>
       ) : (
         <div className="overflow-x-auto border border-border rounded-lg">

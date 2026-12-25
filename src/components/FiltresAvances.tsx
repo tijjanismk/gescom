@@ -6,6 +6,7 @@ import { peut } from "@/lib/droits";
 import { X, RotateCcw, ChevronDown, ChevronUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/MoneyInput";
 import { Label } from "@/components/ui/label";
 import {
   Select, SelectContent, SelectItem,
@@ -263,13 +264,13 @@ export function FiltresAvances({ filtres, onChange, cote, suiviLivraison }: Filt
             <div>
               <Label className="text-xs mb-1 block">Montant (F)</Label>
               <div className="flex items-center gap-1.5">
-                <Input type="number" value={filtres.montant_min}
-                  onChange={e => set("montant_min", e.target.value)}
+                <MoneyInput value={filtres.montant_min}
+                  onChange={v => set("montant_min", v)}
                   placeholder="Min"
                   className="h-8 text-xs w-24" />
                 <span className="text-xs text-muted-foreground">—</span>
-                <Input type="number" value={filtres.montant_max}
-                  onChange={e => set("montant_max", e.target.value)}
+                <MoneyInput value={filtres.montant_max}
+                  onChange={v => set("montant_max", v)}
                   placeholder="Max"
                   className="h-8 text-xs w-24" />
               </div>

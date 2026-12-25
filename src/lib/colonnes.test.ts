@@ -80,6 +80,16 @@ test("les totaux de la saisie comptent la TVA, colonne cachée ou non", () => {
   assert.equal(sansTva.totalTtc, sansTva.totalNet, "sans TVA, le total est le net");
 });
 
+test("le total de la saisie est celui du papier : net + TVA, remise par ligne", () => {
+  // 2 000 à 15 F, remise globale 3 % : 29 100, pas 30 000 (14,55 arrondi à 15).
+  const t = totauxSaisie([{ quantite: 2000, prix_unitaire: 15 }], 3);
+  assert.deepEqual([t.remiseMontant, t.totalNet, t.totalTtc], [900, 29_100, 29_100]);
+  // Trois lignes de 30 F à 5 % : 2 F de remise chacune (1,5 arrondi), donc 6 et non 5.
+  const l = { quantite: 1, prix_unitaire: 30, taux_tva: 0.18 };
+  const u = totauxSaisie([l, l, l], 5);
+  assert.deepEqual([u.totalHt, u.remiseMontant, u.totalNet, u.totalTva, u.totalTtc], [90, 6, 84, 15, 99]);
+});
+
 test("la saisie compte ce que les colonnes cachées portent", () => {
   const lignes = [{ taux_tva: 0.18, remise_pct: 5 }, { taux_tva: 0.18, remise_pct: 0 }, { taux_tva: 0, remise_pct: 0 }];
   assert.deepEqual(alertesSaisie([], lignes), { tvaCachee: 2, remiseCachee: 1 });

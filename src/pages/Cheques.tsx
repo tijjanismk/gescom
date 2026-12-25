@@ -7,7 +7,7 @@
 // Cycle :  reçu → déposé → encaissé
 //                     ↘ rejeté  (le paiement est annulé, la créance rouvre)
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { appeler as invoke } from "@/lib/pont";
 import { message, confirm } from "@tauri-apps/plugin-dialog";
 import {
@@ -15,6 +15,8 @@ import {
   Landmark, CheckCircle2, XCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { EchecLecture } from "@/components/EchecLecture";
+import { creerTour } from "@/lib/reponse";
 import { Card, CardContent } from "@/components/ui/card";
 
 interface Cheque {
@@ -61,27 +63,29 @@ function Badge({ statut }: { statut: string }) {
 }
 
 export function Cheques() {
-  const [cheques, setCheques] = useState<Cheque[]>([]);
-  const [total, setTotal] = useState(0);
-  const [dormants, setDormants] = useState(0);
   const [filtre, setFiltre] = useState("tous");
-  const [chargement, setChargement] = useState(true);
+  // La liste lue, avec le filtre demandé : jamais celle d'un autre (H7).
+  const [lu, setLu] = useState<{
+    filtre: string; cheques: Cheque[]; total_en_attente: number; nb_dormants: number;
+  } | null>(null);
+  const cheques = lu?.filtre === filtre ? lu.cheques : null;
+  const dormants = lu?.nb_dormants ?? 0;
+  const [erreur, setErreur] = useState<string | null>(null);
+  const tour = useRef(creerTour()).current;
 
   const charger = useCallback(async () => {
-    setChargement(true);
+    const estLaDerniere = tour();
+    setErreur(null);
     try {
       const r = await invoke<{
         cheques: Cheque[]; total_en_attente: number; nb_dormants: number;
       }>("lire_cheques", { statut: filtre });
-      setCheques(r.cheques);
-      setTotal(r.total_en_attente);
-      setDormants(r.nb_dormants);
+      if (estLaDerniere()) setLu({ ...r, filtre });
     } catch (e) {
       console.error("Erreur chèques :", e);
-    } finally {
-      setChargement(false);
+      if (estLaDerniere()) { setLu(null); setErreur(String(e)); }
     }
-  }, [filtre]);
+  }, [filtre, tour]);
 
   useEffect(() => { charger(); }, [charger]);
 
@@ -111,14 +115,6 @@ export function Cheques() {
     }
   }
 
-  if (chargement && cheques.length === 0) {
-    return (
-      <div className="flex-1 flex items-center justify-center">
-        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-      </div>
-    );
-  }
-
   return (
     <div className="flex-1 overflow-auto p-6">
 
@@ -139,7 +135,7 @@ export function Cheques() {
             <p className="text-xs text-muted-foreground flex items-center gap-1">
               <Landmark className="h-3 w-3" /> En attente d'encaissement
             </p>
-            <p className="text-2xl font-bold mt-1">{fmt(total)}</p>
+            <p className="text-2xl font-bold mt-1">{lu ? fmt(lu.total_en_attente) : "—"}</p>
             <p className="text-xs text-muted-foreground mt-1">
               Cet argent n'est pas dans le tiroir et n'entre pas dans le
               rapprochement de caisse.
@@ -153,7 +149,7 @@ export function Cheques() {
               <Clock className="h-3 w-3" /> Non déposés depuis 15 jours
             </p>
             <p className={`text-2xl font-bold mt-1 ${
-              dormants > 0 ? "text-orange-800" : ""}`}>{dormants}</p>
+              dormants > 0 ? "text-orange-800" : ""}`}>{lu ? dormants : "—"}</p>
             <p className="text-xs text-muted-foreground mt-1">
               Un chèque gardé trop longtemps perd sa valeur de recours.
             </p>
@@ -175,7 +171,13 @@ export function Cheques() {
       </div>
 
       {/* ── Liste ── */}
-      {cheques.length === 0 ? (
+      {erreur ? (
+        <EchecLecture quoi="Les chèques" erreur={erreur} onReessayer={charger} />
+      ) : !cheques ? (
+        <div className="flex justify-center py-8">
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+        </div>
+      ) : cheques.length === 0 ? (
         <p className="text-sm text-muted-foreground py-8 text-center">
           Aucun chèque {filtre !== "tous" && "dans cet état"}.
         </p>

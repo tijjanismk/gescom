@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DEPOT_ACTIF } from "@/App";
 import { Input } from "@/components/ui/input";
+import { MoneyInput, parseMontant } from "@/components/MoneyInput";
 import { Label } from "@/components/ui/label";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
@@ -97,7 +98,7 @@ function ModalEntreeStock({
         // d'envoyer, sinon 10 sacs deviendraient 10 kilos.
         quantite: parseFloat(quantite) * facteurChoisi,
         prixAchat: prixAchat
-          ? Math.round(parseInt(prixAchat) / facteurChoisi)
+          ? Math.round(parseMontant(prixAchat) / facteurChoisi)
           : null,
         fournisseurId: fournisseurId && fournisseurId !== "aucun" ? fournisseurId : null,
       });
@@ -164,8 +165,7 @@ function ModalEntreeStock({
             <Label>Prix d'achat (F/{libelleChoisi})
               <span className="text-muted-foreground text-xs ml-1">optionnel</span>
             </Label>
-            <Input type="number" value={prixAchat}
-              onChange={e => setPrixAchat(e.target.value)}
+            <MoneyInput value={prixAchat} onChange={setPrixAchat}
               placeholder="Prix unitaire" className="mt-1" />
           </div>
           <div>

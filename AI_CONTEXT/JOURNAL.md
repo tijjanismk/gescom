@@ -3676,3 +3676,11 @@ Branche `correctif/lot-6-html`, partie du lot 5.
 - Vu dans un navigateur : la console avec un poste piégé, ses deux boutons,
   un script ajouté de force (bloqué), un ticket piégé, une facture normale.
 - **Pas vu** : une impression dans la vraie fenêtre.
+
+## 25/12/2026 — le lot 7 : l'écran (D66)
+
+Fait dans une session à part, relu et revérifié par la session parent.
+Dix défauts de l'écran fermés, vus dans le navigateur sur un faux
+serveur. Vérifier : `node --test src/lib/*.test.ts`. **Pas vu** : la vraie
+fenêtre, le vrai serveur, et au navigateur les retours, la nouvelle pièce,
+les filtres des Pièces, l'entrée de stock et les plafonds.

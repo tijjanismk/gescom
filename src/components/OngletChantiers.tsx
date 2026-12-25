@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput, parseMontant } from "@/components/MoneyInput";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -229,8 +230,8 @@ export function OngletDettes() {
 
   async function handleRegler() {
     if (!fournisseurActif || !montant) return;
-    const val = parseInt(montant);
-    if (isNaN(val) || val <= 0) return;
+    const val = parseMontant(montant);
+    if (val <= 0) return;
     setEnCours(true);
     try {
       await invoke("regler_dette_fournisseur", {
@@ -320,8 +321,7 @@ export function OngletDettes() {
             </div>
             <div>
               <Label>Montant (F)</Label>
-              <Input type="number" value={montant}
-                onChange={e => setMontant(e.target.value)}
+              <MoneyInput value={montant} onChange={setMontant}
                 className="mt-1" autoFocus />
             </div>
             <div>
@@ -392,7 +392,7 @@ export function OngletIrrecouvrable() {
 
   async function handleRecouvrer() {
     if (!recouvrement) return;
-    const montant = Number(String(montantRec).replace(/\s/g, "")) || 0;
+    const montant = parseMontant(montantRec);
     if (montant <= 0) {
       await message("Saisir le montant reçu.", { title: "Règlement exceptionnel", kind: "warning" });
       return;
@@ -553,8 +553,8 @@ export function OngletIrrecouvrable() {
               </div>
               <div>
                 <Label className="text-xs mb-1.5 block">Montant reçu (F)</Label>
-                <Input value={montantRec} onChange={e => setMontantRec(e.target.value)}
-                  inputMode="numeric" className="h-9" autoFocus />
+                <MoneyInput value={montantRec} onChange={setMontantRec}
+                  className="h-9" autoFocus />
               </div>
               <div>
                 <Label className="text-xs mb-1.5 block">Mode</Label>

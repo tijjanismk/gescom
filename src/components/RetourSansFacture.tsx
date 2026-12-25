@@ -13,6 +13,7 @@
 
 import { useEffect, useState } from "react";
 import { appeler as invoke } from "@/lib/pont";
+import { reponsePerdue } from "@/lib/reponse";
 import { message } from "@tauri-apps/plugin-dialog";
 import { Loader2, PackageMinus, Search } from "lucide-react";
 
@@ -100,27 +101,42 @@ export function RetourSansFacture({ onTermine }: { onTermine: () => void }) {
         motif: motif.trim() || null,
         utilisateurRole: UTILISATEUR_ACTIF?.role ?? "employe",
       });
+    } catch (e) {
+      setEnvoi(false);
+      await message(
+        reponsePerdue(e)
+          ? `${e}\n\nLe retour est peut-être déjà enregistré : regarder le stock de l'article avant de recommencer.`
+          : String(e),
+        { title: reponsePerdue(e) ? "Réponse perdue" : "Retour refusé", kind: "error" });
+      return;
+    }
+
+    // Le retour est écrit : plus rien ne dit qu'il a échoué (E1).
+    setQuantite("");
+    setMotif("");
+    setArticleId("");
+    try {
       await message(
         `${q} ${article.unite_base} de « ${article.nom} » sortis du stock.\n\n`
         + "Aucun avoir n'a été créé : cette marchandise n'avait pas été "
         + "facturée, il n'y a donc rien à déduire d'une dette.",
         { title: "Retour enregistré", kind: "info" },
       );
-      setQuantite("");
-      setMotif("");
-      setArticleId("");
       // Recharger le stock : la ligne qu'on vient de rendre a changé.
       const maj = await invoke<ArticleStock[]>("lire_articles_avec_unites", {
         role: UTILISATEUR_ACTIF?.role ?? "employe",
         depotId,
       });
       setArticles(maj);
-      onTermine();
     } catch (e) {
-      await message(String(e), { title: "Retour refusé", kind: "error" });
+      // Un stock d'avant le retour ferait rendre deux fois.
+      setArticles([]);
+      await message(`Le retour est enregistré, mais le stock n'a pas pu se relire.\n${e}`,
+        { title: "Stock à relire", kind: "warning" });
     } finally {
       setEnvoi(false);
     }
+    onTermine();
   }
 
   return (
