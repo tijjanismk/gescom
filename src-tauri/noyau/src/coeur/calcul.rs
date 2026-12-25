@@ -327,6 +327,115 @@ pub fn peut_regler(statut_vente: &str) -> Result<(), String> {
     }
 }
 
+/// Le mot écrit en base pour ce statut.
+pub fn libelle_statut_vente(statut: &StatutVente) -> &'static str {
+    match statut {
+        StatutVente::Payee => "payee",
+        StatutVente::PartiellementPayee => "partiellement_payee",
+        StatutVente::CreanceOuverte => "creance_ouverte",
+    }
+}
+
+/// Ce que le client doit encore sur cette vente — LA définition d'une
+/// créance (I4). Une vente annulée ou irrécouvrable n'en est pas une,
+/// quel que soit son reste ; un résidu de `SEUIL_SOLDE` non plus (D41).
+///
+/// Se juge vente par vente, puis s'additionne : le trop-perçu de l'une ne
+/// paie pas l'autre.
+pub fn creance(statut: &str, total: i64, montant_paye: i64) -> i64 {
+    match statut {
+        "creance_ouverte" | "partiellement_payee" => reste_exigible(total, montant_paye),
+        _ => 0,
+    }
+}
+
+/// Une ligne de facture qui vaut `montant`, écrite en prix unitaires
+/// ENTIERS : `(quantité, prix)`, une part ou deux (A9).
+///
+/// 2 000 vis pour 29 100 F font 14,55 F l'une : aucun prix entier ne
+/// convient, 15 F réclamaient 900 F de trop. 1 100 à 15 F et 900 à 14 F
+/// tombent juste, au franc, pour toute quantité — au poids aussi.
+///
+/// Les lectures font `CAST(SUM(prix × quantité))`, et SQLite tronque :
+/// 56,999… y ferait 56. Quand un produit n'est pas un nombre entier de
+/// francs, la quantité est donc relevée de `MARGE` (un millionième de
+/// franc) : assez pour couvrir l'arrondi des flottants dans n'importe
+/// quel ordre d'addition, trop peu pour se voir sur une quantité.
+pub fn parts_au_franc(montant: i64, quantite: f64) -> Vec<(f64, i64)> {
+    const MARGE: f64 = 1e-6;
+    let cible = montant as f64;
+    if quantite <= 0.0 {
+        return vec![(quantite, montant)];
+    }
+    let rond = (cible / quantite).round();
+    if rond * quantite == cible {
+        return vec![(quantite, rond as i64)];
+    }
+    // A un millionieme d'unite pres, c'est la meme quantite : pas de part
+    // de « 0,0001 kg » pour une fraction de franc.
+    if rond > 0.0 && (cible / rond - quantite).abs() <= 1e-6 {
+        return vec![((cible + MARGE) / rond, rond as i64)];
+    }
+    let bas = (cible / quantite).floor();
+    let hautes = cible - bas * quantite;
+    let basses = quantite - hautes;
+    let entier = |x: f64| x.fract() == 0.0;
+    let justes = entier(hautes * (bas + 1.0)) && entier(basses * bas) && hautes * (bas + 1.0) + basses * bas == cible;
+    let hautes = if justes { hautes } else { hautes + MARGE / (bas + 1.0) };
+    vec![(hautes, bas as i64 + 1), (basses, bas as i64)]
+}
+
+#[cfg(test)]
+mod tests_lot8 {
+    use super::*;
+
+    #[test]
+    fn une_creance_est_une_vente_ouverte_qui_doit_encore() {
+        assert_eq!(creance("creance_ouverte", 10_000, 0), 10_000);
+        assert_eq!(creance("partiellement_payee", 10_000, 4_000), 6_000);
+        for close in ["annulee", "irrecouvrable", "payee"] {
+            assert_eq!(creance(close, 10_000, 0), 0, "{close}");
+        }
+        assert_eq!(creance("partiellement_payee", 10_000, 9_996), 0, "un résidu");
+        assert_eq!(creance("partiellement_payee", 10_000, 12_000), 0, "un trop-perçu");
+    }
+
+    #[test]
+    fn deux_mille_vis_a_vingt_neuf_mille_cent() {
+        assert_eq!(parts_au_franc(29_100, 2000.0), vec![(1100.0, 15), (900.0, 14)]);
+        // Le prix entier convient : une seule part, comme avant.
+        assert_eq!(parts_au_franc(30_000, 2000.0), vec![(2000.0, 15)]);
+        assert_eq!(parts_au_franc(1_013, 1.5), vec![(0.5, 676), (1.0, 675)]);
+        // Un tiers de kilo a 3 000 F : une part, pas deux.
+        assert_eq!(parts_au_franc(1_000, 0.3333333).len(), 1);
+        assert_eq!(parts_au_franc(0, 3.0), vec![(3.0, 0)]);
+        // Moins d'un franc l'unite.
+        assert_eq!(parts_au_franc(100, 2000.0), vec![(100.0, 1), (1900.0, 0)]);
+    }
+
+    #[test]
+    fn la_somme_des_parts_vaut_le_montant_quelle_que_soit_la_quantite() {
+        // Des quantites a sept decimales aussi : rien n'y boucle.
+        for q in [
+            0.001, 0.07, 0.333, 0.3333333, 0.57, 0.7, 1.0, 1.3333333, 1.5, 1.9999999, 2.0000001, 3.0, 7.0, 12.75, 19.99, 2000.0,
+            123_456.0,
+        ] {
+            for montant in [1, 7, 57, 99, 100, 101, 1_013, 29_100, 34_338, 9_999_999] {
+                let parts = parts_au_franc(montant, q);
+                let somme: f64 = parts.iter().map(|(q, p)| *p as f64 * q).sum();
+                assert_eq!(somme as i64, montant, "tronqué : {montant} pour {q} : {parts:?}");
+                assert_eq!(somme.round() as i64, montant, "arrondi : {montant} pour {q}");
+                let quantite: f64 = parts.iter().map(|p| p.0).sum();
+                assert!((quantite - q).abs() <= 1.1e-6, "{montant} pour {q} : {parts:?}");
+                // Dans l'autre ordre aussi.
+                let envers: f64 = parts.iter().rev().map(|(q, p)| *p as f64 * q).sum();
+                assert_eq!(envers as i64, montant, "{montant} pour {q}");
+                assert!(parts.iter().all(|p| p.0 > 0.0), "{montant} pour {q} : {parts:?}");
+            }
+        }
+    }
+}
+
 /// Le statut d'une vente irrécouvrable après un règlement exceptionnel :
 /// `payee` si tout est rentré, sinon elle RESTE irrécouvrable — le
 /// reste est toujours sorti des comptes, et un autre règlement

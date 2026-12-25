@@ -17,11 +17,11 @@ type VenteDuMois = (String, i64, i64, i64);
 /// Par mois : `ca` net des retours du mois, `nb_ventes`, `encaisse`
 /// (l'argent reellement recu sur les ventes du mois), `retours` (ce qui
 /// a ete deduit) et `creances` (ce qui reste du sur les ventes du mois,
-/// vente par vente via `reste_exigible`, D41). `ca - encaisse` ne dit
+/// vente par vente via `creances::ouvertes`, D41, I4). `ca - encaisse` ne dit
 /// plus la creance des qu'un retour a eu lieu : l'ecran lit `creances`.
 /// Un mois de retours sans vente a sa ligne, son chiffre negatif.
-fn mois_du_rapport(ventes: Vec<VenteDuMois>, retours: Vec<(String, i64)>) -> Vec<serde_json::Value> {
-    use crate::coeur::calcul::{ca_net, encaisse, reste_exigible};
+fn mois_du_rapport(ventes: Vec<VenteDuMois>, retours: Vec<(String, i64)>, creances: &[crate::creances::Creance]) -> Vec<serde_json::Value> {
+    use crate::coeur::calcul::{ca_net, encaisse};
     // (brut, nb, encaisse, creances, retours) par mois, dans l'ordre.
     let mut par_mois: std::collections::BTreeMap<String, (i64, i64, i64, i64, i64)> =
         std::collections::BTreeMap::new();
@@ -30,7 +30,12 @@ fn mois_du_rapport(ventes: Vec<VenteDuMois>, retours: Vec<(String, i64)>) -> Vec
         m.0 += total;
         m.1 += 1;
         m.2 += encaisse(paye, eteint);
-        m.3 += reste_exigible(total, paye);
+    }
+    for c in creances {
+        // Les ventes des mois lus, pas les creances plus anciennes.
+        if let Some(m) = c.date_vente.get(..7).and_then(|mois| par_mois.get_mut(mois)) {
+            m.3 += c.reste;
+        }
     }
     for (mois, montant) in retours {
         par_mois.entry(mois).or_default().4 += montant;
@@ -102,7 +107,8 @@ pub fn lire_rapport_ca_mensuel(
         }).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
         v
     };
-    let x = mois_du_rapport(ventes, retours);
+    let creances: Vec<_> = crate::creances::ouvertes(conn)?.into_iter().filter(|c| c.date_vente.as_str() >= depuis_jour.as_str()).collect();
+    let x = mois_du_rapport(ventes, retours, &creances);
     // Gescom Equipe : le cout des salaires du mois, a cote du CA.
     let depuis = depuis_jour[..7].to_string();
     let salaires: std::collections::HashMap<String, i64> = conn
@@ -125,6 +131,19 @@ pub fn lire_rapport_ca_mensuel(
 //  Top clients sur une période
 // =====================================================================
 
+/// Pose sur chaque client ce qu'il doit encore sur les ventes de la
+/// periode (I4 : annulees et irrecouvrables exclues).
+fn clients_du_palmares(
+    mut lignes: Vec<(serde_json::Value, i64, i64)>,
+    creances: &[crate::creances::Creance],
+) -> Vec<(serde_json::Value, i64, i64)> {
+    let dus = crate::creances::par_client(creances);
+    for (c, _, _) in lignes.iter_mut() {
+        c["creances"] = c["id"].as_str().and_then(|id| dus.get(id)).copied().unwrap_or(0).into();
+    }
+    lignes
+}
+
 pub fn lire_rapport_top_clients(
     conn: &rusqlite::Connection,
     date_debut: String,
@@ -142,12 +161,6 @@ pub fn lire_rapport_top_clients(
                    FROM ligne_vente WHERE vente_id = v.id)
                 ), 0) AS INTEGER) as ca,
                 COUNT(v.id) as nb_ventes,
-                CAST(COALESCE(SUM(
-                  (SELECT COALESCE(SUM(prix_pratique * quantite), 0)
-                   FROM ligne_vente WHERE vente_id = v.id) -
-                  (SELECT COALESCE(SUM(montant), 0)
-                   FROM paiement WHERE vente_id = v.id)
-                ), 0) AS INTEGER) as creances,
                 CAST(COALESCE((SELECT SUM(rt.montant_credit) FROM retour rt
                                JOIN vente vr ON vr.id = rt.vente_id
                                WHERE vr.client_id = c.id
@@ -170,10 +183,11 @@ pub fn lire_rapport_top_clients(
             "nom":       row.get::<_,String>(2)?,
             "telephone": row.get::<_,Option<String>>(3)?,
             "nb_ventes": row.get::<_,i64>(5)?,
-            "creances":  row.get::<_,i64>(6)?,
-        }), row.get::<_,i64>(4)?, row.get::<_,i64>(7)?))
+        }), row.get::<_,i64>(4)?, row.get::<_,i64>(6)?))
     ).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
-    Ok(crate::tableau_bord::classer_par_ca_net(x, lim.max(0) as usize))
+    let mut creances = crate::creances::ouvertes(conn)?;
+    creances.retain(|c| c.entre(&date_debut, &date_fin));
+    Ok(crate::tableau_bord::classer_par_ca_net(clients_du_palmares(x, &creances), lim.max(0) as usize))
 }
 
 // =====================================================================
@@ -189,14 +203,16 @@ pub fn lire_rapport_top_articles(
     let lim = limite.unwrap_or(20);
 
     // Les retours de la periode, par article rendu : montant, quantite,
-    // et le cout d'achat de ce qui revient — la marge est nette aussi.
+    // et le cout d'achat de ce qui revient — la marge est nette aussi. Le
+    // prix d'achat est celui de l'unite de BASE : un sac de 50 kg coute 50
+    // fois ce prix, et compte 50 dans la quantite (D3).
     let mut stmt = conn.prepare(
         "SELECT a.id, a.nom, a.unite_base,
                 CAST(COALESCE(SUM(lv.prix_pratique * lv.quantite), 0) AS INTEGER) as ca,
-                COALESCE(SUM(lv.quantite), 0) as qte_vendue,
+                COALESCE(SUM(lv.quantite * COALESCE(u.facteur, 1.0)), 0) as qte_vendue,
                 COUNT(DISTINCT lv.vente_id) as nb_ventes,
                 CAST(COALESCE(SUM(
-                  (COALESCE(a.dernier_prix_achat, 0) * lv.quantite)
+                  (COALESCE(a.dernier_prix_achat, 0) * lv.quantite * COALESCE(u.facteur, 1.0))
                 ), 0) AS INTEGER) as cout_achat,
                 CAST(COALESCE((SELECT SUM(rt.montant_credit) FROM retour rt
                                JOIN vente vr ON vr.id = rt.vente_id
@@ -204,8 +220,9 @@ pub fn lire_rapport_top_articles(
                                  AND rt.date_retour BETWEEN ?1 AND ?2
                                  AND vr.statut != 'annulee'
                                  AND rt.mode_resolution <> ?3), 0) AS INTEGER),
-                CAST(COALESCE((SELECT SUM(rt.quantite) FROM retour rt
+                CAST(COALESCE((SELECT SUM(rt.quantite * COALESCE(ur.facteur, 1.0)) FROM retour rt
                                JOIN vente vr ON vr.id = rt.vente_id
+                               LEFT JOIN unite_vente ur ON ur.id = rt.unite_vente_id
                                WHERE rt.article_id = a.id
                                  AND rt.date_retour BETWEEN ?1 AND ?2
                                  AND vr.statut != 'annulee'
@@ -214,6 +231,7 @@ pub fn lire_rapport_top_articles(
          FROM ligne_vente lv
          JOIN article a ON a.id = lv.article_id
          JOIN vente v ON v.id = lv.vente_id
+         LEFT JOIN unite_vente u ON u.id = lv.unite_vente_id
          WHERE v.date_vente BETWEEN ?1 AND ?2
            AND v.statut != 'annulee'
          GROUP BY a.id"
@@ -233,8 +251,8 @@ pub fn lire_rapport_top_articles(
     Ok(crate::tableau_bord::classer_par_ca_net(x, lim.max(0) as usize))
 }
 
-/// Une ligne du top articles, nette des retours de la periode : la
-/// quantite rendue se retire de la vendue, et la marge retire aussi le
+/// Une ligne du top articles, nette des retours de la periode, quantites
+/// dans l'unite de base : la quantite rendue se retire de la vendue, et la marge retire aussi le
 /// cout d'achat de ce qui est revenu en stock. Rend (ligne, brut,
 /// retours) pour `classer_par_ca_net`, qui pose le `ca` net.
 #[allow(clippy::too_many_arguments)]
@@ -274,41 +292,24 @@ fn article_du_rapport(
 pub fn lire_rapport_creances(
     conn: &rusqlite::Connection,
 ) -> Result<serde_json::Value, String> {
+    Ok(par_anciennete(&crate::creances::ouvertes(conn)?))
+}
 
-    // Tranches : <30j, 30-60j, 60-90j, >90j
-    let tranches = vec![
-        ("moins_30j", 0i64, 30i64),
-        ("tranche_30_60", 30, 60),
-        ("tranche_60_90", 60, 90),
-        ("plus_90j", 90, 99999),
-    ];
-
+/// Tranches : <30j, 30-60j, 60-90j, >90j — rangees en Rust.
+fn par_anciennete(creances: &[crate::creances::Creance]) -> serde_json::Value {
+    let tranches = [("moins_30j", i64::MIN, 30i64), ("tranche_30_60", 30, 60), ("tranche_60_90", 60, 90), ("plus_90j", 90, i64::MAX)];
     let mut result = serde_json::json!({});
-
-    for (cle, min_j, max_j) in &tranches {
-        let (montant, nb): (i64, i64) = conn.query_row(
-            &format!(
-                "SELECT
-                    CAST(COALESCE(SUM(
-                      (SELECT COALESCE(SUM(prix_pratique * quantite), 0)
-                       FROM ligne_vente WHERE vente_id = v.id) -
-                      (SELECT COALESCE(SUM(montant), 0) FROM paiement WHERE vente_id = v.id)
-                    ), 0) AS INTEGER),
-                    COUNT(*)
-                 FROM vente v
-                 WHERE v.statut IN ('creance_ouverte','partiellement_payee')
-                   AND CAST(julianday('now') - julianday(v.date_vente) AS INTEGER) >= {}
-                   AND CAST(julianday('now') - julianday(v.date_vente) AS INTEGER) < {}",
-                min_j, max_j
-            ),
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        ).unwrap_or((0, 0));
-
+    for (cle, min_j, max_j) in tranches {
+        let (montant, nb) = creances
+            .iter()
+            .filter(|c| {
+                let j = crate::utils::jours_depuis(&c.date_vente);
+                j >= min_j && j < max_j
+            })
+            .fold((0i64, 0i64), |(m, n), c| (m + c.reste, n + 1));
         result[cle] = serde_json::json!({"montant": montant, "nb": nb});
     }
-
-    Ok(result)
+    result
 }
 
 // =====================================================================
@@ -323,34 +324,45 @@ pub fn lire_rapport_stock(
         "SELECT a.nom, a.unite_base,
                 COALESCE(sd.quantite, 0) as quantite,
                 COALESCE(a.dernier_prix_achat, 0) as prix_achat,
-                CAST(COALESCE(sd.quantite, 0) *
-                     COALESCE(a.dernier_prix_achat, 0) AS INTEGER) as valeur_stock,
                 d.nom as depot_nom,
                 a.seuil_alerte
          FROM article a
          JOIN stock_depot sd ON sd.article_id = a.id
          JOIN depot d ON d.id = sd.depot_id
-         WHERE a.actif = 1 AND a.gere_en_stock = 1
-         ORDER BY valeur_stock DESC, a.nom"
+         WHERE a.actif = 1 AND a.gere_en_stock = 1 AND d.actif = 1
+         ORDER BY a.nom"
     ).map_err(|e| e.to_string())?;
 
     let x = stmt.query_map([], |row| {
-        let qte: f64 = row.get(2)?;
-        Ok(serde_json::json!({
-            "nom":          row.get::<_,String>(0)?,
-            "unite":        row.get::<_,String>(1)?,
-            "quantite":     qte,
-            "prix_achat":   row.get::<_,i64>(3)?,
-            "valeur_stock": row.get::<_,i64>(4)?,
-            "depot":        row.get::<_,String>(5)?,
+        Ok(ligne_de_stock(
+            row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?,
             // D45 : le seuil de l'article, sinon le defaut.
-            "statut": crate::coeur::stock::statut_stock(
-                qte,
-                row.get::<_, Option<f64>>(6)?.unwrap_or(crate::coeur::stock::SEUIL_ALERTE_DEFAUT),
-            ),
-        }))
+            row.get::<_, Option<f64>>(5)?.unwrap_or(crate::coeur::stock::SEUIL_ALERTE_DEFAUT),
+        ))
     }).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
-    Ok(x)
+    Ok(par_valeur(x))
+}
+
+/// Une ligne du rapport de stock : un article dans un magasin, valorise
+/// par `coeur::stock::valeur` (I7) — un negatif vaut 0 et se signale.
+fn ligne_de_stock(nom: String, unite: String, quantite: f64, prix_achat: i64, depot: String, seuil: f64) -> serde_json::Value {
+    use crate::coeur::stock::{en_negatif, statut_stock, valeur};
+    serde_json::json!({
+        "nom":          nom,
+        "unite":        unite,
+        "quantite":     quantite,
+        "prix_achat":   prix_achat,
+        "valeur_stock": valeur(quantite, prix_achat),
+        "en_negatif":   en_negatif(quantite),
+        "depot":        depot,
+        "statut":       statut_stock(quantite, seuil),
+    })
+}
+
+/// La plus grosse valeur d'abord ; a valeur egale, l'ordre des noms.
+fn par_valeur(mut lignes: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
+    lignes.sort_by_key(|l| std::cmp::Reverse(l["valeur_stock"].as_i64()));
+    lignes
 }
 
 // =====================================================================
@@ -569,7 +581,8 @@ pub fn lire_rapport_ca_mensuel_sur_base(
             |r| Ok((r.get::<String>(0)?, r.get::<i64>(1)?)),
         )
         .map_err(|e| e.0)?;
-    let mois = mois_du_rapport(ventes, retours);
+    let creances: Vec<_> = crate::creances::ouvertes_sur(base)?.into_iter().filter(|c| c.date_vente.as_str() >= depuis.as_str()).collect();
+    let mois = mois_du_rapport(ventes, retours, &creances);
     // Gescom Equipe : le cout des salaires du mois, a cote du CA.
     let salaires = crate::paie::salaires_par_mois_sur(base, &depuis[..7])?;
     Ok(crate::coeur::paie::avec_salaires(mois, &salaires))
@@ -592,12 +605,6 @@ pub fn lire_rapport_top_clients_sur_base(
                        FROM ligne_vente WHERE vente_id = v.id)
                     ), 0) AS BIGINT) AS ca,
                     COUNT(v.id),
-                    CAST(COALESCE(SUM(
-                      (SELECT COALESCE(SUM(prix_pratique * quantite), 0)
-                       FROM ligne_vente WHERE vente_id = v.id) -
-                      (SELECT COALESCE(SUM(montant), 0)
-                       FROM paiement WHERE vente_id = v.id)
-                    ), 0) AS BIGINT),
                     CAST(COALESCE((SELECT SUM(rt.montant_credit) FROM retour rt
                                    JOIN vente vr ON vr.id = rt.vente_id
                                    WHERE vr.client_id = c.id
@@ -612,7 +619,7 @@ pub fn lire_rapport_top_clients_sur_base(
                AND c.est_generique = 0
                AND v.dossier_id = ?4
              GROUP BY c.id, c.code, c.nom, c.telephone",
-            &parametres![date_debut, date_fin, crate::coeur::calcul::RETOUR_HORS_CA, dossier],
+            &parametres![date_debut.clone(), date_fin.clone(), crate::coeur::calcul::RETOUR_HORS_CA, dossier],
             |r| {
                 Ok((
                     serde_json::json!({
@@ -621,15 +628,16 @@ pub fn lire_rapport_top_clients_sur_base(
                         "nom":       r.get::<String>(2)?,
                         "telephone": r.get::<Option<String>>(3)?,
                         "nb_ventes": r.get::<i64>(5)?,
-                        "creances":  r.get::<i64>(6)?,
                     }),
                     r.get::<i64>(4)?,
-                    r.get::<i64>(7)?,
+                    r.get::<i64>(6)?,
                 ))
             },
         )
         .map_err(|e| e.0)?;
-    Ok(crate::tableau_bord::classer_par_ca_net(lignes, limite.unwrap_or(20).max(0) as usize))
+    let mut creances = crate::creances::ouvertes_sur(base)?;
+    creances.retain(|c| c.entre(&date_debut, &date_fin));
+    Ok(crate::tableau_bord::classer_par_ca_net(clients_du_palmares(lignes, &creances), limite.unwrap_or(20).max(0) as usize))
 }
 
 pub fn lire_rapport_top_articles_sur_base(
@@ -645,9 +653,9 @@ pub fn lire_rapport_top_articles_sur_base(
         .lire_plusieurs(
             "SELECT a.id, a.nom, a.unite_base,
                     CAST(COALESCE(SUM(lv.prix_pratique * lv.quantite), 0) AS BIGINT) AS ca,
-                    CAST(COALESCE(SUM(lv.quantite), 0) AS DOUBLE PRECISION),
+                    CAST(COALESCE(SUM(lv.quantite * COALESCE(u.facteur, 1.0)), 0) AS DOUBLE PRECISION),
                     COUNT(DISTINCT lv.vente_id),
-                    CAST(COALESCE(SUM(COALESCE(a.dernier_prix_achat, 0) * lv.quantite), 0) AS BIGINT),
+                    CAST(COALESCE(SUM(COALESCE(a.dernier_prix_achat, 0) * lv.quantite * COALESCE(u.facteur, 1.0)), 0) AS BIGINT),
                     CAST(COALESCE((SELECT SUM(rt.montant_credit) FROM retour rt
                                    JOIN vente vr ON vr.id = rt.vente_id
                                    WHERE rt.article_id = a.id
@@ -655,8 +663,9 @@ pub fn lire_rapport_top_articles_sur_base(
                                      AND vr.statut != 'annulee'
                                      AND rt.mode_resolution <> ?3
                                      AND rt.dossier_id = ?4), 0) AS BIGINT),
-                    CAST(COALESCE((SELECT SUM(rt.quantite) FROM retour rt
+                    CAST(COALESCE((SELECT SUM(rt.quantite * COALESCE(ur.facteur, 1.0)) FROM retour rt
                                    JOIN vente vr ON vr.id = rt.vente_id
+                                   LEFT JOIN unite_vente ur ON ur.id = rt.unite_vente_id
                                    WHERE rt.article_id = a.id
                                      AND rt.date_retour BETWEEN ?1 AND ?2
                                      AND vr.statut != 'annulee'
@@ -666,6 +675,7 @@ pub fn lire_rapport_top_articles_sur_base(
              FROM ligne_vente lv
              JOIN article a ON a.id = lv.article_id
              JOIN vente v ON v.id = lv.vente_id
+             LEFT JOIN unite_vente u ON u.id = lv.unite_vente_id
              WHERE v.date_vente BETWEEN ?1 AND ?2
                AND v.statut != 'annulee'
                AND v.dossier_id = ?4
@@ -685,37 +695,7 @@ pub fn lire_rapport_top_articles_sur_base(
 }
 
 pub fn lire_rapport_creances_sur_base(base: &mut Base) -> Result<serde_json::Value, String> {
-    let dossier = base.dossier().to_string();
-    let creances: Vec<(String, i64)> = base
-        .lire_plusieurs(
-            "SELECT v.date_vente,
-                    CAST(
-                      (SELECT COALESCE(SUM(prix_pratique * quantite), 0)
-                       FROM ligne_vente WHERE vente_id = v.id) -
-                      (SELECT COALESCE(SUM(montant), 0) FROM paiement WHERE vente_id = v.id)
-                    AS BIGINT)
-             FROM vente v
-             WHERE v.statut IN ('creance_ouverte','partiellement_payee')
-               AND v.dossier_id = ?1",
-            &parametres![dossier],
-            |r| Ok((r.get::<String>(0)?, r.get::<i64>(1)?)),
-        )
-        .map_err(|e| e.0)?;
-
-    // Tranches : <30j, 30-60j, 60-90j, >90j — rangees en Rust.
-    let tranches = [("moins_30j", 0i64, 30i64), ("tranche_30_60", 30, 60), ("tranche_60_90", 60, 90), ("plus_90j", 90, i64::MAX)];
-    let mut result = serde_json::json!({});
-    for (cle, min_j, max_j) in tranches {
-        let (montant, nb) = creances
-            .iter()
-            .filter(|(date, _)| {
-                let j = crate::utils::jours_depuis(date);
-                j >= min_j && j < max_j
-            })
-            .fold((0i64, 0i64), |(m, n), (_, reste)| (m + reste, n + 1));
-        result[cle] = serde_json::json!({"montant": montant, "nb": nb});
-    }
-    Ok(result)
+    Ok(par_anciennete(&crate::creances::ouvertes_sur(base)?))
 }
 
 pub fn lire_rapport_stock_sur_base(base: &mut Base) -> Result<Vec<serde_json::Value>, String> {
@@ -724,30 +704,28 @@ pub fn lire_rapport_stock_sur_base(base: &mut Base) -> Result<Vec<serde_json::Va
     base.lire_plusieurs(
         "SELECT a.nom, a.unite_base,
                 COALESCE(sd.quantite, 0),
-                COALESCE(a.dernier_prix_achat, 0),
-                CAST(COALESCE(sd.quantite, 0) * COALESCE(a.dernier_prix_achat, 0) AS BIGINT) AS valeur_stock,
+                CAST(COALESCE(a.dernier_prix_achat, 0) AS BIGINT),
                 d.nom,
                 a.seuil_alerte
          FROM article a
          JOIN stock_depot sd ON sd.article_id = a.id
          JOIN depot d ON d.id = sd.depot_id
-         WHERE a.actif = 1 AND a.gere_en_stock = 1 AND sd.dossier_id = ?1
-         ORDER BY valeur_stock DESC, a.nom",
+         WHERE a.actif = 1 AND a.gere_en_stock = 1 AND d.actif = 1 AND sd.dossier_id = ?1
+         ORDER BY a.nom",
         &parametres![dossier],
         |r| {
-            let qte: f64 = r.get::<f64>(2)?;
-            Ok(serde_json::json!({
-                "nom":          r.get::<String>(0)?,
-                "unite":        r.get::<String>(1)?,
-                "quantite":     qte,
-                "prix_achat":   r.get::<i64>(3)?,
-                "valeur_stock": r.get::<i64>(4)?,
-                "depot":        r.get::<String>(5)?,
+            Ok(ligne_de_stock(
+                r.get::<String>(0)?,
+                r.get::<String>(1)?,
+                r.get::<f64>(2)?,
+                r.get::<i64>(3)?,
+                r.get::<String>(4)?,
                 // D45 : le seuil de l'article, sinon celui du dossier.
-                "statut": crate::coeur::stock::statut_stock(qte, r.get::<Option<f64>>(6)?.unwrap_or(defaut)),
-            }))
+                r.get::<Option<f64>>(5)?.unwrap_or(defaut),
+            ))
         },
     )
+    .map(par_valeur)
     .map_err(|e| e.0)
 }
 

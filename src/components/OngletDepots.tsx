@@ -35,6 +35,8 @@ interface DepotDetail {
   // Unités encore présentes et unités manquantes (stock négatif) :
   // servent à prévenir avant une désactivation qui gèlerait le tout.
   unites_stock: number; unites_manque: number;
+  /** Articles en stock négatif : ils valent 0 F (D67). */
+  nb_negatifs: number;
 }
 interface ResumeDepot {
   depot_id: string; nom: string;
@@ -306,6 +308,11 @@ export function OngletDepots() {
               <div className="text-right min-w-[110px]">
                 <p className="text-xs text-muted-foreground">Valeur du stock</p>
                 <p className="text-sm font-semibold">{fmt(d.valeur_stock)}</p>
+                {d.nb_negatifs > 0 && (
+                  <p className="text-[10px] text-orange-800">
+                    {d.nb_negatifs} article{d.nb_negatifs > 1 ? "s" : ""} en négatif, compté{d.nb_negatifs > 1 ? "s" : ""} 0 F
+                  </p>
+                )}
               </div>
             )}
             <div className="flex items-center gap-1">

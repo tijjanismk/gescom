@@ -750,8 +750,11 @@ pub fn registre() -> Registre {
         exiger_antidatage_base(c.base, c.appelant, date_vente.as_deref())?;
         // Les plafonds de remise et de credit : dans le noyau, sur le prix
         // relu en base et le credit vraiment laisse (C1, C2).
-        argent::creer_vente_datee_sur_base(
+        // `cle` (E1) : l'uuid tire par l'ecran pour ce panier. Renvoyee, la
+        // meme vente revient, avec `deja_enregistree`.
+        argent::creer_vente_avec_cle_sur_base(
             c.base,
+            option_texte(&p, "cle"),
             texte(&p, "clientId").or_else(|_| texte(&p, "client_id"))?,
             texte(&p, "depotId").or_else(|_| texte(&p, "depot_id"))?,
             texte(&p, "modeReglement").or_else(|_| texte(&p, "mode_reglement"))?,

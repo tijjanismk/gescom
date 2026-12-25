@@ -131,7 +131,7 @@ fn ligne_impayee(client: String, date_vente: String, total: i64, tout_paye: i64,
         "total":      total,
         "rendu":      eteint,
         "paye":       crate::coeur::calcul::encaisse(tout_paye, eteint),
-        "reste":      total - tout_paye,
+        "reste":      crate::coeur::calcul::reste_exigible(total, tout_paye),
     })
 }
 
@@ -273,6 +273,8 @@ pub fn lire_journal_du_jour(
         Ok(ligne_impayee(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
     }).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
 
+    // Un residu (D41) n'est pas un impaye.
+    let impayes: Vec<_> = impayes.into_iter().filter(|i| i["reste"] != 0).collect();
     let total_impayes: i64 = impayes.iter()
         .filter_map(|i| i["reste"].as_i64()).sum();
 
@@ -699,6 +701,8 @@ pub fn lire_journal_du_jour_sur_base(
             },
         )
         .map_err(|e| e.0)?;
+    // Un residu (D41) n'est pas un impaye.
+    let impayes: Vec<_> = impayes.into_iter().filter(|i| i["reste"] != 0).collect();
     let total_impayes: i64 = impayes.iter().filter_map(|i| i["reste"].as_i64()).sum();
 
     // ---- 4. Entrees / achats marchandises

@@ -1592,9 +1592,11 @@ pub fn enregistrer_retour_groupe_sur_base(
     let somme = |f: fn(&LigneRendue) -> i64| rendues.iter().map(f).sum::<i64>();
     let part_especes = somme(|l| l.part_especes);
     // Le plafond de remboursement (C-3) se juge sur le GESTE : chaque
-    // article sous le plafond ne fait pas un remboursement permis.
-    if part_especes > 0 {
-        crate::plafonds::exiger_remboursement_sur(&mut tx, part_especes)?;
+    // article sous le plafond ne fait pas un remboursement permis. Et
+    // seulement sur l'argent qui sort (A11).
+    let sorties = crate::coeur::annulations::especes_sorties(&mode_resolution, part_especes);
+    if sorties > 0 {
+        crate::plafonds::exiger_remboursement_sur(&mut tx, sorties)?;
     }
     // D41 : une fois TOUT le geste ecrit — pas article par article, ou
     // un residu solde au premier serait eteint par le suivant.

@@ -2,6 +2,88 @@
 
 use crate::utils::maintenant_iso;
 
+/// Une vente que son client doit encore : ce que lisent le comptoir, le
+/// tableau de bord, les rapports et les relances (I4). Un seul endroit
+/// dit ce qu'est une creance — `coeur::calcul::creance` — et chaque ecran
+/// l'additionne a sa facon : par client, par mois, par anciennete.
+#[derive(Debug, Clone)]
+pub struct Creance {
+    pub client_id: String,
+    pub depot_id: String,
+    pub date_vente: String,
+    pub reste: i64,
+}
+
+impl Creance {
+    /// La vente est-elle dans la periode, comparee comme le `BETWEEN` des
+    /// rapports ?
+    pub fn entre(&self, du: &str, au: &str) -> bool {
+        crate::rapports::entre(&self.date_vente, du, au)
+    }
+    /// Son JOUR est-il entre ces deux jours, compris ?
+    pub fn jour_entre(&self, du: &str, au: &str) -> bool {
+        crate::rapports::entre(self.date_vente.get(..10).unwrap_or(&self.date_vente), du, au)
+    }
+}
+
+/// Les creances ouvertes, cote fenetre.
+pub fn ouvertes(conn: &rusqlite::Connection) -> Result<Vec<Creance>, String> {
+    let mut st = conn
+        .prepare(
+            "SELECT v.client_id, v.depot_id, v.date_vente, v.statut,
+                    CAST(COALESCE((SELECT SUM(prix_pratique * quantite) FROM ligne_vente WHERE vente_id = v.id), 0) AS INTEGER),
+                    CAST(COALESCE((SELECT SUM(montant) FROM paiement WHERE vente_id = v.id), 0) AS INTEGER)
+             FROM vente v
+             WHERE v.statut IN ('creance_ouverte','partiellement_payee')",
+        )
+        .map_err(|e| e.to_string())?;
+    let lignes: Vec<Creance> = st
+        .query_map([], |r| {
+            Ok(Creance {
+                client_id: r.get(0)?,
+                depot_id: r.get(1)?,
+                date_vente: r.get(2)?,
+                reste: crate::coeur::calcul::creance(&r.get::<_, String>(3)?, r.get(4)?, r.get(5)?),
+            })
+        })
+        .and_then(|l| l.collect())
+        .map_err(|e| e.to_string())?;
+    Ok(lignes.into_iter().filter(|c| c.reste > 0).collect())
+}
+
+/// Les creances ouvertes du dossier.
+pub fn ouvertes_sur(acces: &mut impl crate::base::Acces) -> Result<Vec<Creance>, String> {
+    let dossier = acces.dossier().to_string();
+    let lignes = acces
+        .lire_plusieurs(
+            "SELECT v.client_id, v.depot_id, v.date_vente, v.statut,
+                    CAST(COALESCE((SELECT SUM(prix_pratique * quantite) FROM ligne_vente WHERE vente_id = v.id), 0) AS BIGINT),
+                    CAST(COALESCE((SELECT SUM(montant) FROM paiement WHERE vente_id = v.id), 0) AS BIGINT)
+             FROM vente v
+             WHERE v.statut IN ('creance_ouverte','partiellement_payee') AND v.dossier_id = ?1",
+            &parametres![dossier],
+            |r| {
+                Ok(Creance {
+                    client_id: r.get::<String>(0)?,
+                    depot_id: r.get::<String>(1)?,
+                    date_vente: r.get::<String>(2)?,
+                    reste: crate::coeur::calcul::creance(&r.get::<String>(3)?, r.get::<i64>(4)?, r.get::<i64>(5)?),
+                })
+            },
+        )
+        .map_err(|e| e.0)?;
+    Ok(lignes.into_iter().filter(|c| c.reste > 0).collect())
+}
+
+/// Ce que doit chaque client.
+pub fn par_client(creances: &[Creance]) -> std::collections::HashMap<&str, i64> {
+    let mut total = std::collections::HashMap::new();
+    for c in creances {
+        *total.entry(c.client_id.as_str()).or_default() += c.reste;
+    }
+    total
+}
+
 /// Etat des creances d'UN client — le releve qu'on lui remet.
 ///
 /// D36 : le reste du se calcule sur les paiements reellement encaisses,
@@ -248,9 +330,9 @@ pub fn annuler_reglement(
     let auteur_id = crate::argent::id_utilisateur_par_role(&conn, role);
     let maintenant = maintenant_iso();
 
-    let (montant, mode, vente_id, date_paiement, est_annulation):
+    let (montant, mode, vente_id, saisi_le, est_annulation):
         (i64, String, String, String, bool) = conn.query_row(
-        "SELECT montant, mode, vente_id, date_paiement,
+        "SELECT montant, mode, vente_id, cree_le,
                 annule_paiement_id IS NOT NULL
          FROM paiement WHERE id = ?1",
         rusqlite::params![paiement_id],
@@ -276,14 +358,7 @@ pub fn annuler_reglement(
     ).map_err(|_| "Vente introuvable".to_string())?;
     crate::coeur::etats::annuler_reglement(&statut_actuel)?;
 
-    // Le paiement a-t-il ete saisi pendant la session encore ouverte ?
-    // C'est ce qui decide si sa ligne de caisse est encore corrigeable
-    // ou si la cloture l'a deja absorbee.
-    let dans_session_ouverte: bool = conn.query_row(
-        "SELECT COUNT(*) FROM session_caisse
-         WHERE statut = 'ouverte' AND ?1 >= cree_le",
-        rusqlite::params![date_paiement], |r| r.get::<_, i64>(0),
-    ).map(|n| n > 0).unwrap_or(false);
+    let dans_session_ouverte = crate::caisses::saisi_dans_la_session_ouverte(conn, &saisi_le);
 
     let effet = crate::coeur::calcul::effet_caisse_annulation(
         remboursement, dans_session_ouverte, mode != "avoir");
@@ -1472,9 +1547,9 @@ pub fn annuler_reglement_sur_base(
     let auteur_id = crate::argent::id_utilisateur_par_role_sur(base, role);
     let maintenant = maintenant_iso();
 
-    let (montant, mode, vente_id, date_paiement, est_annulation): (i64, String, String, String, bool) = base
+    let (montant, mode, vente_id, saisi_le, est_annulation): (i64, String, String, String, bool) = base
         .lire_une(
-            "SELECT montant, mode, vente_id, date_paiement, annule_paiement_id IS NOT NULL
+            "SELECT montant, mode, vente_id, cree_le, annule_paiement_id IS NOT NULL
              FROM paiement WHERE id = ?1 AND dossier_id = ?2",
             &parametres![paiement_id.clone(), dossier.clone()],
             |r| Ok((r.get::<i64>(0)?, r.get::<String>(1)?, r.get::<String>(2)?, r.get::<String>(3)?, r.get::<bool>(4)?)),
@@ -1502,18 +1577,7 @@ pub fn annuler_reglement_sur_base(
     let statut_actuel = statut_vente_de(base, &vente_id)?;
     crate::coeur::etats::annuler_reglement(&statut_actuel)?;
 
-    // Saisi pendant la session encore ouverte ? C'est ce qui decide si
-    // sa ligne de caisse est encore corrigeable.
-    let dans_session_ouverte: bool = base
-        .lire_une(
-            "SELECT COUNT(*) FROM session_caisse
-             WHERE statut = 'ouverte' AND CAST(?1 AS TEXT) >= cree_le AND dossier_id = ?2",
-            &parametres![date_paiement, dossier.clone()],
-            |r| r.get::<i64>(0),
-        )
-        .map_err(|e| e.0)?
-        .map(|n| n > 0)
-        .unwrap_or(false);
+    let dans_session_ouverte = crate::caisses::saisi_dans_la_session_ouverte_sur(base, &saisi_le)?;
     let effet = crate::coeur::calcul::effet_caisse_annulation(remboursement, dans_session_ouverte, mode != "avoir");
     let sort_de_caisse = effet == crate::coeur::calcul::EffetCaisse::ContrePassation;
     // Ce que l'annulation rend au client, un retour ne doit pas le lui

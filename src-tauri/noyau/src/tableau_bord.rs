@@ -87,6 +87,14 @@ pub(crate) fn classer_par_ca_net(mut lignes: Vec<(serde_json::Value, i64, i64)>,
     lignes.into_iter().take(garder).map(|(l, _, _)| l).collect()
 }
 
+/// Le total et le nombre des creances d'un magasin ; `None` : de tous.
+fn creances_du_magasin(creances: &[crate::creances::Creance], dep: &Option<String>) -> (i64, i64) {
+    creances
+        .iter()
+        .filter(|c| dep.as_ref().is_none_or(|d| *d == c.depot_id))
+        .fold((0, 0), |(total, nb), c| (total + c.reste, nb + 1))
+}
+
 pub fn lire_resume_dashboard(
     conn: &rusqlite::Connection,
     // Depot actif. None ou vide = tous les depots (vue consolidee).
@@ -191,22 +199,8 @@ pub fn lire_resume_dashboard(
     let ca_mois = net(ca_mois, &debut_mois, None);
     let ca_mois_precedent = net(ca_mois_precedent, &debut_mois_prec, Some(&fin_mois_prec));
 
-    // Créances
-    let (total_creances, nb_creances_ouvertes): (i64, i64) = conn.query_row(
-        "SELECT
-            CAST(COALESCE(SUM(
-                (SELECT COALESCE(SUM(prix_pratique * quantite), 0)
-                 FROM ligne_vente WHERE vente_id = v.id) -
-                (SELECT COALESCE(SUM(montant), 0)
-                 FROM paiement WHERE vente_id = v.id)
-            ), 0) AS INTEGER),
-            COUNT(DISTINCT v.id)
-         FROM vente v
-         WHERE v.statut IN ('creance_ouverte','partiellement_payee')
-           AND (?1 IS NULL OR v.depot_id = ?1)",
-        rusqlite::params![dep],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    ).unwrap_or((0, 0));
+    // Créances : celles de l'état des créances (I4), du magasin affiché.
+    let (total_creances, nb_creances_ouvertes) = creances_du_magasin(&crate::creances::ouvertes(conn)?, &dep);
 
     // Créances en retard (pièces avec échéance dépassée)
     let nb_creances_en_retard: i64 = conn.query_row(
@@ -262,23 +256,8 @@ pub fn lire_resume_dashboard(
         rusqlite::params![dep, crate::coeur::stock::SEUIL_ALERTE_DEFAUT], |r| r.get(0),
     ).unwrap_or(0);
 
-    // Caisse
-    let (caisse_solde, caisse_ouverte): (i64, bool) = conn.query_row(
-        "SELECT
-            COALESCE(fond_ouverture, 0) +
-            -- `motif <> 'ouverture'` : le fond est deja dans
-            -- `fond_ouverture` juste au-dessus, et il existe aussi
-            -- comme mouvement pour la trace. L'oublier le comptait
-            -- deux fois.
-            COALESCE((SELECT SUM(CASE WHEN sens='entree' THEN montant ELSE -montant END)
-                      FROM mouvement_caisse
-                      WHERE session_id = sc.id AND motif <> 'ouverture'), 0),
-            sc.statut = 'ouverte'
-         FROM session_caisse sc
-         WHERE sc.statut = 'ouverte'
-         ORDER BY sc.cree_le DESC LIMIT 1",
-        [], |r| Ok((r.get(0)?, r.get::<_,bool>(1)?)),
-    ).unwrap_or((0, false));
+    // Caisse : les chiffres de l'ecran Caisse, pas une somme a part (D2).
+    let caisse = crate::caisse::lire_resume_caisse(conn)?;
 
     // Pièces en attente
     let factures_brouillon: i64 = conn.query_row(
@@ -307,8 +286,10 @@ pub fn lire_resume_dashboard(
         "total_avoirs_ouverts":  total_avoirs_ouverts,
         "stock_ruptures":        stock_ruptures,
         "stock_alertes":         stock_alertes,
-        "caisse_solde":          caisse_solde,
-        "caisse_session_ouverte":caisse_ouverte,
+        // Les billets du tiroir, et ce qui est entre autrement.
+        "caisse_solde":          caisse["solde_theorique"],
+        "caisse_hors_tiroir":    caisse["hors_tiroir"],
+        "caisse_session_ouverte":caisse["statut"] == "ouverte",
         "factures_brouillon":    factures_brouillon,
         "commandes_en_attente":  commandes_en_attente,
     }))
@@ -482,24 +463,28 @@ pub fn lire_top_articles(
 ) -> Result<Vec<serde_json::Value>, String> {
     let debut_mois = chrono::Local::now().format("%Y-%m-01T00:00:00").to_string();
 
-    // Les retours du mois, par article rendu : montant ET quantite.
+    // Les retours du mois, par article rendu : montant ET quantite. Les
+    // quantites sont dans l'unite de BASE, celle qui s'affiche a cote : un
+    // sac de 50 kg compte 50, pas 1 (D3).
     let mut stmt = conn.prepare(
         "SELECT a.nom, a.unite_base,
                 CAST(COALESCE(SUM(lv.quantite * lv.prix_pratique), 0) AS INTEGER) as ca,
-                COALESCE(SUM(lv.quantite), 0) as qte_vendue,
+                COALESCE(SUM(lv.quantite * COALESCE(u.facteur, 1.0)), 0) as qte_vendue,
                 CAST(COALESCE((SELECT SUM(rt.montant_credit) FROM retour rt
                                JOIN vente vr ON vr.id = rt.vente_id
                                WHERE rt.article_id = a.id AND rt.date_retour >= ?1
                                  AND vr.statut != 'annulee'
                                  AND rt.mode_resolution <> ?2), 0) AS INTEGER),
-                CAST(COALESCE((SELECT SUM(rt.quantite) FROM retour rt
+                CAST(COALESCE((SELECT SUM(rt.quantite * COALESCE(ur.facteur, 1.0)) FROM retour rt
                                JOIN vente vr ON vr.id = rt.vente_id
+                               LEFT JOIN unite_vente ur ON ur.id = rt.unite_vente_id
                                WHERE rt.article_id = a.id AND rt.date_retour >= ?1
                                  AND vr.statut != 'annulee'
                                  AND rt.mode_resolution <> ?2), 0) AS REAL)
          FROM ligne_vente lv
          JOIN article a ON a.id = lv.article_id
          JOIN vente v ON v.id = lv.vente_id
+         LEFT JOIN unite_vente u ON u.id = lv.unite_vente_id
          WHERE v.date_vente >= ?1 AND v.statut != 'annulee'
          GROUP BY a.id"
     ).map_err(|e| e.to_string())?;
@@ -680,26 +665,8 @@ pub fn lire_resume_dashboard_sur(
     let (ca_mois_precedent, _) =
         ca_entre(base, &dossier, &debut_mois_prec, Some(&debut_mois), &dep)?;
 
-    // Creances
-    let (total_creances, nb_creances_ouvertes): (i64, i64) = base
-        .lire_une(
-            "SELECT
-                CAST(COALESCE(SUM(
-                    (SELECT COALESCE(SUM(prix_pratique * quantite), 0)
-                     FROM ligne_vente WHERE vente_id = v.id) -
-                    (SELECT COALESCE(SUM(montant), 0)
-                     FROM paiement WHERE vente_id = v.id)
-                ), 0) AS BIGINT),
-                COUNT(DISTINCT v.id)
-             FROM vente v
-             WHERE v.statut IN ('creance_ouverte','partiellement_payee')
-               AND (CAST(?1 AS TEXT) IS NULL OR v.depot_id = ?1)
-               AND v.dossier_id = ?2",
-            &parametres![dep.clone(), dossier.clone()],
-            |r| Ok((r.get::<i64>(0)?, r.get::<i64>(1)?)),
-        )
-        .map_err(|e| e.0)?
-        .unwrap_or((0, 0));
+    // Creances : celles de l'etat des creances (I4), du magasin affiche.
+    let (total_creances, nb_creances_ouvertes) = creances_du_magasin(&crate::creances::ouvertes_sur(base)?, &dep);
 
     // Creances en retard : factures dont l'echeance est depassee.
     // `date_echeance` est un jour (`AAAA-MM-JJ`) ou un instant ISO :
@@ -761,25 +728,9 @@ pub fn lire_resume_dashboard_sur(
         &parametres![dep.clone(), dossier.clone(), seuil_defaut],
     )?;
 
-    // Caisse. `motif <> 'ouverture'` : le fond est deja dans
-    // `fond_ouverture` juste au-dessus ; l'oublier le comptait deux fois.
-    let (caisse_solde, caisse_ouverte): (i64, bool) = base
-        .lire_une(
-            "SELECT
-                CAST(COALESCE(sc.fond_ouverture, 0) +
-                COALESCE((SELECT SUM(CASE WHEN sens='entree' THEN montant ELSE -montant END)
-                          FROM mouvement_caisse
-                          WHERE session_id = sc.id AND motif <> 'ouverture'), 0)
-                AS BIGINT),
-                sc.statut = 'ouverte'
-             FROM session_caisse sc
-             WHERE sc.statut = 'ouverte' AND sc.dossier_id = ?1
-             ORDER BY sc.cree_le DESC LIMIT 1",
-            &parametres![dossier.clone()],
-            |r| Ok((r.get::<i64>(0)?, r.get::<bool>(1)?)),
-        )
-        .map_err(|e| e.0)?
-        .unwrap_or((0, false));
+    // Caisse : les chiffres de l'ecran Caisse, pas une somme a part — celle
+    // d'ici additionnait les billets et Orange Money (D2).
+    let caisse = crate::caisse::lire_resume_caisse_sur(base)?;
 
     let factures_brouillon = somme(
         base,
@@ -810,8 +761,10 @@ pub fn lire_resume_dashboard_sur(
         "total_avoirs_ouverts":  total_avoirs_ouverts,
         "stock_ruptures":        stock_ruptures,
         "stock_alertes":         stock_alertes,
-        "caisse_solde":          caisse_solde,
-        "caisse_session_ouverte":caisse_ouverte,
+        // Les billets du tiroir, et ce qui est entre autrement.
+        "caisse_solde":          caisse["solde_theorique"],
+        "caisse_hors_tiroir":    caisse["hors_tiroir"],
+        "caisse_session_ouverte":caisse["statut"] == "ouverte",
         "factures_brouillon":    factures_brouillon,
         "commandes_en_attente":  commandes_en_attente,
     }))
@@ -1032,20 +985,22 @@ pub fn lire_top_articles_sur(base: &mut Base) -> Result<Vec<serde_json::Value>, 
 
     // `article` n'est pas cloisonne (c'est une chose, pas une
     // relation) ; ce sont les ventes qui le sont. Les retours du mois
-    // se deduisent par article rendu : montant ET quantite.
+    // se deduisent par article rendu : montant ET quantite, celle-ci dans
+    // l'unite de base (D3).
     let lignes = base
         .lire_plusieurs(
             "SELECT a.nom, a.unite_base,
                     CAST(COALESCE(SUM(lv.quantite * lv.prix_pratique), 0) AS BIGINT) AS ca,
-                    CAST(COALESCE(SUM(lv.quantite), 0) AS DOUBLE PRECISION) AS qte_vendue,
+                    CAST(COALESCE(SUM(lv.quantite * COALESCE(u.facteur, 1.0)), 0) AS DOUBLE PRECISION) AS qte_vendue,
                     CAST(COALESCE((SELECT SUM(rt.montant_credit) FROM retour rt
                                    JOIN vente vr ON vr.id = rt.vente_id
                                    WHERE rt.article_id = a.id AND rt.date_retour >= ?1
                                      AND vr.statut != 'annulee'
                                      AND rt.mode_resolution <> ?3
                                      AND rt.dossier_id = ?2), 0) AS BIGINT),
-                    CAST(COALESCE((SELECT SUM(rt.quantite) FROM retour rt
+                    CAST(COALESCE((SELECT SUM(rt.quantite * COALESCE(ur.facteur, 1.0)) FROM retour rt
                                    JOIN vente vr ON vr.id = rt.vente_id
+                                   LEFT JOIN unite_vente ur ON ur.id = rt.unite_vente_id
                                    WHERE rt.article_id = a.id AND rt.date_retour >= ?1
                                      AND vr.statut != 'annulee'
                                      AND rt.mode_resolution <> ?3
@@ -1053,6 +1008,7 @@ pub fn lire_top_articles_sur(base: &mut Base) -> Result<Vec<serde_json::Value>, 
              FROM ligne_vente lv
              JOIN article a ON a.id = lv.article_id
              JOIN vente v ON v.id = lv.vente_id
+             LEFT JOIN unite_vente u ON u.id = lv.unite_vente_id
              WHERE v.date_vente >= ?1 AND v.statut != 'annulee'
                AND v.dossier_id = ?2
              GROUP BY a.id, a.nom, a.unite_base",

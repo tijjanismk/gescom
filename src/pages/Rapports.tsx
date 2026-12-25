@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import {
   type MoisCA, type ClientRapport, type ArticleRapport, type StockRapport, type TVARapport, type CreanceRapport,
-  fmt, creancesDuMois, nomMois,
+  fmt, creancesDuMois, nomMois, avisStockNegatif,
   genererRapportCAHTML, genererRapportClientsHTML, genererRapportArticlesHTML, genererRapportStockHTML, genererRapportCreancesHTML, genererRapportTVAHTML,
 } from "@/lib/genererRapports";
 import { appeler as invoke } from "@/lib/pont";
@@ -498,6 +498,9 @@ export function Rapports() {
                     Valeur totale : {fmt(stock.reduce((s, a) => s + a.valeur_stock, 0))}
                   </span>
                 </div>
+                {avisStockNegatif(stock) && (
+                  <p className="text-xs text-orange-800">{avisStockNegatif(stock)}.</p>
+                )}
                 <div className="border border-border rounded-xl overflow-hidden">
                   <table className="w-full text-sm">
                     <thead className="bg-muted text-xs">

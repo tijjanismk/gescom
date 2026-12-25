@@ -675,7 +675,7 @@ pub fn lire_etat_stock(
          LEFT JOIN categorie c ON c.id = a.categorie_id
          LEFT JOIN unite_vente uv ON uv.article_id = a.id AND uv.actif = 1
                                  AND uv.facteur = 1.0
-         WHERE a.actif = 1 AND d.actif = 1
+         WHERE a.actif = 1 AND d.actif = 1 AND a.gere_en_stock = 1
            AND (?1 IS NULL OR sd.depot_id = ?1)
            AND (?2 = 1 OR sd.quantite <> 0)
          GROUP BY a.id, d.id
@@ -694,7 +694,9 @@ pub fn lire_etat_stock(
                 "quantite":   qte,
                 "prix_achat": pa,
                 "prix_vente": r.get::<_, i64>(6)?,
-                "valeur":     (pa as f64 * qte).round() as i64,
+                // I7 : un stock negatif vaut 0, et se signale.
+                "valeur":     crate::coeur::stock::valeur(qte, pa),
+                "en_negatif": crate::coeur::stock::en_negatif(qte),
             }))
         }
     ).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
@@ -715,6 +717,7 @@ pub fn lire_etat_stock(
         "lignes": lignes,
         "valeur_totale": valeur_totale,
         "nb_articles": lignes.len(),
+        "nb_negatifs": lignes.iter().filter(|l| l["en_negatif"] == true).count(),
         "societe": societe,
     }))
 }
@@ -1278,7 +1281,7 @@ pub fn lire_etat_stock_sur_base(
              JOIN depot d ON d.id = sd.depot_id
              LEFT JOIN categorie c ON c.id = a.categorie_id
              LEFT JOIN unite_vente uv ON uv.article_id = a.id AND uv.actif = 1 AND uv.facteur = 1.0
-             WHERE a.actif = 1 AND d.actif = 1 AND sd.dossier_id = ?3
+             WHERE a.actif = 1 AND d.actif = 1 AND a.gere_en_stock = 1 AND sd.dossier_id = ?3
                AND (CAST(?1 AS TEXT) IS NULL OR sd.depot_id = ?1)
                AND (CAST(?2 AS BIGINT) = 1 OR sd.quantite <> 0)
              ORDER BY c.nom, a.nom",
@@ -1294,7 +1297,9 @@ pub fn lire_etat_stock_sur_base(
                     "quantite":   qte,
                     "prix_achat": pa,
                     "prix_vente": r.get::<i64>(6)?,
-                    "valeur":     (pa as f64 * qte).round() as i64,
+                    // I7 : un stock negatif vaut 0, et se signale.
+                    "valeur":     crate::coeur::stock::valeur(qte, pa),
+                    "en_negatif": crate::coeur::stock::en_negatif(qte),
                 }))
             },
         )
@@ -1304,6 +1309,7 @@ pub fn lire_etat_stock_sur_base(
         "lignes": lignes,
         "valeur_totale": valeur_totale,
         "nb_articles": lignes.len(),
+        "nb_negatifs": lignes.iter().filter(|l| l["en_negatif"] == true).count(),
         "societe": crate::creances::societe_sur(base),
     }))
 }

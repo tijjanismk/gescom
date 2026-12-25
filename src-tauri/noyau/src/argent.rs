@@ -257,11 +257,99 @@ pub fn creer_vente_datee_sur(
     avoir_montant: Option<i64>,
     date_vente: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    creer_vente_avec_cle_sur(
+        conn, None, client_id, depot_id, mode_reglement, lignes, utilisateur_role,
+        montant_paye, mode_paiement, avoir_montant, date_vente,
+    )
+}
+
+/// La meme, avec la cle tiree par l'ecran — voir
+/// `creer_vente_avec_cle_sur_base`.
+#[allow(clippy::too_many_arguments)]
+pub fn creer_vente_avec_cle_sur(
+    conn: &mut rusqlite::Connection,
+    cle: Option<String>,
+    client_id: String,
+    depot_id: String,
+    mode_reglement: String,
+    lignes: Vec<ParamsLigneInput>,
+    utilisateur_role: Option<String>,
+    montant_paye: Option<i64>,
+    mode_paiement: Option<String>,
+    avoir_montant: Option<i64>,
+    date_vente: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let cle = lire_cle(cle)?;
+    if let Some(c) = &cle {
+        if let Some(deja) = vente_deja_enregistree(conn, c, &client_id)? {
+            return Ok(deja);
+        }
+    }
+    let vente_id = cle.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    match ecrire_vente(
+        conn, vente_id.clone(), client_id.clone(), depot_id, mode_reglement, lignes, utilisateur_role,
+        montant_paye, mode_paiement, avoir_montant, date_vente,
+    )? {
+        Some(r) => Ok(r),
+        None => vente_deja_enregistree(conn, &vente_id, &client_id)?.ok_or_else(|| CLE_PRISE.to_string()),
+    }
+}
+
+/// Une vente deja ecrite sous cette cle, vue par la fenetre.
+fn vente_deja_enregistree(
+    conn: &rusqlite::Connection,
+    vente_id: &str,
+    client_demande: &str,
+) -> Result<Option<serde_json::Value>, String> {
+    use rusqlite::OptionalExtension;
+    let vente: Option<(String, String)> = conn
+        .query_row(
+            "SELECT v.client_id, COALESCE(v.client_code, c.code)
+             FROM vente v JOIN client c ON c.id = v.client_id WHERE v.id = ?1",
+            rusqlite::params![vente_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((client_id, code)) = vente else { return Ok(None) };
+    let mut st = conn
+        .prepare("SELECT prix_pratique, quantite FROM ligne_vente WHERE vente_id = ?1")
+        .map_err(|e| e.to_string())?;
+    let lignes: Vec<(i64, f64)> = st
+        .query_map(rusqlite::params![vente_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .and_then(|l| l.collect())
+        .map_err(|e| e.to_string())?;
+    let regle: i64 = conn
+        .query_row(
+            "SELECT CAST(COALESCE(SUM(p.montant), 0) AS INTEGER) FROM paiement p JOIN vente v ON v.id = p.vente_id
+             WHERE v.id = ?1 AND p.cree_le = v.cree_le",
+            rusqlite::params![vente_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(Some(reponse_du_rejeu(vente_id, client_demande, client_id, code, &lignes, regle)))
+}
+
+/// L'ecriture de la vente. `None` : cette cle porte deja une vente, rien
+/// ne s'est ecrit.
+#[allow(clippy::too_many_arguments)]
+fn ecrire_vente(
+    conn: &mut rusqlite::Connection,
+    vente_id: String,
+    client_id: String,
+    depot_id: String,
+    mode_reglement: String,
+    lignes: Vec<ParamsLigneInput>,
+    utilisateur_role: Option<String>,
+    montant_paye: Option<i64>,
+    mode_paiement: Option<String>,
+    avoir_montant: Option<i64>,
+    date_vente: Option<String>,
+) -> Result<Option<serde_json::Value>, String> {
     let role = utilisateur_role.as_deref().unwrap_or("employe");
     let auteur_id = id_utilisateur_par_role(&conn, role);
     let now = maintenant_iso();
     let (date_affaire, libelle_caisse) = date_de_l_affaire(&now, date_vente.as_deref())?;
-    let vente_id = uuid::Uuid::new_v4().to_string();
 
     let client_generique = crate::utils::est_client_generique(&conn, &client_id);
 
@@ -309,14 +397,18 @@ pub fn creer_vente_datee_sur(
         (client_id, None)
     };
 
-    tx.execute(
+    let ecrites = tx.execute(
         "INSERT INTO vente
          (id, client_id, depot_id, mode_reglement, auteur_id, statut,
           date_vente, cree_le, modifie_le, cree_par, modifie_par, origine)
-         VALUES (?1,?2,?3,?4,?5,'creance_ouverte',?6,?7,?8,?9,?10,'app')",
+         VALUES (?1,?2,?3,?4,?5,'creance_ouverte',?6,?7,?8,?9,?10,'app')
+         ON CONFLICT (id) DO NOTHING",
         rusqlite::params![vente_id, client_id, depot_id, mode_reglement,
                           auteur_id, date_affaire, now, now, auteur_id, auteur_id],
     ).map_err(|e| e.to_string())?;
+    if ecrites == 0 {
+        return Ok(None); // la transaction se defait, fiche de passage comprise
+    }
 
     let mut total: i64 = 0;
 
@@ -564,7 +656,7 @@ pub fn creer_vente_datee_sur(
 
     tx.commit().map_err(|e| e.to_string())?;
 
-    Ok(serde_json::json!({
+    Ok(Some(serde_json::json!({
         "vente_id":       vente_id,
         "total":          total,
         "total_regle":    total_regle,
@@ -572,7 +664,7 @@ pub fn creer_vente_datee_sur(
         "statut":         statut,
         "client_id":      client_id,
         "client_code":    code_client,
-    }))
+    })))
 }
 
 pub fn lire_lignes_raw(
@@ -674,40 +766,9 @@ pub fn valider_facture_sur(
     // stock elle-meme, exactement comme avant.
     let stock_ailleurs = crate::pieces::stock_confie_a_un_bon(&conn, &piece_id);
 
-    // Calculer les montants ligne par ligne.
-    // La remise globale est REPARTIE au prorata sur chaque ligne, sinon
-    // SUM(prix_pratique * quantite) ne correspond pas au montant du et la
-    // creance reapparait apres reglement.
-    // La TVA est AJOUTEE au HT : le client doit le TTC.
-    struct MontantsLigne {
-        montant_tva: i64,
-        prix_pratique: i64,
-    }
-    let montants: Vec<MontantsLigne> = lignes_raw.iter()
-        .map(|(_, _, qte, prix, remise_pct, taux_tva)| {
-            let brut = (*prix as f64 * qte).round() as i64;
-            let remise = (brut as f64 * remise_pct / 100.0).round() as i64;
-            let ht_ligne = brut - remise;
-            // Quote-part de remise globale (meme pourcentage sur chaque ligne).
-            let remise_g_ligne = (ht_ligne as f64 * remise_g / 100.0).round() as i64;
-            let montant_ht = ht_ligne - remise_g_ligne;
-            let montant_tva = (montant_ht as f64 * taux_tva).round() as i64;
-            let montant_ttc = montant_ht + montant_tva;
-            // Prix unitaire TTC arrondi au franc : c'est LUI qui est stocke.
-            let prix_pratique = if *qte > 0.0 {
-                (montant_ttc as f64 / qte).round() as i64
-            } else { *prix };
-            MontantsLigne { montant_tva, prix_pratique }
-        }).collect();
-
-    // Le montant du doit etre derive des prix_pratique REELLEMENT stockes,
-    // pas de la somme arithmetique des TTC de lignes : toutes les requetes
-    // recalculent CAST(SUM(prix_pratique * quantite) AS INTEGER), et
-    // l'arrondi du prix unitaire fait diverger les deux. Une divergence
-    // d'un seul franc laisse une creance residuelle apres reglement.
-    let total_net: i64 = lignes_raw.iter().enumerate()
-        .map(|(i, (_, _, qte, _, _, _))| montants[i].prix_pratique as f64 * qte)
-        .sum::<f64>() as i64;   // `as i64` tronque, comme le CAST de SQLite
+    // Ce que le papier affiche, ligne par ligne — voir
+    // `parts_de_la_facture`.
+    let (parts, total_net) = parts_de_la_facture(&lignes_raw, remise_g);
 
     // D35 — voir valider_facture_sur_base.
     let client_generique = crate::utils::est_client_generique(conn, &client_id);
@@ -759,9 +820,6 @@ pub fn valider_facture_sur(
     for (i, (art_id, uv_id, qte, prix_u, _remise_pct, taux_tva))
         in lignes_raw.iter().enumerate()
     {
-        let montant_tva   = montants[i].montant_tva;
-        let prix_pratique = montants[i].prix_pratique;
-
         // Facteur de l'unité de vente
         let facteur: f64 = tx.query_row(
             "SELECT facteur FROM unite_vente WHERE id = ?1",
@@ -783,21 +841,23 @@ pub fn valider_facture_sur(
         let a_decouvert = crate::coeur::stock::est_a_decouvert(dispo, qte_base)
             && crate::suivi_stock::est_suivi(&tx, art_id);
 
-        tx.execute(
-            "INSERT INTO ligne_vente
-             (id, vente_id, article_id, unite_vente_id, depot_source_id,
-              source_approvisionnement, quantite, prix_reference,
-              prix_pratique, taux_tva, montant_tva, vente_a_decouvert,
-              cree_le, origine)
-             VALUES (?1,?2,?3,?4,?5,'stock',?6,?7,?8,?9,?10,?12,?11,'app')",
-            rusqlite::params![
-                uuid::Uuid::new_v4().to_string(),
-                vente_id, art_id, uv_id, depot_id,
-                qte, prix_u, prix_pratique,
-                taux_tva, montant_tva, now,
-                a_decouvert as i64
-            ],
-        ).map_err(|e| e.to_string())?;
+        for part in &parts[i] {
+            tx.execute(
+                "INSERT INTO ligne_vente
+                 (id, vente_id, article_id, unite_vente_id, depot_source_id,
+                  source_approvisionnement, quantite, prix_reference,
+                  prix_pratique, taux_tva, montant_tva, vente_a_decouvert,
+                  cree_le, origine)
+                 VALUES (?1,?2,?3,?4,?5,'stock',?6,?7,?8,?9,?10,?12,?11,'app')",
+                rusqlite::params![
+                    uuid::Uuid::new_v4().to_string(),
+                    vente_id, art_id, uv_id, depot_id,
+                    part.quantite, prix_u, part.prix_pratique,
+                    taux_tva, part.montant_tva, now,
+                    a_decouvert as i64
+                ],
+            ).map_err(|e| e.to_string())?;
+        }
 
         // Décrémenter stock
         // Le stock suit desormais son mouvement : le declencheur
@@ -944,6 +1004,8 @@ pub fn valider_facture_sur(
     }))
 }
 
+/// La facture d'une vente du comptoir — voir la version base : dans une
+/// transaction, et une seule par vente.
 pub fn creer_facture_depuis_vente_sur(
     conn: &rusqlite::Connection,
     vente_id: String,
@@ -955,6 +1017,19 @@ pub fn creer_facture_depuis_vente_sur(
     let role = utilisateur_role.as_deref().unwrap_or("employe");
     let auteur_id = id_utilisateur_par_role(&conn, role);
     let now = maintenant_iso();
+    let conn = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let piece_id = uuid::Uuid::new_v4().to_string();
+    let prise = conn
+        .execute("UPDATE vente SET piece_id = ?1 WHERE id = ?2 AND piece_id IS NULL", rusqlite::params![piece_id, vente_id])
+        .map_err(|e| e.to_string())?;
+    if prise == 0 {
+        if let Some(f) = facture_de_la_vente(&conn, &vente_id)? {
+            return Ok(f);
+        }
+        // Un lien vers une piece qui n'existe plus : il se remplace.
+        conn.execute("UPDATE vente SET piece_id = ?1 WHERE id = ?2", rusqlite::params![piece_id, vente_id])
+            .map_err(|e| e.to_string())?;
+    }
     // D35 : le client de la VENTE fait foi. L'ecran passe le « Comptant » ;
     // la vente, elle, est a la fiche de passage creee pour elle.
     let client_id: String = conn
@@ -966,7 +1041,6 @@ pub fn creer_facture_depuis_vente_sur(
     // compteurs pour la meme sequence FAC- = collision sur numero UNIQUE
     // des qu'une facture est creee des deux cotes.
     let numero = reserver_numero(&conn, "facture")?;
-    let piece_id = uuid::Uuid::new_v4().to_string();
 
     // Statut selon ce qui est REELLEMENT encaisse, pas selon le mode
     // annonce. Une vente a credit avec acompte n'est ni "emis" tout
@@ -1055,24 +1129,32 @@ pub fn creer_facture_depuis_vente_sur(
         ).map_err(|e| e.to_string())?;
     }
 
-    // Lier la vente à la pièce via colonne optionnelle
-    if let Err(e) = conn.execute(
-        "UPDATE vente SET piece_id = ?1 WHERE id = ?2",
-        rusqlite::params![piece_id, vente_id],
-    ) {
-        // Non bloquant : la piece est creee, seul le lien manque.
-        // Si cette anomalie apparait, la migration vente.piece_id n'est pas passee.
-        crate::journal::anomalie(conn, "vente", &vente_id, None, serde_json::json!({
-            "message": format!("Lien vente → pièce non établi : {e}"),
-            "piece_id": piece_id,
-        }));
-    }
+    drop(stmt);
+    conn.commit().map_err(|e| e.to_string())?;
 
     Ok(serde_json::json!({
         "piece_id": piece_id,
         "numero":   numero,
         "statut":   statut,
     }))
+}
+
+/// La facture deja liee a cette vente.
+fn facture_de_la_vente(conn: &rusqlite::Connection, vente_id: &str) -> Result<Option<serde_json::Value>, String> {
+    use rusqlite::OptionalExtension;
+    conn.query_row(
+        "SELECT pc.id, pc.numero, pc.statut FROM vente v JOIN piece_commerciale pc ON pc.id = v.piece_id WHERE v.id = ?1",
+        rusqlite::params![vente_id],
+        |r| {
+            Ok(serde_json::json!({
+                "piece_id": r.get::<_, String>(0)?,
+                "numero":   r.get::<_, String>(1)?,
+                "statut":   r.get::<_, String>(2)?,
+            }))
+        },
+    )
+    .optional()
+    .map_err(|e| e.to_string())
 }
 
 /// Ancienne porte d'encaissement, gardee pour ses appelants (D27).
@@ -1299,23 +1381,25 @@ pub fn imputer_paiements_fournisseur(
 pub fn reallouer_globaux(
     conn: &rusqlite::Connection,
     fournisseur_id: &str,
-    now: &str,
+    _now: &str,
 ) -> Result<i64, String> {
     let mut st = conn.prepare(
-        "SELECT id, montant, mode, note, auteur_id, date_paiement
+        "SELECT id, montant, mode, note, auteur_id, date_paiement, cree_le
          FROM paiement_fournisseur
          WHERE fournisseur_id = ?1 AND piece_id IS NULL
          ORDER BY date_paiement ASC"
     ).map_err(|e| e.to_string())?;
-    let globales: Vec<(String, i64, String, Option<String>, Option<String>, String)> =
+    let globales: Vec<(String, i64, String, Option<String>, Option<String>, String, String)> =
         st.query_map(rusqlite::params![fournisseur_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
         }).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
     drop(st);
 
     let mut reparties = 0_i64;
 
-    for (id, montant, mode, note, auteur, date_p) in globales {
+    // `cree_le` reste celui de la saisie : c'est lui qui dit dans quelle
+    // session l'argent est sorti (A6).
+    for (id, montant, mode, note, auteur, date_p, saisi_le) in globales {
         // Restes relus A CHAQUE ligne : la precedente vient de les
         // reduire.
         let mut st = conn.prepare(
@@ -1356,7 +1440,7 @@ pub fn reallouer_globaux(
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'reimputation',?9)",
                 rusqlite::params![
                     uuid::Uuid::new_v4().to_string(),
-                    fournisseur_id, part, mode, note, auteur, date_p, now, pid
+                    fournisseur_id, part, mode, note, auteur, date_p, saisi_le, pid
                 ],
             ).map_err(|e| e.to_string())?;
         }
@@ -1610,12 +1694,148 @@ pub fn creer_vente_datee_sur_base(
     avoir_montant: Option<i64>,
     date_vente: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    creer_vente_avec_cle_sur_base(
+        base, None, client_id, depot_id, mode_reglement, lignes, utilisateur_role,
+        montant_paye, mode_paiement, avoir_montant, date_vente,
+    )
+}
+
+/// Une cle que porte deja la vente d'un autre dossier.
+const CLE_PRISE: &str = "Cette vente n'a pas pu s'enregistrer sous sa clé. Valider de nouveau.";
+
+/// La cle d'une vente : un uuid, ou rien. Mise en forme : la meme cle
+/// ecrite en majuscules est la meme vente.
+fn lire_cle(cle: Option<String>) -> Result<Option<String>, String> {
+    match cle.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        None => Ok(None),
+        Some(c) => uuid::Uuid::parse_str(c)
+            .map(|u| Some(u.to_string()))
+            .map_err(|_| "Clé de vente illisible : un uuid est attendu.".to_string()),
+    }
+}
+
+/// La reponse de `creer_vente` relue d'une vente deja ecrite : celle du
+/// premier appel, avec `deja_enregistree`. `regle` ne compte que ce qui
+/// s'est ecrit AVEC la vente — un reglement venu depuis n'y change rien.
+/// Le code n'est dit que pour une fiche de passage, donc quand la vente
+/// n'est pas au client demande (D35).
+fn reponse_du_rejeu(
+    vente_id: &str,
+    client_demande: &str,
+    client_id: String,
+    code: String,
+    lignes: &[(i64, f64)],
+    regle: i64,
+) -> serde_json::Value {
+    use crate::coeur::calcul::{libelle_statut_vente, montant_ligne, statut_vente};
+    let total: i64 = lignes.iter().map(|(prix, q)| montant_ligne(*prix, *q)).sum();
+    let code = (client_id != client_demande).then_some(code);
+    serde_json::json!({
+        "vente_id":         vente_id,
+        "total":            total,
+        "total_regle":      regle,
+        "reste":            total - regle,
+        "statut":           libelle_statut_vente(&statut_vente(total, regle)),
+        "client_id":        client_id,
+        "client_code":      code,
+        "deja_enregistree": true,
+    })
+}
+
+/// La vente, avec la cle tiree par l'ecran (E1).
+///
+/// Le reseau tombe apres la reponse : le caissier voit « Erreur », garde
+/// son panier et revalide. La cle — un uuid tire une fois par panier —
+/// devient l'identifiant de la vente : un second appel la retrouve et rend
+/// la meme reponse, sans rien ecrire. Cherchee AVANT tous les refus : la
+/// caisse fermee entre-temps ne fait pas d'une vente ecrite une erreur.
+#[allow(clippy::too_many_arguments)]
+pub fn creer_vente_avec_cle_sur_base(
+    base: &mut Base,
+    cle: Option<String>,
+    client_id: String,
+    depot_id: String,
+    mode_reglement: String,
+    lignes: Vec<ParamsLigneInput>,
+    utilisateur_role: Option<String>,
+    montant_paye: Option<i64>,
+    mode_paiement: Option<String>,
+    avoir_montant: Option<i64>,
+    date_vente: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let cle = lire_cle(cle)?;
+    if let Some(c) = &cle {
+        if let Some(deja) = vente_deja_enregistree_sur(base, c, &client_id)? {
+            return Ok(deja);
+        }
+    }
+    let vente_id = cle.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    match ecrire_vente_sur_base(
+        base, vente_id.clone(), client_id.clone(), depot_id, mode_reglement, lignes, utilisateur_role,
+        montant_paye, mode_paiement, avoir_montant, date_vente,
+    )? {
+        Some(r) => Ok(r),
+        // Deux envois en meme temps : l'autre a ecrit le premier.
+        None => vente_deja_enregistree_sur(base, &vente_id, &client_id)?.ok_or_else(|| CLE_PRISE.to_string()),
+    }
+}
+
+/// Une vente du dossier deja ecrite sous cette cle.
+fn vente_deja_enregistree_sur(
+    base: &mut Base,
+    vente_id: &str,
+    client_demande: &str,
+) -> Result<Option<serde_json::Value>, String> {
+    let dossier = base.dossier().to_string();
+    let vente = base
+        .lire_une(
+            "SELECT v.client_id, COALESCE(v.client_code, c.code)
+             FROM vente v JOIN client c ON c.id = v.client_id WHERE v.id = ?1 AND v.dossier_id = ?2",
+            &parametres![vente_id, dossier.clone()],
+            |r| Ok((r.get::<String>(0)?, r.get::<String>(1)?)),
+        )
+        .map_err(|e| e.0)?;
+    let Some((client_id, code)) = vente else { return Ok(None) };
+    let lignes: Vec<(i64, f64)> = base
+        .lire_plusieurs(
+            "SELECT prix_pratique, quantite FROM ligne_vente WHERE vente_id = ?1 AND dossier_id = ?2",
+            &parametres![vente_id, dossier.clone()],
+            |r| Ok((r.get::<i64>(0)?, r.get::<f64>(1)?)),
+        )
+        .map_err(|e| e.0)?;
+    let regle = base
+        .lire_une(
+            "SELECT CAST(COALESCE(SUM(p.montant), 0) AS BIGINT) FROM paiement p JOIN vente v ON v.id = p.vente_id
+             WHERE v.id = ?1 AND p.cree_le = v.cree_le AND v.dossier_id = ?2",
+            &parametres![vente_id, dossier],
+            |r| r.get::<i64>(0),
+        )
+        .map_err(|e| e.0)?
+        .unwrap_or(0);
+    Ok(Some(reponse_du_rejeu(vente_id, client_demande, client_id, code, &lignes, regle)))
+}
+
+/// L'ecriture de la vente. `None` : cette cle porte deja une vente, rien
+/// ne s'est ecrit.
+#[allow(clippy::too_many_arguments)]
+fn ecrire_vente_sur_base(
+    base: &mut Base,
+    vente_id: String,
+    client_id: String,
+    depot_id: String,
+    mode_reglement: String,
+    lignes: Vec<ParamsLigneInput>,
+    utilisateur_role: Option<String>,
+    montant_paye: Option<i64>,
+    mode_paiement: Option<String>,
+    avoir_montant: Option<i64>,
+    date_vente: Option<String>,
+) -> Result<Option<serde_json::Value>, String> {
     let role = utilisateur_role.as_deref().unwrap_or("employe");
     let dossier = base.dossier().to_string();
     let auteur_id = id_utilisateur_par_role_sur(base, role);
     let now = maintenant_iso();
     let (date_affaire, libelle_caisse) = date_de_l_affaire(&now, date_vente.as_deref())?;
-    let vente_id = uuid::Uuid::new_v4().to_string();
 
     let client_generique = est_client_generique_sur(base, &dossier, &client_id);
 
@@ -1666,11 +1886,12 @@ pub fn creer_vente_datee_sur_base(
         (client_id, None)
     };
 
-    tx.executer(
+    let ecrites = tx.executer(
         "INSERT INTO vente
          (id, client_id, depot_id, mode_reglement, auteur_id, statut,
           date_vente, cree_le, modifie_le, cree_par, modifie_par, origine, dossier_id)
-         VALUES (?1,?2,?3,?4,?5,'creance_ouverte',?6,?7,?8,?9,?10,'app',?11)",
+         VALUES (?1,?2,?3,?4,?5,'creance_ouverte',?6,?7,?8,?9,?10,'app',?11)
+         ON CONFLICT (id) DO NOTHING",
         &parametres![
             vente_id.clone(),
             client_id.clone(),
@@ -1686,6 +1907,9 @@ pub fn creer_vente_datee_sur_base(
         ],
     )
     .map_err(|e| e.0)?;
+    if ecrites == 0 {
+        return Ok(None); // la transaction se defait, fiche de passage comprise
+    }
 
     let mut total: i64 = 0;
 
@@ -1987,7 +2211,9 @@ pub fn creer_vente_datee_sur_base(
 
     tx.valider().map_err(|e| e.0)?;
 
-    Ok(serde_json::json!({
+    // `reponse_du_rejeu` rend la meme, relue en base : une cle ajoutee ici
+    // s'ajoute la-bas.
+    Ok(Some(serde_json::json!({
         "vente_id":    vente_id,
         "total":       total,
         "total_regle": total_regle,
@@ -1997,7 +2223,49 @@ pub fn creer_vente_datee_sur_base(
         // une vente au « Comptant », dont le code va sur le ticket.
         "client_id":   client_id,
         "client_code": code_client,
-    }))
+    })))
+}
+
+/// Une ligne de facture : article, unite, quantite, prix, remise, TVA.
+type LigneFacturee = (String, String, f64, i64, f64, f64);
+
+/// Une part d'une ligne de facture, telle qu'elle s'ecrit dans la vente.
+struct Part {
+    quantite: f64,
+    prix_pratique: i64,
+    montant_tva: i64,
+}
+
+/// Les lignes de vente d'une facture validee, et le total du (A9).
+///
+/// Le client doit ce que le papier affiche : `coeur::pieces::ligne_nette`,
+/// la definition que lisent aussi l'impression et la liste. Toutes les
+/// lectures recalculent SUM(prix_pratique x quantite), et le prix unitaire
+/// est un entier : 2 000 vis a 15 F moins 3 % font 29 100 F, et aucun prix
+/// entier ne les donne. La ligne s'ecrit alors en deux — 1 100 a 15 F et
+/// 900 a 14 F — et la somme tombe juste partout, retours compris.
+fn parts_de_la_facture(lignes: &[LigneFacturee], remise_globale: f64) -> (Vec<Vec<Part>>, i64) {
+    use crate::coeur::calcul::{montant_ligne, parts_au_franc, repartir_au_prorata};
+    use crate::coeur::pieces::{ligne_nette, LigneDeTotal};
+    let mut total = 0;
+    let parts = lignes
+        .iter()
+        .map(|(_, _, quantite, prix, remise_pct, taux)| {
+            let brut = montant_ligne(*prix, *quantite);
+            let ht = brut - (brut as f64 * remise_pct / 100.0).round() as i64;
+            let tva = (ht as f64 * taux).round() as i64;
+            let nette = ligne_nette(&LigneDeTotal { ht, tva, taux: *taux }, remise_globale);
+            total += nette.ttc();
+            let coupes = parts_au_franc(nette.ttc(), *quantite);
+            let poids: Vec<i64> = coupes.iter().map(|(q, p)| montant_ligne(*p, *q)).collect();
+            coupes
+                .into_iter()
+                .zip(repartir_au_prorata(nette.tva, &poids))
+                .map(|((quantite, prix_pratique), montant_tva)| Part { quantite, prix_pratique, montant_tva })
+                .collect()
+        })
+        .collect();
+    (parts, total)
 }
 
 /// Le total d'une vente du comptoir, tel que la boucle d'ecriture le
@@ -2078,43 +2346,8 @@ pub fn valider_facture_sur_base(
     // mouvement reel — meme regle que cote SQLite (pieces.rs).
     let stock_ailleurs = crate::pieces::stock_confie_a_un_bon_sur(base, &dossier, &piece_id);
 
-    // Calculer les montants ligne par ligne. La remise globale est
-    // REPARTIE au prorata sur chaque ligne, sinon
-    // SUM(prix_pratique * quantite) ne correspond pas au montant du et
-    // la creance reapparait apres reglement. La TVA est AJOUTEE au HT.
-    struct MontantsLigne {
-        montant_tva: i64,
-        prix_pratique: i64,
-    }
-    let montants: Vec<MontantsLigne> = lignes_raw
-        .iter()
-        .map(|(_, _, qte, prix, remise_pct, taux_tva)| {
-            let brut = (*prix as f64 * qte).round() as i64;
-            let remise = (brut as f64 * remise_pct / 100.0).round() as i64;
-            let ht_ligne = brut - remise;
-            let remise_g_ligne = (ht_ligne as f64 * remise_g / 100.0).round() as i64;
-            let montant_ht = ht_ligne - remise_g_ligne;
-            let montant_tva = (montant_ht as f64 * taux_tva).round() as i64;
-            let montant_ttc = montant_ht + montant_tva;
-            // Prix unitaire TTC arrondi au franc : c'est LUI qui est stocke.
-            let prix_pratique = if *qte > 0.0 {
-                (montant_ttc as f64 / qte).round() as i64
-            } else {
-                *prix
-            };
-            MontantsLigne { montant_tva, prix_pratique }
-        })
-        .collect();
-
-    // Le montant du doit etre derive des prix_pratique REELLEMENT
-    // stockes, pas de la somme arithmetique des TTC de lignes : toutes
-    // les lectures recalculent SUM(prix_pratique * quantite), et
-    // l'arrondi du prix unitaire fait diverger les deux.
-    let total_net: i64 = lignes_raw
-        .iter()
-        .enumerate()
-        .map(|(i, (_, _, qte, _, _, _))| montants[i].prix_pratique as f64 * qte)
-        .sum::<f64>() as i64; // troncature, comme le CAST de SQLite
+    // Ce que le papier affiche, ligne par ligne.
+    let (parts, total_net) = parts_de_la_facture(&lignes_raw, remise_g);
 
     // D35 — une facture a un client de passage se paie en entier : le
     // comptant encaisse le total, le credit (meme avec acompte) est
@@ -2178,9 +2411,6 @@ pub fn valider_facture_sur_base(
 
     // 2. Insérer les lignes de vente + décrémenter le stock
     for (i, (art_id, uv_id, qte, prix_u, _remise_pct, taux_tva)) in lignes_raw.iter().enumerate() {
-        let montant_tva = montants[i].montant_tva;
-        let prix_pratique = montants[i].prix_pratique;
-
         // Facteur de l'unité de vente — `unite_vente` n'est pas
         // cloisonnee (D3), pas de filtre.
         let facteur: f64 = tx
@@ -2209,30 +2439,32 @@ pub fn valider_facture_sur_base(
         let a_decouvert = crate::coeur::stock::est_a_decouvert(dispo, qte_base)
             && crate::suivi_stock::est_suivi_sur(&mut tx, art_id);
 
-        tx.executer(
-            "INSERT INTO ligne_vente
-             (id, vente_id, article_id, unite_vente_id, depot_source_id,
-              source_approvisionnement, quantite, prix_reference,
-              prix_pratique, taux_tva, montant_tva, vente_a_decouvert,
-              cree_le, origine, dossier_id)
-             VALUES (?1,?2,?3,?4,?5,'stock',?6,?7,?8,?9,?10,?12,?11,'app',?13)",
-            &parametres![
-                uuid::Uuid::new_v4().to_string(),
-                vente_id.clone(),
-                art_id.clone(),
-                uv_id.clone(),
-                depot_id.clone(),
-                *qte,
-                *prix_u,
-                prix_pratique,
-                *taux_tva,
-                montant_tva,
-                now.clone(),
-                a_decouvert as i64,
-                dossier.clone()
-            ],
-        )
-        .map_err(|e| e.0)?;
+        for part in &parts[i] {
+            tx.executer(
+                "INSERT INTO ligne_vente
+                 (id, vente_id, article_id, unite_vente_id, depot_source_id,
+                  source_approvisionnement, quantite, prix_reference,
+                  prix_pratique, taux_tva, montant_tva, vente_a_decouvert,
+                  cree_le, origine, dossier_id)
+                 VALUES (?1,?2,?3,?4,?5,'stock',?6,?7,?8,?9,?10,?12,?11,'app',?13)",
+                &parametres![
+                    uuid::Uuid::new_v4().to_string(),
+                    vente_id.clone(),
+                    art_id.clone(),
+                    uv_id.clone(),
+                    depot_id.clone(),
+                    part.quantite,
+                    *prix_u,
+                    part.prix_pratique,
+                    *taux_tva,
+                    part.montant_tva,
+                    now.clone(),
+                    a_decouvert as i64,
+                    dossier.clone()
+                ],
+            )
+            .map_err(|e| e.0)?;
+        }
 
         // Le stock suit desormais son mouvement.
         if !stock_ailleurs {
@@ -2406,11 +2638,10 @@ pub fn valider_facture_sur_base(
 
 /// La facture automatique du POS, sur l'un ou l'autre moteur.
 ///
-/// Suit `creer_facture_depuis_vente_sur` pas a pas — meme absence de
-/// transaction que la version SQLite : c'est un geste NON BLOQUANT
-/// (Ventes.tsx l'appelle apres `creer_vente`, dans un `try/catch` qui
-/// avertit sans annuler la vente), donc son cout d'echec partiel est
-/// deja assume par l'appelant.
+/// Dans UNE transaction, et une seule facture par vente (A12) : un echec
+/// en route laissait une piece sans lignes, et le second essai en faisait
+/// une autre, avec un autre numero. La vente est prise D'ABORD — un
+/// second appel, meme simultane, attend puis rend la facture existante.
 pub fn creer_facture_depuis_vente_sur_base(
     base: &mut Base,
     vente_id: String,
@@ -2422,9 +2653,28 @@ pub fn creer_facture_depuis_vente_sur_base(
     let role = utilisateur_role.as_deref().unwrap_or("employe");
     let auteur_id = id_utilisateur_par_role_sur(base, role);
     let now = maintenant_iso();
+    let piece_id = uuid::Uuid::new_v4().to_string();
+    let mut tx = base.transaction().map_err(|e| e.0)?;
+    let prise = tx
+        .executer(
+            "UPDATE vente SET piece_id = ?1 WHERE id = ?2 AND dossier_id = ?3 AND piece_id IS NULL",
+            &parametres![piece_id.clone(), vente_id.clone(), dossier.clone()],
+        )
+        .map_err(|e| e.0)?;
+    if prise == 0 {
+        if let Some(f) = facture_de_la_vente_sur(&mut tx, &vente_id)? {
+            return Ok(f);
+        }
+        // Un lien vers une piece qui n'existe plus : il se remplace.
+        tx.executer(
+            "UPDATE vente SET piece_id = ?1 WHERE id = ?2 AND dossier_id = ?3",
+            &parametres![piece_id.clone(), vente_id.clone(), dossier.clone()],
+        )
+        .map_err(|e| e.0)?;
+    }
     // D35 : le client de la VENTE fait foi. L'ecran passe le « Comptant » ;
     // la vente, elle, est a la fiche de passage creee pour elle.
-    let client_id: String = base
+    let client_id: String = tx
         .lire_une(
             "SELECT client_id FROM vente WHERE id = ?1 AND dossier_id = ?2",
             &parametres![vente_id.clone(), dossier.clone()],
@@ -2434,12 +2684,11 @@ pub fn creer_facture_depuis_vente_sur_base(
         .unwrap_or(client_id);
 
     // Numerotation — meme fonction que les pieces saisies manuellement.
-    let numero = reserver_numero_sur(base, "facture")?;
-    let piece_id = uuid::Uuid::new_v4().to_string();
+    let numero = reserver_numero_sur(&mut tx, "facture")?;
 
     // Statut selon ce qui est REELLEMENT encaisse, pas selon le mode
     // annonce.
-    let total_vente: i64 = base
+    let total_vente: i64 = tx
         .lire_une(
             "SELECT CAST(COALESCE(SUM(prix_pratique * quantite), 0) AS BIGINT)
              FROM ligne_vente WHERE vente_id = ?1 AND dossier_id = ?2",
@@ -2450,7 +2699,7 @@ pub fn creer_facture_depuis_vente_sur_base(
         .flatten()
         .unwrap_or(0);
 
-    let total_paye: i64 = base
+    let total_paye: i64 = tx
         .lire_une(
             "SELECT CAST(COALESCE(SUM(montant), 0) AS BIGINT)
              FROM paiement WHERE vente_id = ?1 AND dossier_id = ?2",
@@ -2470,7 +2719,7 @@ pub fn creer_facture_depuis_vente_sur_base(
     };
     let _ = &mode_reglement;
 
-    base.executer(
+    tx.executer(
         "INSERT INTO piece_commerciale
          (id, type_piece, numero, statut, tiers_type, tiers_id,
           auteur_id, date_piece, remise_globale, note, cree_le, modifie_le, origine, dossier_id)
@@ -2495,7 +2744,7 @@ pub fn creer_facture_depuis_vente_sur_base(
     .map_err(|e| e.0)?;
 
     // Copier les lignes de vente -> lignes de piece.
-    let lignes: Vec<(String, String, f64, i64, i64, f64)> = base
+    let lignes: Vec<(String, String, f64, i64, i64, f64)> = tx
         .lire_plusieurs(
             "SELECT lv.article_id, lv.unite_vente_id, lv.quantite,
                     lv.prix_pratique,
@@ -2526,7 +2775,7 @@ pub fn creer_facture_depuis_vente_sur_base(
         } else {
             *prix
         };
-        base.executer(
+        tx.executer(
             "INSERT INTO ligne_piece
              (id, piece_id, article_id, unite_vente_id, quantite,
               prix_unitaire, remise_pct, remise_montant,
@@ -2549,23 +2798,33 @@ pub fn creer_facture_depuis_vente_sur_base(
         .map_err(|e| e.0)?;
     }
 
-    // Lier la vente a la piece via colonne optionnelle — non bloquant :
-    // la piece est creee, seul le lien manquerait.
-    if let Err(e) = base.executer(
-        "UPDATE vente SET piece_id = ?1 WHERE id = ?2 AND dossier_id = ?3",
-        &parametres![piece_id.clone(), vente_id.clone(), dossier],
-    ) {
-        crate::journal::anomalie_sur(base, "vente", &vente_id, None, serde_json::json!({
-            "message": format!("Lien vente → pièce non établi : {}", e.0),
-            "piece_id": piece_id,
-        }));
-    }
+    tx.valider().map_err(|e| e.0)?;
 
     Ok(serde_json::json!({
         "piece_id": piece_id,
         "numero":   numero,
         "statut":   statut,
     }))
+}
+
+/// La facture deja liee a cette vente.
+fn facture_de_la_vente_sur(acces: &mut impl Acces, vente_id: &str) -> Result<Option<serde_json::Value>, String> {
+    let dossier = acces.dossier().to_string();
+    acces
+        .lire_une(
+            "SELECT pc.id, pc.numero, pc.statut
+             FROM vente v JOIN piece_commerciale pc ON pc.id = v.piece_id
+             WHERE v.id = ?1 AND v.dossier_id = ?2",
+            &parametres![vente_id, dossier],
+            |r| {
+                Ok(serde_json::json!({
+                    "piece_id": r.get::<String>(0)?,
+                    "numero":   r.get::<String>(1)?,
+                    "statut":   r.get::<String>(2)?,
+                }))
+            },
+        )
+        .map_err(|e| e.0)
 }
 
 // =====================================================================
@@ -2600,21 +2859,23 @@ fn factures_ouvertes_sur(acces: &mut impl Acces, fournisseur_id: &str) -> Result
         .map_err(|e| e.0)
 }
 
-pub fn reallouer_globaux_sur(acces: &mut impl Acces, fournisseur_id: &str, now: &str) -> Result<i64, String> {
+pub fn reallouer_globaux_sur(acces: &mut impl Acces, fournisseur_id: &str, _now: &str) -> Result<i64, String> {
     let dossier = acces.dossier().to_string();
-    let globales: Vec<(String, i64, String, Option<String>, Option<String>, String)> = acces
+    let globales: Vec<(String, i64, String, Option<String>, Option<String>, String, String)> = acces
         .lire_plusieurs(
-            "SELECT id, montant, mode, note, auteur_id, date_paiement
+            "SELECT id, montant, mode, note, auteur_id, date_paiement, cree_le
              FROM paiement_fournisseur
              WHERE fournisseur_id = ?1 AND piece_id IS NULL AND dossier_id = ?2
              ORDER BY date_paiement ASC",
             &parametres![fournisseur_id, dossier.clone()],
-            |r| Ok((r.get::<String>(0)?, r.get::<i64>(1)?, r.get::<String>(2)?, r.get::<Option<String>>(3)?, r.get::<Option<String>>(4)?, r.get::<String>(5)?)),
+            |r| Ok((r.get::<String>(0)?, r.get::<i64>(1)?, r.get::<String>(2)?, r.get::<Option<String>>(3)?, r.get::<Option<String>>(4)?, r.get::<String>(5)?, r.get::<String>(6)?)),
         )
         .map_err(|e| e.0)?;
 
     let mut reparties = 0_i64;
-    for (id, montant, mode, note, auteur, date_p) in globales {
+    // `cree_le` reste celui de la saisie : c'est lui qui dit dans quelle
+    // session l'argent est sorti (A6).
+    for (id, montant, mode, note, auteur, date_p, saisi_le) in globales {
         // Restes relus A CHAQUE ligne : la precedente vient de les reduire.
         let ouvertes = factures_ouvertes_sur(acces, fournisseur_id)?;
         let parts = crate::coeur::calcul::repartir_reglement(montant, &ouvertes);
@@ -2637,7 +2898,7 @@ pub fn reallouer_globaux_sur(acces: &mut impl Acces, fournisseur_id: &str, now: 
                      VALUES (?1,?2,?3,?4,CAST(?5 AS TEXT),CAST(?6 AS TEXT),?7,?8,'reimputation',CAST(?9 AS TEXT),?10)",
                     &parametres![
                         uuid::Uuid::new_v4().to_string(), fournisseur_id, *part, mode.clone(),
-                        note.clone(), auteur.clone(), date_p.clone(), now, pid.clone(), dossier.clone()
+                        note.clone(), auteur.clone(), date_p.clone(), saisi_le.clone(), pid.clone(), dossier.clone()
                     ],
                 )
                 .map_err(|e| e.0)?;

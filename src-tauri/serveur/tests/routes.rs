@@ -1554,3 +1554,41 @@ fn la_caissiere_ne_lit_ni_les_salaires_ni_la_liste_des_dettes() {
     let p = ok(&fanta, "lire_pieces_client", json!({ "clientId": client }));
     assert!(p[0]["reste"].is_null() && p[0]["total_paye"].is_null() && p[0]["total_ttc"].is_i64(), "{p}");
 }
+
+/// E1 et A12 (lot 8) : le reseau tombe apres la reponse, l'ecran renvoie
+/// la meme vente avec sa cle, puis redemande sa facture.
+#[test]
+fn une_vente_renvoyee_avec_sa_cle_revient_sans_se_dedoubler() {
+    let srv = lancer();
+    let port = srv.port;
+    let (admin, _) = connexion(port);
+    let ok = |commande: &str, p: Value| -> Value {
+        let (code, v) = rpc(port, &admin, commande, p);
+        assert_eq!(code, 200, "{commande} : {v}");
+        v["donnee"].clone()
+    };
+    let article = ok("lire_articles_avec_unites", json!({}))[0].clone();
+    let unite = article["unites"][0].clone();
+    let depot = ok("lire_depot_defaut", json!({}))["id"].clone();
+    let client = ok("lire_client_generique", json!({}))["id"].clone();
+    ok("ouvrir_session_caisse", json!({ "fondOuverture": 0 }));
+    let cle = "6b0c1f0e-3f61-4a1e-9a57-0d3c4c7f2b11";
+    let vente = json!({
+        "cle": cle, "clientId": client, "depotId": depot, "modeReglement": "comptant",
+        "montantPaye": unite["prix_reference"], "modePaiement": "especes",
+        "lignes": [{
+            "article_id": article["id"], "unite_vente_id": unite["id"], "depot_source_id": depot,
+            "source_approvisionnement": "stock", "quantite": 1.0, "facteur": unite["facteur"],
+            "prix_reference": unite["prix_reference"], "prix_pratique": unite["prix_reference"]
+        }]
+    });
+    let premiere = ok("creer_vente", vente.clone());
+    assert_eq!(premiere["vente_id"], cle);
+    let mut attendue = premiere.clone();
+    attendue["deja_enregistree"] = json!(true);
+    assert_eq!(ok("creer_vente", vente), attendue);
+    let f = json!({ "venteId": cle, "clientId": client, "modeReglement": "comptant" });
+    assert_eq!(ok("creer_facture_depuis_vente", f.clone()), ok("creer_facture_depuis_vente", f));
+    let r = ok("lire_resume_dashboard", json!({}));
+    assert_eq!((&r["nb_ventes_jour"], &r["caisse_solde"], &r["caisse_hors_tiroir"]), (&json!(1), &unite["prix_reference"], &json!(0)), "{r}");
+}

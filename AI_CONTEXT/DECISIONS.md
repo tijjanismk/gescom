@@ -2680,6 +2680,87 @@ les deux lots se livrent ensemble.
 - Le chèque du même numéro et de la même banque est refusé tous dossiers
   confondus (`cheques.rs`).
 
+## D67 — Un même chiffre a une seule définition (25/12/2026)
+
+Le lot 8 de la revue générale (A9, D2, D3, H1, I2, I4, I7 ; A6, A11, A12 ;
+la moitié serveur de E1).
+
+**Tranché par le propriétaire le 25/12/2026** :
+
+1. **La tuile Caisse montre deux montants nommés** (« les deux
+   spécifiés ») : les billets dans le tiroir, et ce qui est hors tiroir
+   (Orange Money, Moov, chèques). Le premier est celui de l'écran Caisse.
+2. **Un article en stock négatif vaut 0 F, et se signale**, partout :
+   magasins, rapport, état du stock.
+
+**Le point 4, la ligne écrite en deux pour tomber juste, validé par le
+propriétaire le 25/12/2026** (« Oui, garder »).
+
+**Décidé en codant** ; **les points 5, 7 et 9 se voient : à valider**.
+
+3. **Le total d'une pièce** (`coeur::pieces::totaux`) : HT − remise = net,
+   net + TVA = TTC. La remise globale baisse aussi la TVA et s'arrondit
+   ligne par ligne. Le papier, la liste, la validation et le récapitulatif
+   de TVA lisent cette fonction.
+4. **Le client doit ce que dit le papier** (A9), sans colonne nouvelle.
+   Toutes les lectures font SUM(prix × quantité) avec un prix entier :
+   2 000 vis pour 29 100 F s'écrivent 1 100 à 15 F et 900 à 14 F
+   (`calcul::parts_au_franc`). Une seule ligne quand le prix tombe juste.
+   Un seul mouvement de stock.
+   - *Écarté* : une colonne « montant » sur `ligne_vente`. Plus lisible,
+     mais une migration et une soixantaine de lectures à changer.
+   - *Effet visible* : la fenêtre de retour et le cahier du jour montrent
+     alors deux lignes du même article. Rendre UNE vis rend 15 F ou 14 F
+     selon la ligne choisie ; tout rendre rend 29 100 F.
+   - Au poids, un produit qui ne tombe pas sur un franc entier relève la
+     quantité d'un millionième de franc : SQLite tronque les sommes. 300
+     factures tirées au sort tombent juste sur les deux moteurs.
+5. **Une facture validée avant ce lot n'est pas réécrite** : son papier
+   et sa créance disent ce qu'ils disaient. Sans TVA, le papier A4 d'une
+   telle facture reste donc contradictoire (TOTAL 29 100, RESTE DÛ
+   30 000), et le ticket dit 30 000.
+6. **Une créance** (`calcul::creance`, `creances::ouvertes`) : une vente
+   ouverte ou payée en partie, et ce qu'elle doit encore, vente par vente.
+   Ni annulée, ni irrécouvrable, ni résidu de 5 F. Onze écrans la lisent :
+   comptoir, liste et fiche des clients, état des créances, tableau de
+   bord, rapport par ancienneté, palmarès, chiffre du mois, comparatif des
+   magasins, cahier du jour, relances.
+7. **La valeur du stock** compte les articles suivis (D36) des magasins
+   ouverts. Un magasin fermé garde sa valeur sur sa propre ligne. L'état
+   du stock imprimé (la feuille de comptage) ne liste donc plus les
+   articles non suivis, ni le rapport un magasin fermé.
+8. **Les quantités des palmarès sont dans l'unité de base** : un sac de
+   50 kg compte 50, au prix d'achat du kilo.
+9. **La clé d'une vente** (E1) : un uuid tiré par l'écran devient son
+   identifiant. Un second appel rend la première réponse, avec
+   `deja_enregistree`, avant tout refus. Ce qui n'est pas un uuid est
+   refusé (l'autre choix : l'ignorer, et la vente se dédoublerait sans
+   le dire).
+10. **Une vente du comptoir, une facture** (A12) : une transaction, la
+    vente prise d'abord. Rappelée, la commande rend la facture existante.
+11. **Un paiement appartient à la session où il a été SAISI** (`cree_le`),
+    pas à la date de l'affaire (A6), côté client et côté fournisseur. Une
+    avance imputée plus tard sur une facture garde son heure de saisie.
+12. **Le plafond de remboursement juge l'argent qui sort** (A11) : ni un
+    avoir gardé, ni la valeur d'un échange — seulement son reliquat.
+
+**Reste nommé** :
+- l'état du stock double un article qui a deux unités de facteur 1 (I6) ;
+- `CAST(SUM(…))` tronque sur SQLite et arrondit sur PostgreSQL (F11) ;
+- une facture FOURNISSEUR avec remise globale : sa dette additionne HT +
+  TVA sans la remise (D62, point 4), son papier la déduit ;
+- un versement global au fournisseur ANNULÉ se réimpute quand même sur la
+  facture suivante, son annulation non : la facture paraît payée
+  (`argent::reallouer_globaux_sur`). Trouvé en écrivant les tests ;
+- l'exercice de la date et les permissions se jugent dans le serveur, avant
+  la clé (`api.rs:513`) : une vente renvoyée après la clôture de son
+  exercice est refusée alors qu'elle existe ;
+- `outils/papiers-exemples.ts` n'a pas d'exemple avec `par_taux` ni
+  `en_negatif` : `verifier:papiers` ne passe pas par ces deux bouts ;
+- le tableau de bord compte des VENTES impayées et écrit « clients » ;
+- `creer_facture_depuis_vente` pour une vente inconnue crée une facture
+  vide (déjà ainsi avant).
+
 ## D68 — « Non, pas de TVA » la coupe vraiment (25/12/2026)
 
 **Signalé puis tranché par le propriétaire le 25/12/2026** : « meme si

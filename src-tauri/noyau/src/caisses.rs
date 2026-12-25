@@ -82,6 +82,40 @@ pub fn exiger(
     })
 }
 
+/// Ce paiement a-t-il ete SAISI pendant la session encore ouverte ? C'est
+/// ce qui decide si sa ligne de caisse se corrige encore, ou si la cloture
+/// l'a deja absorbee.
+///
+/// `saisi_le` est le `cree_le` du paiement, jamais sa `date_paiement` : un
+/// reglement antidate porte la date de l'affaire, mais son argent est
+/// entre dans la session ou on l'a saisi. Juge sur la date de l'affaire,
+/// l'annuler laissait 50 000 F de trop au theorique (A6).
+pub fn saisi_dans_la_session_ouverte(conn: &Connection, saisi_le: &str) -> bool {
+    conn.query_row(
+        "SELECT COUNT(*) FROM session_caisse
+         WHERE statut = 'ouverte' AND ?1 >= cree_le",
+        rusqlite::params![saisi_le],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n > 0)
+    .unwrap_or(false)
+}
+
+/// La meme regle, dans le dossier courant.
+pub fn saisi_dans_la_session_ouverte_sur(acces: &mut impl Acces, saisi_le: &str) -> Result<bool, String> {
+    let dossier = acces.dossier().to_string();
+    Ok(acces
+        .lire_une(
+            "SELECT COUNT(*) FROM session_caisse
+             WHERE statut = 'ouverte' AND CAST(?1 AS TEXT) >= cree_le AND dossier_id = ?2",
+            &parametres![saisi_le, dossier],
+            |r| r.get::<i64>(0),
+        )
+        .map_err(|e| e.0)?
+        .unwrap_or(0)
+        > 0)
+}
+
 // =====================================================================
 //  SUR L'UN OU L'AUTRE MOTEUR
 // =====================================================================

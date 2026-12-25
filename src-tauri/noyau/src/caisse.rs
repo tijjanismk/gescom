@@ -39,6 +39,7 @@ pub fn lire_resume_caisse(
                 "entrees_especes":  0,
                 "sorties_especes":  0,
                 "solde_theorique":  0,
+                "hors_tiroir":      0,
                 "nb_transactions":  0,
                 "ouvert_le":        null,
             }))
@@ -99,6 +100,9 @@ pub fn lire_resume_caisse(
                 "entrees_especes": entrees_especes,
                 "sorties_especes": sorties_especes,
                 "solde_theorique": solde_theorique,
+                // D2 : recu pendant la session, mais pas dans le tiroir.
+                "hors_tiroir":     crate::coeur::caisse::hors_tiroir(
+                    total_entrees, total_sorties, entrees_especes, sorties_especes),
                 "nb_transactions": nb_transactions,
                 "ouvert_le":       ouvert_le,
             }))
@@ -605,40 +609,43 @@ pub fn lire_resume_caisse_sur(base: &mut Base) -> Result<serde_json::Value, Stri
             "entrees_especes":  0,
             "sorties_especes":  0,
             "solde_theorique":  0,
+            "hors_tiroir":      0,
             "nb_transactions":  0,
             "ouvert_le":        null,
         }));
     };
 
-    let mut somme = |sql: &str, params: &[crate::base::Valeur]| -> i64 {
-        base.lire_une(sql, params, |r| r.get::<i64>(0)).ok().flatten().unwrap_or(0)
+    // L'erreur REMONTE : un 0 silencieux dirait « tiroir vide », ici et au
+    // tableau de bord qui lit ces chiffres (D2).
+    let mut somme = |sql: &str, params: &[crate::base::Valeur]| -> Result<i64, String> {
+        Ok(base.lire_une(sql, params, |r| r.get::<i64>(0)).map_err(|e| e.0)?.unwrap_or(0))
     };
 
     let total_entrees = somme(
         "SELECT CAST(COALESCE(SUM(montant), 0) AS BIGINT) FROM mouvement_caisse
          WHERE session_id = ?1 AND sens = 'entree' AND motif <> 'ouverture' AND dossier_id = ?2",
         &parametres![session_id.clone(), dossier.clone()],
-    );
+    )?;
     let total_sorties = somme(
         "SELECT CAST(COALESCE(SUM(montant), 0) AS BIGINT) FROM mouvement_caisse
          WHERE session_id = ?1 AND sens = 'sortie' AND dossier_id = ?2",
         &parametres![session_id.clone(), dossier.clone()],
-    );
+    )?;
     let entrees_especes = somme(
         "SELECT CAST(COALESCE(SUM(montant), 0) AS BIGINT) FROM mouvement_caisse
          WHERE session_id = ?1 AND sens = 'entree' AND moyen = 'especes'
            AND motif <> 'ouverture' AND dossier_id = ?2",
         &parametres![session_id.clone(), dossier.clone()],
-    );
+    )?;
     let sorties_especes = somme(
         "SELECT CAST(COALESCE(SUM(montant), 0) AS BIGINT) FROM mouvement_caisse
          WHERE session_id = ?1 AND sens = 'sortie' AND moyen = 'especes' AND dossier_id = ?2",
         &parametres![session_id.clone(), dossier.clone()],
-    );
+    )?;
     let nb_transactions = somme(
         "SELECT COUNT(*) FROM mouvement_caisse WHERE session_id = ?1 AND dossier_id = ?2",
         &parametres![session_id.clone(), dossier.clone()],
-    );
+    )?;
 
     let solde_theorique =
         crate::coeur::caisse::solde_theorique(fond_ouverture, entrees_especes, sorties_especes);
@@ -652,6 +659,9 @@ pub fn lire_resume_caisse_sur(base: &mut Base) -> Result<serde_json::Value, Stri
         "entrees_especes": entrees_especes,
         "sorties_especes": sorties_especes,
         "solde_theorique": solde_theorique,
+        // D2 : recu pendant la session, mais pas dans le tiroir.
+        "hors_tiroir":     crate::coeur::caisse::hors_tiroir(
+            total_entrees, total_sorties, entrees_especes, sorties_especes),
         "nb_transactions": nb_transactions,
         "ouvert_le":       ouvert_le,
     }))

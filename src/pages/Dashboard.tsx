@@ -28,7 +28,10 @@ interface ResumeDashboard {
   total_avoirs_ouverts: number;
   stock_ruptures: number;
   stock_alertes: number;
+  /** Les billets dans le tiroir, le chiffre de l'écran Caisse (D2). */
   caisse_solde: number;
+  /** Orange Money, Moov Money, chèques reçus pendant la session. */
+  caisse_hors_tiroir: number;
   caisse_session_ouverte: boolean;
   factures_brouillon: number;
   commandes_en_attente: number;
@@ -423,9 +426,11 @@ export function Dashboard({ onAnomalies, onExercices }: {
           {/* Session fermee = tuile inactive : D46, aucune operation
               d'argent n'est acceptee dans cet etat. */}
           <KpiCard
-            titre="Caisse"
+            titre="Caisse : billets dans le tiroir"
             valeur={fmtCompact(r.caisse_solde)}
-            sous={r.caisse_session_ouverte ? "Session ouverte" : "Session fermée"}
+            sous={r.caisse_session_ouverte
+              ? `Hors tiroir (Orange Money, Moov, chèques) : ${fmtCompact(r.caisse_hors_tiroir)}`
+              : "Session fermée"}
             variante="neutral"
             inactif={!r.caisse_session_ouverte}
           />

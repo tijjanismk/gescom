@@ -3690,3 +3690,12 @@ les filtres des Pièces, l'entrée de stock et les plafonds.
 Branche `correctif/tva-boutique`, partie du lot 6. Le propriétaire avait
 répondu « Non », le comptoir ajoutait encore 18 % : le réglage ne touchait
 que les nouveaux articles. **Pas vu** : l'écran, dans la vraie fenêtre.
+
+## 25/12/2026 — Lot 8 de la revue : les chiffres
+
+`tests/chiffres_base.rs` : 22 scénarios, dont 21 écrits d'abord et 19
+rouges sur le code du lot 6 (le 22e, les 300 factures, est né de la
+relecture). Chacun lit le chiffre par tous les écrans qui le donnent,
+sur les deux moteurs et dans les deux versions. Un test AJOUTÉ à `routes.rs`
+pour la clé (`une_vente_renvoyee_avec_sa_cle_revient_sans_se_dedoubler`).
+Aucun test existant modifié.

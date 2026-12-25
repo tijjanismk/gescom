@@ -102,6 +102,22 @@ pub fn est_a_decouvert(stock_actuel: f64, quantite_demandee: f64) -> bool {
     quantite_demandee > stock_actuel
 }
 
+/// Un article dont le stock est passé sous zéro : à signaler, partout où
+/// l'on dit une valeur (I7).
+pub fn en_negatif(quantite: f64) -> bool {
+    quantite < 0.0
+}
+
+/// Ce que vaut le stock d'un article dans UN magasin, au dernier prix
+/// d'achat (I7, choix du propriétaire le 25/12/2026) : un stock négatif
+/// vaut 0 F, et se signale (`en_negatif`). Il ne se retranche pas de la
+/// valeur des autres : on n'a pas moins de ciment parce qu'il manque du
+/// riz. La valeur d'un magasin, d'un rapport, d'un état est la somme de
+/// ces lignes, articles suivis (D36) et magasins ouverts.
+pub fn valeur(quantite: f64, prix_achat: i64) -> i64 {
+    if en_negatif(quantite) { 0 } else { (prix_achat as f64 * quantite).round() as i64 }
+}
+
 /// Marge brute sur une vente.
 pub fn marge(prix_vente: i64, prix_achat: i64, quantite: f64) -> i64 {
     ((prix_vente - prix_achat) as f64 * quantite).round() as i64
@@ -165,6 +181,14 @@ pub fn lire_suivi_csv(valeur: &str) -> Result<Option<bool>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_stock_negatif_vaut_zero_et_se_signale() {
+        assert_eq!((valeur(100.0, 500), en_negatif(100.0)), (50_000, false));
+        assert_eq!((valeur(-100.0, 500), en_negatif(-100.0)), (0, true));
+        assert_eq!((valeur(0.0, 500), en_negatif(0.0)), (0, false));
+        assert_eq!(valeur(1.5, 333), 500);
+    }
 
     #[test]
     fn la_colonne_suivre_le_stock_se_lit_sans_deviner() {

@@ -66,6 +66,13 @@ pub fn avoir_applicable(statut_vente: &str, total: i64, paye: i64, demande: i64)
     Ok(demande.min(super::calcul::reste_exigible(total, paye)).max(0))
 }
 
+/// Les especes qui sortent du tiroir quand un article revient (A11) : le
+/// plafond de remboursement ne se juge que sur elles. Garder un avoir ne
+/// sort rien ; un echange ne sort que son reliquat, juge a sa sortie.
+pub fn especes_sorties(mode_resolution: &str, part_especes: i64) -> i64 {
+    if mode_resolution == "remboursement" { part_especes } else { 0 }
+}
+
 /// Ce qui reste a rendre de chaque ligne d'une facture fournisseur,
 /// compte en unite de base : (article, quantite, facteur) et ce que les
 /// retours de cette facture ont deja renvoye par article.
@@ -156,6 +163,13 @@ mod tests {
         assert_eq!(avoir_applicable("payee", 10_000, 10_000, 2_000), Ok(0));
         assert!(avoir_applicable("annulee", 10_000, 0, 1).is_err());
         assert!(avoir_applicable("irrecouvrable", 10_000, 0, 1).is_err());
+    }
+
+    #[test]
+    fn garder_un_avoir_ne_sort_pas_un_franc() {
+        assert_eq!(especes_sorties("remboursement", 80_000), 80_000);
+        assert_eq!(especes_sorties("avoir_conserve", 80_000), 0);
+        assert_eq!(especes_sorties("echange", 80_000), 0);
     }
 
     #[test]

@@ -810,9 +810,9 @@ pub fn annuler_paiement_fournisseur(
     let auteur_id = crate::argent::id_utilisateur_par_role(&conn, role);
     let maintenant = crate::utils::maintenant_iso();
 
-    let (montant, mode, fournisseur_id, piece_id, date_paiement, est_annulation):
+    let (montant, mode, fournisseur_id, piece_id, saisi_le, est_annulation):
         (i64, String, String, Option<String>, String, bool) = conn.query_row(
-        "SELECT montant, mode, fournisseur_id, piece_id, date_paiement,
+        "SELECT montant, mode, fournisseur_id, piece_id, cree_le,
                 annule_paiement_id IS NOT NULL
          FROM paiement_fournisseur WHERE id = ?1",
         rusqlite::params![paiement_id],
@@ -833,11 +833,7 @@ pub fn annuler_paiement_fournisseur(
         return Err("Ce paiement a déjà été annulé.".to_string());
     }
 
-    let dans_session_ouverte: bool = conn.query_row(
-        "SELECT COUNT(*) FROM session_caisse
-         WHERE statut = 'ouverte' AND ?1 >= cree_le",
-        rusqlite::params![date_paiement], |r| r.get::<_, i64>(0),
-    ).map(|n| n > 0).unwrap_or(false);
+    let dans_session_ouverte = crate::caisses::saisi_dans_la_session_ouverte(conn, &saisi_le);
 
     // `touche_la_caisse` : un virement ou un cheque ne passe pas par le
     // tiroir, exactement comme l'avoir cote client (D29).
@@ -1555,9 +1551,9 @@ pub fn annuler_paiement_fournisseur_sur_base(
     let auteur_id = crate::argent::id_utilisateur_par_role_sur(base, role);
     let maintenant = maintenant_iso();
 
-    let (montant, mode, fournisseur_id, piece_id, date_paiement, est_annulation): (i64, String, String, Option<String>, String, bool) = base
+    let (montant, mode, fournisseur_id, piece_id, saisi_le, est_annulation): (i64, String, String, Option<String>, String, bool) = base
         .lire_une(
-            "SELECT montant, mode, fournisseur_id, piece_id, date_paiement, annule_paiement_id IS NOT NULL
+            "SELECT montant, mode, fournisseur_id, piece_id, cree_le, annule_paiement_id IS NOT NULL
              FROM paiement_fournisseur WHERE id = ?1 AND dossier_id = ?2",
             &parametres![paiement_id.clone(), dossier.clone()],
             |r| Ok((r.get::<i64>(0)?, r.get::<String>(1)?, r.get::<String>(2)?, r.get::<Option<String>>(3)?, r.get::<String>(4)?, r.get::<bool>(5)?)),
@@ -1580,16 +1576,7 @@ pub fn annuler_paiement_fournisseur_sur_base(
     if deja > 0 {
         return Err("Ce paiement a déjà été annulé.".to_string());
     }
-    let dans_session_ouverte: bool = base
-        .lire_une(
-            "SELECT COUNT(*) FROM session_caisse
-             WHERE statut = 'ouverte' AND CAST(?1 AS TEXT) >= cree_le AND dossier_id = ?2",
-            &parametres![date_paiement, dossier.clone()],
-            |r| r.get::<i64>(0),
-        )
-        .map_err(|e| e.0)?
-        .map(|n| n > 0)
-        .unwrap_or(false);
+    let dans_session_ouverte = crate::caisses::saisi_dans_la_session_ouverte_sur(base, &saisi_le)?;
     // Un virement ou un cheque ne passe pas par le tiroir (D29).
     let touche_la_caisse = mode != "virement" && mode != "cheque";
     let effet = crate::coeur::calcul::effet_caisse_annulation(remboursement, dans_session_ouverte, touche_la_caisse);

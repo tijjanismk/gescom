@@ -354,7 +354,10 @@ export interface ResumeDashboardApi {
   total_avoirs_ouverts: number;
   stock_ruptures: number;
   stock_alertes: number;
+  /** Les billets dans le tiroir (D67). */
   caisse_solde: number;
+  /** Orange Money, Moov, chèques : hors du tiroir. */
+  caisse_hors_tiroir: number;
   caisse_session_ouverte: boolean;
   factures_brouillon: number;
   commandes_en_attente: number;

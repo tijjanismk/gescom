@@ -237,27 +237,31 @@ pub fn modifier_client(
     Ok(())
 }
 
-/// Les clients et ce qu'ils doivent, du plus endette au moins.
+/// Pose sur chaque client ce qu'il doit, et range du plus endette au
+/// moins ; a dette egale, l'ordre des noms.
+fn avec_creances(mut clients: Vec<serde_json::Value>, creances: &[crate::creances::Creance]) -> Vec<serde_json::Value> {
+    let dus = crate::creances::par_client(creances);
+    for c in clients.iter_mut() {
+        c["total_creances"] = c["id"].as_str().and_then(|id| dus.get(id)).copied().unwrap_or(0).into();
+    }
+    clients.sort_by_key(|c| std::cmp::Reverse(c["total_creances"].as_i64()));
+    clients
+}
+
+/// Les clients et ce qu'ils doivent, du plus endette au moins. Une vente
+/// annulee ou irrecouvrable n'est pas une creance (I4).
 pub fn lire_clients_avec_creances(
     conn: &rusqlite::Connection,
 ) -> Result<Vec<serde_json::Value>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT c.id, c.code, c.nom, c.telephone,
-                CAST(COALESCE(SUM(
-                  CASE WHEN v.statut != 'payee' THEN
-                    (SELECT COALESCE(SUM(prix_pratique * quantite), 0)
-                     FROM ligne_vente WHERE vente_id = v.id) -
-                    (SELECT COALESCE(SUM(montant), 0)
-                     FROM paiement WHERE vente_id = v.id)
-                  ELSE 0 END
-                ), 0) AS INTEGER) as total_creances,
                 COUNT(DISTINCT v.id) as nb_ventes
          FROM client c
          LEFT JOIN vente v ON v.client_id = c.id
          WHERE c.actif = 1 AND c.est_generique = 0
          GROUP BY c.id
-         ORDER BY total_creances DESC, c.nom ASC",
+         ORDER BY c.nom ASC",
         )
         .map_err(|e| e.to_string())?;
 
@@ -268,14 +272,13 @@ pub fn lire_clients_avec_creances(
                 "code": row.get::<_,String>(1)?,
                 "nom": row.get::<_,String>(2)?,
                 "telephone": row.get::<_,Option<String>>(3)?,
-                "total_creances": row.get::<_,i64>(4)?,
-                "nb_ventes": row.get::<_,i64>(5)?,
+                "nb_ventes": row.get::<_,i64>(4)?,
             }))
         })
         .map_err(|e| e.to_string())?
         .filter_map(|r| r.ok())
         .collect();
-    Ok(x)
+    Ok(avec_creances(x, &crate::creances::ouvertes(conn)?))
 }
 
 // =====================================================================
@@ -559,22 +562,14 @@ pub fn lire_clients_avec_creances_sur(
     base: &mut Base,
 ) -> Result<Vec<serde_json::Value>, String> {
     let dossier = base.dossier().to_string();
-    base.lire_plusieurs(
+    let clients = base.lire_plusieurs(
         "SELECT c.id, c.code, c.nom, c.telephone,
-                CAST(COALESCE(SUM(
-                  CASE WHEN v.statut <> 'payee' THEN
-                    (SELECT COALESCE(SUM(prix_pratique * quantite), 0)
-                     FROM ligne_vente WHERE vente_id = v.id) -
-                    (SELECT COALESCE(SUM(montant), 0)
-                     FROM paiement WHERE vente_id = v.id)
-                  ELSE 0 END
-                ), 0) AS BIGINT) as total_creances,
                 COUNT(DISTINCT v.id) as nb_ventes
          FROM client c
          LEFT JOIN vente v ON v.client_id = c.id
          WHERE c.actif = 1 AND c.est_generique = 0 AND c.dossier_id = ?1
          GROUP BY c.id, c.code, c.nom, c.telephone
-         ORDER BY total_creances DESC, c.nom ASC",
+         ORDER BY c.nom ASC",
         &parametres![dossier],
         |r| {
             Ok(serde_json::json!({
@@ -582,12 +577,12 @@ pub fn lire_clients_avec_creances_sur(
                 "code": r.get::<String>(1)?,
                 "nom": r.get::<String>(2)?,
                 "telephone": r.get::<Option<String>>(3)?,
-                "total_creances": r.get::<i64>(4)?,
-                "nb_ventes": r.get::<i64>(5)?,
+                "nb_ventes": r.get::<i64>(4)?,
             }))
         },
     )
-    .map_err(|e| e.0)
+    .map_err(|e| e.0)?;
+    Ok(avec_creances(clients, &crate::creances::ouvertes_sur(base)?))
 }
 
 pub fn lire_config_scanner_sur(base: &mut Base) -> Result<bool, String> {

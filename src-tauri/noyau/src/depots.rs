@@ -20,9 +20,6 @@ pub fn lire_depots_detail(
                 (SELECT COUNT(*) FROM stock_depot sd
                   JOIN article a ON a.id = sd.article_id
                   WHERE sd.depot_id = d.id AND sd.quantite > 0 AND a.actif = 1),
-                CAST(COALESCE((SELECT SUM(sd.quantite * COALESCE(a.dernier_prix_achat,0))
-                  FROM stock_depot sd JOIN article a ON a.id = sd.article_id
-                  WHERE sd.depot_id = d.id AND sd.quantite > 0), 0) AS INTEGER),
                 (SELECT COUNT(*) FROM vente v WHERE v.depot_id = d.id),
                 -- Unites encore presentes, et unites manquantes : l'ecran
                 -- doit pouvoir prevenir avant une desactivation forcee.
@@ -34,21 +31,47 @@ pub fn lire_depots_detail(
          ORDER BY d.est_defaut DESC, d.nom"
     ).map_err(|e| e.to_string())?;
 
+    let valeurs = {
+        let mut st = conn.prepare(
+            "SELECT sd.depot_id, sd.quantite, CAST(COALESCE(a.dernier_prix_achat, 0) AS INTEGER)
+             FROM stock_depot sd JOIN article a ON a.id = sd.article_id
+             WHERE a.actif = 1 AND a.gere_en_stock = 1"
+        ).map_err(|e| e.to_string())?;
+        let lignes: Vec<(String, f64, i64)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .and_then(|l| l.collect()).map_err(|e| e.to_string())?;
+        valeur_par_depot(lignes)
+    };
     let x = st.query_map([], |r| {
+        let id: String = r.get(0)?;
+        let (valeur, negatifs) = valeurs.get(&id).copied().unwrap_or_default();
         Ok(serde_json::json!({
-            "id":            r.get::<_, String>(0)?,
+            "id":            id,
             "nom":           r.get::<_, String>(1)?,
             "est_defaut":    r.get::<_, i64>(2)? != 0,
             "actif":         r.get::<_, i64>(3)? != 0,
             "nb_articles":   r.get::<_, i64>(4)?,
-            "valeur_stock":  r.get::<_, i64>(5)?,
-            "nb_ventes":     r.get::<_, i64>(6)?,
-            "unites_stock":  r.get::<_, f64>(7)?,
-            "unites_manque": r.get::<_, f64>(8)?,
+            "valeur_stock":  valeur,
+            "nb_negatifs":   negatifs,
+            "nb_ventes":     r.get::<_, i64>(5)?,
+            "unites_stock":  r.get::<_, f64>(6)?,
+            "unites_manque": r.get::<_, f64>(7)?,
         }))
     }).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
 
     Ok(x)
+}
+
+/// Par magasin : la valeur de son stock et ses articles en negatif, de
+/// (magasin, quantite, prix d'achat). La regle est celle du rapport et de
+/// l'etat du stock (`coeur::stock::valeur`, I7).
+fn valeur_par_depot(lignes: Vec<(String, f64, i64)>) -> std::collections::HashMap<String, (i64, i64)> {
+    let mut par_depot = std::collections::HashMap::new();
+    for (depot, quantite, prix) in lignes {
+        let d: &mut (i64, i64) = par_depot.entry(depot).or_default();
+        d.0 += crate::coeur::stock::valeur(quantite, prix);
+        d.1 += crate::coeur::stock::en_negatif(quantite) as i64;
+    }
+    par_depot
 }
 
 pub fn creer_depot(
@@ -294,7 +317,8 @@ pub fn lire_stock_depot(
 /// Une ligne du comparatif entre magasins (D53) : le chiffre est net des
 /// retours dates dans la periode sur les ventes du magasin (l'echange
 /// mis a part) ; l'encaisse ne compte pas la dette eteinte par un retour ;
-/// l'impaye reste ce que les ventes de la periode doivent encore.
+/// l'impaye est ce que les ventes de la periode doivent encore, vente par
+/// vente (`creances::ouvertes`, I4).
 fn resume_d_un_depot(
     id: String,
     nom: String,
@@ -303,6 +327,7 @@ fn resume_d_un_depot(
     tout_paye: i64,
     eteint: i64,
     retours: i64,
+    impaye: i64,
 ) -> serde_json::Value {
     use crate::coeur::calcul::{ca_net, encaisse};
     serde_json::json!({
@@ -312,8 +337,12 @@ fn resume_d_un_depot(
         "retours":   retours,
         "nb_ventes": nb_ventes,
         "encaisse":  encaisse(tout_paye, eteint),
-        "impaye":    (ventes - tout_paye).max(0),
+        "impaye":    impaye,
     })
+}
+
+fn impaye_du_depot(creances: &[crate::creances::Creance], depot_id: &str) -> i64 {
+    creances.iter().filter(|c| c.depot_id == depot_id).map(|c| c.reste).sum()
 }
 
 /// Comparatif entre magasins — la vue que le cahier Excel appelait
@@ -355,9 +384,13 @@ pub fn lire_resume_par_depot(
          ORDER BY d.est_defaut DESC, d.nom"
     ).map_err(|e| e.to_string())?;
 
+    let mut creances = crate::creances::ouvertes(conn)?;
+    creances.retain(|c| c.jour_entre(&d1, &d2));
     let x = st.query_map(rusqlite::params![d1, d2, crate::coeur::calcul::RETOUR_HORS_CA,
                                            crate::coeur::calcul::MODE_ETEINT_PAR_RETOUR], |r| {
-        Ok(resume_d_un_depot(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+        let id: String = r.get(0)?;
+        let impaye = impaye_du_depot(&creances, &id);
+        Ok(resume_d_un_depot(id, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, impaye))
     }).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
 
     Ok(x)
@@ -535,14 +568,21 @@ use crate::parametres;
 
 pub fn lire_depots_detail_sur_base(base: &mut Base) -> Result<Vec<serde_json::Value>, String> {
     let dossier = base.dossier().to_string();
+    let valeurs = valeur_par_depot(
+        base.lire_plusieurs(
+            "SELECT sd.depot_id, sd.quantite, CAST(COALESCE(a.dernier_prix_achat, 0) AS BIGINT)
+             FROM stock_depot sd JOIN article a ON a.id = sd.article_id
+             WHERE a.actif = 1 AND a.gere_en_stock = 1 AND sd.dossier_id = ?1",
+            &parametres![dossier.clone()],
+            |r| Ok((r.get::<String>(0)?, r.get::<f64>(1)?, r.get::<i64>(2)?)),
+        )
+        .map_err(|e| e.0)?,
+    );
     base.lire_plusieurs(
         "SELECT d.id, d.nom, d.est_defaut, d.actif,
                 (SELECT COUNT(*) FROM stock_depot sd
                   JOIN article a ON a.id = sd.article_id
                   WHERE sd.depot_id = d.id AND sd.quantite > 0 AND a.actif = 1),
-                CAST(COALESCE((SELECT SUM(sd.quantite * COALESCE(a.dernier_prix_achat,0))
-                  FROM stock_depot sd JOIN article a ON a.id = sd.article_id
-                  WHERE sd.depot_id = d.id AND sd.quantite > 0), 0) AS BIGINT),
                 (SELECT COUNT(*) FROM vente v WHERE v.depot_id = d.id),
                 CAST(COALESCE((SELECT SUM(sd.quantite) FROM stock_depot sd
                   WHERE sd.depot_id = d.id AND sd.quantite > 0), 0) AS DOUBLE PRECISION),
@@ -553,16 +593,19 @@ pub fn lire_depots_detail_sur_base(base: &mut Base) -> Result<Vec<serde_json::Va
          ORDER BY d.est_defaut DESC, d.nom",
         &parametres![dossier],
         |r| {
+            let id = r.get::<String>(0)?;
+            let (valeur, negatifs) = valeurs.get(&id).copied().unwrap_or_default();
             Ok(serde_json::json!({
-                "id":            r.get::<String>(0)?,
+                "id":            id,
                 "nom":           r.get::<String>(1)?,
                 "est_defaut":    r.get::<i64>(2)? != 0,
                 "actif":         r.get::<i64>(3)? != 0,
                 "nb_articles":   r.get::<i64>(4)?,
-                "valeur_stock":  r.get::<i64>(5)?,
-                "nb_ventes":     r.get::<i64>(6)?,
-                "unites_stock":  r.get::<f64>(7)?,
-                "unites_manque": r.get::<f64>(8)?,
+                "valeur_stock":  valeur,
+                "nb_negatifs":   negatifs,
+                "nb_ventes":     r.get::<i64>(5)?,
+                "unites_stock":  r.get::<f64>(6)?,
+                "unites_manque": r.get::<f64>(7)?,
             }))
         },
     )
@@ -770,6 +813,8 @@ pub fn lire_resume_par_depot_sur_base(
     let dossier = base.dossier().to_string();
     let d1 = date_debut.unwrap_or_else(|| chrono::Local::now().format("%Y-%m-01").to_string());
     let d2 = date_fin.unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+    let mut creances = crate::creances::ouvertes_sur(base)?;
+    creances.retain(|c| c.jour_entre(&d1, &d2));
     base.lire_plusieurs(
         "SELECT d.id, d.nom,
                 CAST(COALESCE(SUM(
@@ -803,14 +848,17 @@ pub fn lire_resume_par_depot_sur_base(
             crate::coeur::calcul::MODE_ETEINT_PAR_RETOUR
         ],
         |r| {
+            let id = r.get::<String>(0)?;
+            let impaye = impaye_du_depot(&creances, &id);
             Ok(resume_d_un_depot(
-                r.get::<String>(0)?,
+                id,
                 r.get::<String>(1)?,
                 r.get::<i64>(2)?,
                 r.get::<i64>(3)?,
                 r.get::<i64>(4)?,
                 r.get::<i64>(5)?,
                 r.get::<i64>(6)?,
+                impaye,
             ))
         },
     )

@@ -70,12 +70,14 @@ pub fn lire_creances_relances(
             // ont eteint — a montrer a part (coeur::calcul::encaisse).
             "encaisse":       crate::coeur::calcul::encaisse(paye, eteint),
             "eteint_par_retour": eteint,
-            "reste":          total - paye,
+            "reste":          crate::coeur::calcul::reste_exigible(total, paye),
             "jours_retard":   row.get::<_,i64>(10)?,
             "nb_relances":    row.get::<_,i64>(11)?,
             "derniere_relance": row.get::<_,Option<String>>(12)?,
         }))
-    }).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
+    }).map_err(|e| e.to_string())?.filter_map(|r| r.ok())
+    // Un residu (D41) ne se relance pas.
+    .filter(|l: &serde_json::Value| l["reste"] != 0).collect();
     Ok(x)
 }
 
@@ -143,11 +145,8 @@ pub fn lire_stats_relances(
     conn: &rusqlite::Connection,
 ) -> Result<serde_json::Value, String> {
 
-    let total_creances: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM vente
-         WHERE statut IN ('creance_ouverte','partiellement_payee')", [],
-        |r| r.get(0)
-    ).unwrap_or(0);
+    // Les creances de l'etat des creances (I4).
+    let creances = crate::creances::ouvertes(conn)?;
 
     let sans_relance: i64 = conn.query_row(
         "SELECT COUNT(*) FROM vente v
@@ -162,21 +161,11 @@ pub fn lire_stats_relances(
         |r| r.get(0)
     ).unwrap_or(0);
 
-    let montant_en_jeu: i64 = conn.query_row(
-        "SELECT CAST(COALESCE(SUM(
-            (SELECT COALESCE(SUM(prix_pratique * quantite), 0) FROM ligne_vente WHERE vente_id = v.id) -
-            (SELECT COALESCE(SUM(montant), 0) FROM paiement WHERE vente_id = v.id)
-         ), 0) AS INTEGER)
-         FROM vente v
-         WHERE v.statut IN ('creance_ouverte','partiellement_payee')", [],
-        |r| r.get(0)
-    ).unwrap_or(0);
-
     Ok(serde_json::json!({
-        "total_creances":   total_creances,
+        "total_creances":   creances.len(),
         "sans_relance":     sans_relance,
         "relances_semaine": relances_semaine,
-        "montant_en_jeu":   montant_en_jeu,
+        "montant_en_jeu":   creances.iter().map(|c| c.reste).sum::<i64>(),
     }))
 }
 
@@ -244,7 +233,7 @@ pub fn lire_creances_relances_sur_base(
                     "total_paye":     paye,
                     "encaisse":       crate::coeur::calcul::encaisse(paye, eteint),
                     "eteint_par_retour": eteint,
-                    "reste":          total - paye,
+                    "reste":          crate::coeur::calcul::reste_exigible(total, paye),
                     "nb_relances":    r.get::<i64>(10)?,
                     "derniere_relance": r.get::<Option<String>>(11)?,
                 }))
@@ -252,6 +241,8 @@ pub fn lire_creances_relances_sur_base(
         )
         .map_err(|e| e.0)?;
 
+    // Un residu (D41) ne se relance pas.
+    lignes.retain(|l| l["reste"] != 0);
     if en_retard_seulement == Some(true) {
         lignes.retain(|l| l["jours_retard"].as_i64().unwrap_or(0) > 30);
     }
@@ -313,11 +304,6 @@ pub fn lire_stats_relances_sur_base(base: &mut Base) -> Result<serde_json::Value
     let mut compte = |sql: &str, params: &[crate::base::Valeur]| -> Result<i64, String> {
         Ok(base.lire_une(sql, params, |r| r.get::<i64>(0)).map_err(|e| e.0)?.unwrap_or(0))
     };
-    let total_creances = compte(
-        "SELECT COUNT(*) FROM vente
-         WHERE statut IN ('creance_ouverte','partiellement_payee') AND dossier_id = ?1",
-        &parametres![dossier.clone()],
-    )?;
     let sans_relance = compte(
         "SELECT COUNT(*) FROM vente v
          WHERE v.statut IN ('creance_ouverte','partiellement_payee') AND v.dossier_id = ?1
@@ -332,19 +318,12 @@ pub fn lire_stats_relances_sur_base(base: &mut Base) -> Result<serde_json::Value
          WHERE SUBSTR(date_relance, 1, 10) >= ?1 AND dossier_id = ?2",
         &parametres![il_y_a_sept_jours, dossier.clone()],
     )?;
-    let montant_en_jeu = compte(
-        "SELECT CAST(COALESCE(SUM(
-            (SELECT COALESCE(SUM(prix_pratique * quantite), 0) FROM ligne_vente WHERE vente_id = v.id) -
-            (SELECT COALESCE(SUM(montant), 0) FROM paiement WHERE vente_id = v.id)
-         ), 0) AS BIGINT)
-         FROM vente v
-         WHERE v.statut IN ('creance_ouverte','partiellement_payee') AND v.dossier_id = ?1",
-        &parametres![dossier],
-    )?;
+    // Les creances de l'etat des creances (I4).
+    let creances = crate::creances::ouvertes_sur(base)?;
     Ok(serde_json::json!({
-        "total_creances":   total_creances,
+        "total_creances":   creances.len(),
         "sans_relance":     sans_relance,
         "relances_semaine": relances_semaine,
-        "montant_en_jeu":   montant_en_jeu,
+        "montant_en_jeu":   creances.iter().map(|c| c.reste).sum::<i64>(),
     }))
 }

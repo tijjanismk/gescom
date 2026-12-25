@@ -260,13 +260,18 @@ function pieceEnPage(
   /**
    * Base HT et TVA par taux — la question du comptable, sous les totaux.
    * Pas de colonne TTC : le total TTC imprimé suit l'arrondi du prix
-   * unitaire (celui que `valider_facture` enregistre), et une somme par
-   * taux qui s'en écarterait d'un franc sèmerait le doute.
+   * unitaire (une facture d'avant le 25/12/2026), et une somme par taux
+   * qui s'en écarterait d'un franc sèmerait le doute.
+   *
+   * `totaux.par_taux` vient du serveur, remise globale déduite : ses
+   * sommes sont le net et la TVA des totaux (H1). Les lignes, elles, sont
+   * d'avant cette remise ; elles ne servent qu'à l'aperçu des réglages,
+   * dont l'exemple n'en a pas.
    */
   function recapitulatifTVA(): string {
     const parTaux = new Map<number, { ht: number; tva: number }>();
-    for (const l of lignes) {
-      const t = Number(l.taux_tva) || 0;
+    for (const l of totaux.par_taux ?? lignes) {
+      const t = Number(l.taux ?? l.taux_tva) || 0;
       const x = parTaux.get(t) ?? { ht: 0, tva: 0 };
       x.ht += Number(l.montant_ht) || 0;
       x.tva += Number(l.montant_tva) || 0;

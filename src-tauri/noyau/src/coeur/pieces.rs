@@ -313,6 +313,87 @@ pub fn peut_retourner_au_fournisseur(statut_facture: &str) -> Result<(), String>
     }
 }
 
+/// Une ligne de pièce telle qu'elle est écrite : hors taxe après SA
+/// remise, et sa TVA — avant la remise globale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LigneDeTotal {
+    pub ht: i64,
+    pub tva: i64,
+    pub taux: f64,
+}
+
+/// La même, remise globale déduite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LigneNette {
+    pub ht: i64,
+    pub tva: i64,
+}
+
+impl LigneNette {
+    pub fn ttc(&self) -> i64 {
+        self.ht + self.tva
+    }
+}
+
+/// La remise globale baisse le hors taxe, donc la TVA : 100 000 F HT à
+/// −10 % portent 16 200 F de TVA, pas 18 000 (I2, H1). Elle s'arrondit
+/// ligne par ligne, comme la créance s'écrit : l'ordre des lignes n'y
+/// change rien.
+///
+/// Sans remise globale, la TVA écrite fait foi (une facture du comptoir
+/// la tire du prix TTC) ; à zéro sur une ligne taxée, elle se recalcule.
+pub fn ligne_nette(l: &LigneDeTotal, remise_globale_pct: f64) -> LigneNette {
+    let ht = l.ht - (l.ht as f64 * remise_globale_pct / 100.0).round() as i64;
+    let ecrite = remise_globale_pct == 0.0 && (l.tva != 0 || l.taux <= 0.0);
+    LigneNette { ht, tva: if ecrite { l.tva } else { (ht as f64 * l.taux).round() as i64 } }
+}
+
+/// Le hors taxe et la TVA d'un taux, remise globale déduite.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TotalDuTaux {
+    pub taux: f64,
+    pub ht: i64,
+    pub tva: i64,
+}
+
+/// Les totaux d'une pièce — LA définition que lisent le papier, la liste
+/// et la validation : HT − remise = net, net + TVA = TTC, et la somme des
+/// taux vaut le net et la TVA.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TotauxPiece {
+    pub ht: i64,
+    pub remise: i64,
+    pub net: i64,
+    pub tva: i64,
+    pub par_taux: Vec<TotalDuTaux>,
+}
+
+impl TotauxPiece {
+    pub fn ttc(&self) -> i64 {
+        self.net + self.tva
+    }
+}
+
+pub fn totaux(lignes: &[LigneDeTotal], remise_globale_pct: f64) -> TotauxPiece {
+    let mut t = TotauxPiece::default();
+    for l in lignes {
+        let nette = ligne_nette(l, remise_globale_pct);
+        t.ht += l.ht;
+        t.remise += l.ht - nette.ht;
+        t.net += nette.ht;
+        t.tva += nette.tva;
+        match t.par_taux.iter_mut().find(|x| (x.taux - l.taux).abs() < 1e-9) {
+            Some(x) => {
+                x.ht += nette.ht;
+                x.tva += nette.tva;
+            }
+            None => t.par_taux.push(TotalDuTaux { taux: l.taux, ht: nette.ht, tva: nette.tva }),
+        }
+    }
+    t.par_taux.sort_by(|a, b| a.taux.total_cmp(&b.taux));
+    t
+}
+
 /// Ce que les retours ont fait d'une facture — le second axe de la
 /// liste, a cote du paiement.
 ///
@@ -415,6 +496,25 @@ mod tests_retour_groupe {
 #[cfg(test)]
 mod tests_ventilation {
     use super::*;
+
+    #[test]
+    fn la_remise_globale_baisse_la_tva_et_le_recapitulatif_tombe_juste() {
+        let l = |ht: i64, taux: f64| LigneDeTotal { ht, tva: (ht as f64 * taux).round() as i64, taux };
+        let t = totaux(&[l(100_000, 0.18)], 10.0);
+        assert_eq!((t.ht, t.remise, t.net, t.tva, t.ttc()), (100_000, 10_000, 90_000, 16_200, 106_200));
+        // Les chiffres de `colonnes_base` et de `colonnes.test.ts`.
+        let t = totaux(&[l(2_700, 0.18), l(1_000, 0.0)], 5.0);
+        assert_eq!((t.ht, t.remise, t.tva, t.ttc()), (3_700, 185, 462, 3_977));
+        let t = totaux(&[l(3_333, 0.18), l(2_331, 0.05), l(50, 0.18), l(154, 0.0)], 7.0);
+        assert_eq!(t.par_taux.len(), 3);
+        assert_eq!(t.par_taux.iter().map(|x| x.ht).sum::<i64>(), t.net);
+        assert_eq!(t.par_taux.iter().map(|x| x.tva).sum::<i64>(), t.tva);
+        assert_eq!(t.ht - t.remise, t.net);
+        // La TVA d'une facture du comptoir est celle de sa vente.
+        assert_eq!(totaux(&[LigneDeTotal { ht: 678, tva: 122, taux: 0.18 }], 0.0).ttc(), 800);
+        // Oubliee a l'ecriture : recalculee.
+        assert_eq!(totaux(&[LigneDeTotal { ht: 1_000, tva: 0, taux: 0.18 }], 0.0).tva, 180);
+    }
 
     #[test]
     fn chaque_franc_revenu_dit_ou_il_est_parti() {

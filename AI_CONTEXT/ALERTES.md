@@ -35,6 +35,16 @@ semblent vivantes.
   et recompiler. Ne jamais lancer `target/debug/gescom-serveur.exe` à la
   main après avoir compilé la fenêtre.
 
+## Un chiffre, à partir du 25/12/2026 (D67)
+
+- Total d'une pièce, créance, valeur du stock, caisse : lire
+  `coeur::pieces::totaux`, `creances::ouvertes[_sur]`,
+  `coeur::stock::valeur`, `caisse::lire_resume_caisse[_sur]`. Ne pas
+  refaire la somme en SQL : `chiffres_base` compare les écrans.
+- Une quantité vendue ou rendue est dans l'unité de VENTE ; un prix
+  d'achat, dans l'unité de BASE. Multiplier par `unite_vente.facteur`.
+- Une ligne de facture peut donner deux `ligne_vente` du même article.
+
 ## Un papier imprimé, à partir du 25/12/2026 (D65)
 
 - Il se fabrique dans `src/lib/generer*.ts`, chaque texte passe par `esc`

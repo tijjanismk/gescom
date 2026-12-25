@@ -96,7 +96,7 @@ export function genererEtatStockHTML(d: any): string {
 </table>
 
 <div style="font-size:10px;color:#777;margin-top:12px">
-  ${avecValeur ? "Valeur calculée au dernier prix d'achat connu. " : ""}La colonne « Compté »
+  ${avecValeur ? "Valeur calculée au dernier prix d'achat connu. " : ""}${d.nb_negatifs > 0 ? `${d.nb_negatifs} article(s) en stock négatif, comptés 0 F : saisir l'entrée manquante. ` : ""}La colonne « Compté »
   est à remplir lors de l'inventaire, puis à saisir dans l'application.
 </div>
 

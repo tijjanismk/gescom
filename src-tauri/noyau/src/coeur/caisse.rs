@@ -10,6 +10,13 @@ pub fn solde_theorique(fond: i64, entrees: i64, sorties: i64) -> i64 {
     fond + entrees - sorties
 }
 
+/// Ce que la session a reçu HORS du tiroir (D2) : Orange Money, Moov
+/// Money, chèques, moins ce qui en est ressorti. Tous les moyens, moins
+/// les espèces ; le fond d'ouverture n'en est pas, il est en billets.
+pub fn hors_tiroir(entrees: i64, sorties: i64, entrees_especes: i64, sorties_especes: i64) -> i64 {
+    (entrees - entrees_especes) - (sorties - sorties_especes)
+}
+
 /// Écart de caisse = espèces comptées - solde théorique.
 /// Négatif = manque dans le tiroir. Positif = excédent.
 pub fn ecart_caisse(compte: i64, theorique: i64) -> i64 {
@@ -37,6 +44,13 @@ mod tests {
     fn ecart_nul_si_caisse_juste() {
         let theorique = solde_theorique(10_000, 8_000, 0);
         assert_eq!(ecart_caisse(18_000, theorique), 0);
+    }
+
+    #[test]
+    fn trente_mille_en_billets_cinquante_mille_par_orange_money() {
+        assert_eq!(solde_theorique(0, 30_000, 0), 30_000);
+        assert_eq!(hors_tiroir(80_000, 0, 30_000, 0), 50_000);
+        assert_eq!(hors_tiroir(80_000, 12_000, 30_000, 10_000), 48_000);
     }
 
     #[test]

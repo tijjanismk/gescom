@@ -28,6 +28,8 @@ export interface ArticleRapport {
 export interface StockRapport {
   nom: string; unite: string; quantite: number;
   prix_achat: number; valeur_stock: number; depot: string; statut: string;
+  /** Stock sous zéro : il vaut 0 F, et se signale (I7). */
+  en_negatif?: boolean;
 }
 // D53 : base HT et TVA nettes des retours datés dans la période ;
 // `tva_retours` dit ce qui en a été déduit (sans TVA, jamais de HT).
@@ -63,6 +65,15 @@ export function nomMois(ym: string) {
   return new Date(parseInt(y), parseInt(m) - 1).toLocaleDateString("fr-ML", {
     month: "long", year: "numeric"
   });
+}
+
+/** « 3 articles en stock négatif, comptés pour 0 F », ou rien. */
+export function avisStockNegatif(stock: StockRapport[]): string {
+  const n = stock.filter(a => a.en_negatif).length;
+  if (n === 0) return "";
+  return n === 1
+    ? "1 article en stock négatif, compté pour 0 F"
+    : `${n} articles en stock négatif, comptés pour 0 F`;
 }
 
 // Période par défaut : début du mois → aujourd'hui
@@ -177,6 +188,7 @@ export function genererRapportArticlesHTML(topArticles: ArticleRapport[], dateDe
 
 export function genererRapportStockHTML(stock: StockRapport[]): string {
   const valeurTotale = stock.reduce((s, a) => s + a.valeur_stock, 0);
+  const avis = avisStockNegatif(stock);
   const lignes = stock.map(a => `
     <tr>
       <td>${esc(a.nom)}</td><td>${esc(a.depot)}</td>
@@ -199,7 +211,8 @@ export function genererRapportStockHTML(stock: StockRapport[]): string {
         <td colspan="4">VALEUR TOTALE STOCK</td>
         <td class="droite">${fmt(valeurTotale)}</td><td></td>
       </tr></tfoot>
-    </table>`);
+    </table>
+    ${avis ? `<p style="margin-top:8px">${avis}.</p>` : ""}`);
 }
 
 export function genererRapportCreancesHTML(creances: CreanceRapport): string {

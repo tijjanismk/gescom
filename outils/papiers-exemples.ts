@@ -60,6 +60,7 @@ const piece = {
   totaux: {
     total_ht: 18000, remise_montant: 900, total_tva: 3240, total_net: 17100, total_ttc: 20340, encaisse: 1000,
     total_paye: 1500, eteint_par_retour: 300, regle_par_avoir: 200, reste_du: 18840,
+    par_taux: [{ taux: 0.18, montant_ht: 17100, montant_tva: 3240 }],
   },
 };
 const sansColonnes = { ...piece, piece: { ...piece.piece, type_piece: "bon_livraison", colonnes: [] } };
@@ -152,10 +153,10 @@ export const EXEMPLES: Exemple[] = [
   { generateur: "genererRapportCAHTML", nu: true, donnees: [{ mois: "2026-12", ca: 9, nb_ventes: 1, encaisse: 2, creances: 7, salaires: 1, apres_salaires: 8 }], faire: d => rapports.genererRapportCAHTML(d, true) },
   { generateur: "genererRapportClientsHTML", nu: true, donnees: { l: [{ id: "c", code: "C1", nom: "Awa", telephone: "70", ca: 9, nb_ventes: 1, creances: 2 }], du: "2026-12-01", au: "2026-12-31" }, faire: d => rapports.genererRapportClientsHTML(d.l, d.du, d.au) },
   { generateur: "genererRapportArticlesHTML", nu: true, donnees: { l: [{ id: "a", nom: "Ciment", unite: "sac", ca: 9, qte_vendue: 1.5, nb_ventes: 1, marge: 2 }], du: "2026-12-01", au: "2026-12-31" }, faire: d => rapports.genererRapportArticlesHTML(d.l, d.du, d.au) },
-  { generateur: "genererRapportStockHTML", nu: true, donnees: [{ nom: "Ciment", unite: "sac", quantite: 1.5, prix_achat: 1, valeur_stock: 2, depot: "Magasin", statut: "alerte" }], faire: d => rapports.genererRapportStockHTML(d) },
+  { generateur: "genererRapportStockHTML", nu: true, donnees: [{ nom: "Ciment", unite: "sac", quantite: 1.5, prix_achat: 1, valeur_stock: 2, depot: "Magasin", statut: "alerte", en_negatif: true }], faire: d => rapports.genererRapportStockHTML(d) },
   { generateur: "genererRapportCreancesHTML", nu: true, donnees: { moins_30j: parTranche, tranche_30_60: parTranche, tranche_60_90: parTranche, plus_90j: parTranche }, faire: d => rapports.genererRapportCreancesHTML(d) },
   { generateur: "genererRapportTVAHTML", nu: true, donnees: { t: { par_taux: [{ taux: 0.18, total_tva: 1, total_ht: 9, nb_ventes: 1, tva_retours: 1, nb_retours: 1 }], total_tva: 1, tva_retours: 1 }, du: "2026-12-01", au: "2026-12-31" }, faire: d => rapports.genererRapportTVAHTML(d.t, true, d.du, d.au) },
-  { generateur: "genererEtatStockHTML", nu: true, donnees: { societe, nb_articles: 1, valeur_totale: 9, lignes: [{ categorie: "Bâtiment", article: "Ciment", depot: "Magasin", quantite: 1.5, unite: "sac", valeur: 9 }] }, faire: d => stock.genererEtatStockHTML(d) },
+  { generateur: "genererEtatStockHTML", nu: true, donnees: { societe, nb_articles: 1, nb_negatifs: 1, valeur_totale: 9, lignes: [{ categorie: "Bâtiment", article: "Ciment", depot: "Magasin", quantite: 1.5, unite: "sac", valeur: 9 }] }, faire: d => stock.genererEtatStockHTML(d) },
   { generateur: "genererMouvementsHTML", nu: true, donnees: { l: [mouvement, { ...mouvement, motif: "", entrant: true }], f: { type: "vente", recherche: "cim", debut: "2026-12-01", fin: "2026-12-31", groupe: true } }, faire: d => stock.genererMouvementsHTML(d.l, d.f) },
   { generateur: "genererBonTransfertHTML", nu: true, donnees: { bon: "TRF-1", date: D, depot_source: "Magasin", depot_dest: "Annexe", motif: "Réassort", auteur: "Fanta", societe, lignes: [{ article: "Ciment", unite: "sac", quantite: 1.5 }] }, faire: d => transfert.genererBonTransfertHTML(d) },
   { generateur: "genererEtiquettesHTML", nu: true, donnees: [{ nom: "Ciment", code_barre: "2000000000015", prix: 5 }, { nom: "Sucre", code_barre: "ABC-1", prix: 5 }], faire: d => etiquettes.genererEtiquettesHTML(d) },

@@ -149,14 +149,13 @@ pub fn lire_toutes_pieces_client(
 
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
 
+    let remisees = lignes_remisees(conn, "client")?;
     let rows: Vec<serde_json::Value> = stmt.query_map(rusqlite::params_from_iter(valeurs.iter()), |row| {
         let total_ht: i64 = row.get(11)?;
-        let total_tva: i64 = row.get(12)?;
         let total_paye: i64 = row.get(13)?;
         let remise_g: f64 = row.get(6).unwrap_or(0.0);
-        let remise_mt = (total_ht as f64 * remise_g / 100.0).round() as i64;
-        let total_net = total_ht - remise_mt;
-        let total_ttc_calc = total_net + total_tva;
+        let TotauxListe { net: total_net, tva: total_tva, remise: remise_mt, ttc: total_ttc_calc } = totaux_de_liste(
+            total_ht, row.get(12)?, remisees.get(&row.get::<_, String>(0)?), remise_g, row.get(23).unwrap_or(0));
         let type_piece: String = row.get(1)?;
         // Le reste d'un AVC est le credit non consomme. `total_paye`
         // y vaut zero pour toujours : ni `paiement` (aucune vente liee)
@@ -214,6 +213,104 @@ pub fn lire_toutes_pieces_client(
     .collect();
 
     Ok(rows)
+}
+
+use crate::coeur::pieces::{totaux, LigneDeTotal, TotauxPiece};
+
+/// Les totaux d'une ligne de liste : ceux du papier (I2).
+struct TotauxListe {
+    net: i64,
+    tva: i64,
+    remise: i64,
+    ttc: i64,
+}
+
+/// Sans remise globale, la liste additionne ce qui est ecrit ; avec, il
+/// faut les lignes (`remisees`), parce que la remise baisse aussi la TVA.
+/// Une facture deja vendue vaut sa vente (`vendu`) : c'est elle qui fait
+/// la creance.
+fn totaux_de_liste(ht: i64, tva: i64, remisees: Option<&Vec<LigneDeTotal>>, remise_g: f64, vendu: i64) -> TotauxListe {
+    let (net, tva) = match remisees {
+        Some(lignes) => {
+            let t = totaux(lignes, remise_g);
+            (t.net, t.tva)
+        }
+        None => (ht, tva),
+    };
+    TotauxListe { net, tva, remise: ht - net, ttc: total_du(net + tva, vendu) }
+}
+
+/// Ce que vaut une piece : sa vente quand elle en a une, son calcul sinon.
+///
+/// Les deux sont egaux depuis le lot 8 (A9). Une facture validee avant
+/// garde le total de sa vente — celui que le client a recu et regle.
+fn total_du(calcule: i64, vendu: i64) -> i64 {
+    if vendu > 0 { vendu } else { calcule }
+}
+
+/// Le recapitulatif de TVA du papier (H1). Les cles sont celles d'une
+/// ligne : `coeur::lecture` masque deja leurs montants sur une piece
+/// fournisseur.
+fn recap_par_taux(t: &TotauxPiece) -> Vec<serde_json::Value> {
+    t.par_taux
+        .iter()
+        .map(|x| serde_json::json!({ "taux": x.taux, "montant_ht": x.ht, "montant_tva": x.tva }))
+        .collect()
+}
+
+/// Les lignes d'une piece, lues pour ses totaux.
+fn lignes_de_total(lignes: &[serde_json::Value]) -> Vec<LigneDeTotal> {
+    lignes
+        .iter()
+        .map(|l| LigneDeTotal {
+            ht: l["montant_ht"].as_i64().unwrap_or(0),
+            tva: l["montant_tva"].as_i64().unwrap_or(0),
+            taux: l["taux_tva"].as_f64().unwrap_or(0.0),
+        })
+        .collect()
+}
+
+type Remisees = std::collections::HashMap<String, Vec<LigneDeTotal>>;
+
+/// Les lignes des pieces qui ont une remise globale, cote fenetre.
+fn lignes_remisees(conn: &rusqlite::Connection, tiers_type: &str) -> Result<Remisees, String> {
+    let mut st = conn
+        .prepare(
+            "SELECT lp.piece_id, lp.montant_ht, lp.montant_tva, lp.taux_tva
+             FROM ligne_piece lp JOIN piece_commerciale pc ON pc.id = lp.piece_id
+             WHERE pc.remise_globale <> 0 AND pc.tiers_type = ?1",
+        )
+        .map_err(|e| e.to_string())?;
+    let mut par_piece = Remisees::new();
+    let lignes = st
+        .query_map(rusqlite::params![tiers_type], |r| {
+            Ok((r.get::<_, String>(0)?, LigneDeTotal { ht: r.get(1)?, tva: r.get(2)?, taux: r.get(3)? }))
+        })
+        .map_err(|e| e.to_string())?;
+    for l in lignes {
+        let (piece, ligne) = l.map_err(|e| e.to_string())?;
+        par_piece.entry(piece).or_default().push(ligne);
+    }
+    Ok(par_piece)
+}
+
+/// Les lignes des pieces du dossier qui ont une remise globale.
+fn lignes_remisees_sur(base: &mut Base, tiers_type: &str) -> Result<Remisees, String> {
+    let dossier = base.dossier().to_string();
+    let lignes = base
+        .lire_plusieurs(
+            "SELECT lp.piece_id, CAST(lp.montant_ht AS BIGINT), CAST(lp.montant_tva AS BIGINT), lp.taux_tva
+             FROM ligne_piece lp JOIN piece_commerciale pc ON pc.id = lp.piece_id
+             WHERE pc.remise_globale <> 0 AND pc.tiers_type = ?1 AND pc.dossier_id = ?2",
+            &parametres![tiers_type, dossier],
+            |r| Ok((r.get::<String>(0)?, LigneDeTotal { ht: r.get::<i64>(1)?, tva: r.get::<i64>(2)?, taux: r.get::<f64>(3)? })),
+        )
+        .map_err(|e| e.0)?;
+    let mut par_piece = Remisees::new();
+    for (piece, ligne) in lignes {
+        par_piece.entry(piece).or_default().push(ligne);
+    }
+    Ok(par_piece)
 }
 
 // =====================================================================
@@ -1228,34 +1325,16 @@ pub fn lire_donnees_piece(
         lignes.push(ligne_d_avoir_accorde(montant, piece["note"].as_str()));
     }
 
-    let total_ht: i64 = lignes.iter()
-        .filter_map(|l| l["montant_ht"].as_i64()).sum();
+    // Les totaux du papier, de la liste et de la creance ont UNE
+    // definition : `coeur::pieces::totaux` (I2, H1).
     let remise_g = piece["remise_globale"].as_f64().unwrap_or(0.0);
-    let remise_mt = (total_ht as f64 * remise_g / 100.0).round() as i64;
-    let total_net = total_ht - remise_mt;
-
-    // Le TTC imprime doit etre STRICTEMENT celui que valider_facture
-    // enregistrera comme montant du. On reproduit donc ici la meme suite
-    // d'operations : remise globale par ligne -> TVA -> prix unitaire TTC
-    // arrondi -> troncature de la somme (comme le CAST de SQLite).
-    // Toute divergence, meme d'un franc, laisse une creance residuelle.
-    let mut total_tva: i64 = 0;
-    let mut somme_ttc: f64 = 0.0;
-    for l in &lignes {
-        let qte      = l["quantite"].as_f64().unwrap_or(0.0);
-        let ht_ligne = l["montant_ht"].as_i64().unwrap_or(0);
-        let taux     = l["taux_tva"].as_f64().unwrap_or(0.0);
-
-        let remise_g_ligne = (ht_ligne as f64 * remise_g / 100.0).round() as i64;
-        let ht  = ht_ligne - remise_g_ligne;
-        let tva = (ht as f64 * taux).round() as i64;
-        total_tva += tva;
-
-        let ttc = ht + tva;
-        let pu_ttc = if qte > 0.0 { (ttc as f64 / qte).round() as i64 } else { ttc };
-        somme_ttc += pu_ttc as f64 * qte;
-    }
-    let total_ttc = somme_ttc as i64;
+    let t = totaux(&lignes_de_total(&lignes), remise_g);
+    let vendu: i64 = conn.query_row(
+        "SELECT CAST(COALESCE(SUM(lv.prix_pratique * lv.quantite), 0) AS INTEGER)
+         FROM ligne_vente lv JOIN vente v ON v.id = lv.vente_id WHERE v.piece_id = ?1",
+        rusqlite::params![piece_id], |r| r.get(0),
+    ).map_err(|e| e.to_string())?;
+    let total_ttc = total_du(t.ttc(), vendu);
 
     // Acompte : cherche via la vente liee (POS) OU via un paiement
     // direct sur la piece (valider_facture avec acompte) — cote CLIENT.
@@ -1331,12 +1410,13 @@ pub fn lire_donnees_piece(
         "lignes":  lignes,
         "societe": societe,
         "totaux": {
-            "total_ht":       total_ht,
-            "total_tva":      total_tva,
+            "total_ht":       t.ht,
+            "total_tva":      t.tva,
             "remise_globale": remise_g,
-            "remise_montant": remise_mt,
-            "total_net":      total_net,
+            "remise_montant": t.remise,
+            "total_net":      t.net,
             "total_ttc":      total_ttc,
+            "par_taux":       recap_par_taux(&t),
             "total_paye":     total_paye,
             // « Acompte recu » = l'argent verse ; la dette eteinte par un
             // retour et la part reglee par avoir ont chacune leur ligne.
@@ -1404,19 +1484,8 @@ pub fn lire_fiche_client(
     ).unwrap_or(0);
     let ca_total = crate::coeur::calcul::ca_net(ca_total, retours);
 
-    let encours: i64 = conn.query_row(
-        "SELECT CAST(COALESCE(SUM(
-            (SELECT COALESCE(SUM(prix_pratique * quantite), 0)
-             FROM ligne_vente WHERE vente_id = v.id) -
-            (SELECT COALESCE(SUM(montant), 0)
-             FROM paiement WHERE vente_id = v.id)
-         ), 0) AS INTEGER)
-         FROM vente v
-         WHERE v.client_id = ?1
-           AND v.statut IN ('creance_ouverte','partiellement_payee')",
-        rusqlite::params![client_id],
-        |r| r.get(0),
-    ).unwrap_or(0);
+    // Ce qu'il doit : les creances que tous les ecrans lisent (I4).
+    let encours = crate::creances::par_client(&crate::creances::ouvertes(conn)?).get(client_id.as_str()).copied().unwrap_or(0);
 
     let avoirs_total: i64 = conn.query_row(
         "SELECT CAST(COALESCE(SUM(montant), 0) AS INTEGER)
@@ -1552,14 +1621,13 @@ pub fn lire_toutes_pieces_fournisseur(
 
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
 
+    let remisees = lignes_remisees(conn, "fournisseur")?;
     let x = stmt.query_map(rusqlite::params_from_iter(valeurs.iter()), |row| {
         let total_ht: i64 = row.get(11)?;
-        let total_tva: i64 = row.get(12)?;
         let total_paye: i64 = row.get(13)?;
         let remise_g: f64 = row.get(6).unwrap_or(0.0);
-        let remise_mt = (total_ht as f64 * remise_g / 100.0).round() as i64;
-        let total_net = total_ht - remise_mt;
-        let total_ttc_calc = total_net + total_tva;
+        let TotauxListe { net: total_net, tva: total_tva, remise: remise_mt, ttc: total_ttc_calc } =
+            totaux_de_liste(total_ht, row.get(12)?, remisees.get(&row.get::<_, String>(0)?), remise_g, 0);
         let type_piece: String = row.get(1)?;
         let statut: String = row.get(3)?;
         // Un AVF n'est jamais un impaye : c'est un credit, ou rien s'il
@@ -2492,16 +2560,13 @@ fn journaliser(
 ///
 /// `credit_ouvert` n'a de sens que pour un AVC ; la requete fournisseur
 /// le rend a 0.
-#[allow(clippy::too_many_arguments)]
-fn ligne_de_liste(r: &crate::base::Ligne<'_>) -> crate::base::Resultat<serde_json::Value> {
+fn ligne_de_liste(r: &crate::base::Ligne<'_>, remisees: &Remisees) -> crate::base::Resultat<serde_json::Value> {
     let type_piece: String = r.get::<String>(1)?;
     let total_ht: i64 = r.get::<i64>(11)?;
-    let total_tva: i64 = r.get::<i64>(12)?;
     let total_paye: i64 = r.get::<i64>(13)?;
     let remise_g: f64 = r.get::<f64>(6).unwrap_or(0.0);
-    let remise_mt = (total_ht as f64 * remise_g / 100.0).round() as i64;
-    let total_net = total_ht - remise_mt;
-    let total_ttc = total_net + total_tva;
+    let TotauxListe { net: total_net, tva: total_tva, remise: remise_mt, ttc: total_ttc } = totaux_de_liste(
+        total_ht, r.get::<i64>(12)?, remisees.get(&r.get::<String>(0)?), remise_g, r.get::<i64>(23).unwrap_or(0));
     let statut: String = r.get::<String>(3)?;
     // Le reste d'un AVC est le credit non consomme (D44), jamais un
     // impaye ; celui d'un AVF, son credit tant qu'il n'est pas rembourse
@@ -2696,6 +2761,7 @@ pub fn lire_toutes_pieces_client_sur_base(
          ORDER BY pc.date_piece DESC, pc.cree_le DESC"
     );
 
+    let remisees = lignes_remisees_sur(base, "client")?;
     let lignes = base
         .lire_plusieurs(
             &sql,
@@ -2711,7 +2777,7 @@ pub fn lire_toutes_pieces_client_sur_base(
                 aujourd_hui,
                 dossier
             ],
-            ligne_de_liste,
+            |r| ligne_de_liste(r, &remisees),
         )
         .map_err(|e| e.0)?;
 
@@ -2774,6 +2840,7 @@ pub fn lire_toutes_pieces_fournisseur_sur_base(
          ORDER BY pc.date_piece DESC, pc.cree_le DESC"
     );
 
+    let remisees = lignes_remisees_sur(base, "fournisseur")?;
     base.lire_plusieurs(
         &sql,
         &parametres![
@@ -2785,7 +2852,7 @@ pub fn lire_toutes_pieces_fournisseur_sur_base(
             vide(date_debut),
             vide(date_fin)
         ],
-        ligne_de_liste,
+        |r| ligne_de_liste(r, &remisees),
     )
     .map_err(|e| e.0)
 }
@@ -3808,28 +3875,20 @@ pub fn lire_donnees_piece_sur_base(
         lignes.push(ligne_d_avoir_accorde(montant, piece["note"].as_str()));
     }
 
-    let total_ht: i64 = lignes.iter().filter_map(|l| l["montant_ht"].as_i64()).sum();
+    // Une seule definition des totaux — voir la version fenetre.
     let remise_g = piece["remise_globale"].as_f64().unwrap_or(0.0);
-    let remise_mt = (total_ht as f64 * remise_g / 100.0).round() as i64;
-    let total_net = total_ht - remise_mt;
-
-    // Le TTC imprime doit etre STRICTEMENT celui que valider_facture
-    // enregistrera : meme suite d'operations, troncature comprise.
-    let mut total_tva: i64 = 0;
-    let mut somme_ttc: f64 = 0.0;
-    for l in &lignes {
-        let qte = l["quantite"].as_f64().unwrap_or(0.0);
-        let ht_ligne = l["montant_ht"].as_i64().unwrap_or(0);
-        let taux = l["taux_tva"].as_f64().unwrap_or(0.0);
-        let remise_g_ligne = (ht_ligne as f64 * remise_g / 100.0).round() as i64;
-        let ht = ht_ligne - remise_g_ligne;
-        let tva = (ht as f64 * taux).round() as i64;
-        total_tva += tva;
-        let ttc = ht + tva;
-        let pu_ttc = if qte > 0.0 { (ttc as f64 / qte).round() as i64 } else { ttc };
-        somme_ttc += pu_ttc as f64 * qte;
-    }
-    let total_ttc = somme_ttc as i64;
+    let t = totaux(&lignes_de_total(&lignes), remise_g);
+    let vendu: i64 = base
+        .lire_une(
+            "SELECT CAST(COALESCE(SUM(lv.prix_pratique * lv.quantite), 0) AS BIGINT)
+             FROM ligne_vente lv JOIN vente v ON v.id = lv.vente_id
+             WHERE v.piece_id = ?1 AND v.dossier_id = ?2",
+            &parametres![piece_id.clone(), dossier.clone()],
+            |r| r.get::<i64>(0),
+        )
+        .map_err(|e| e.0)?
+        .unwrap_or(0);
+    let total_ttc = total_du(t.ttc(), vendu);
 
     // Cote client, le paye passe par la vente ; cote fournisseur, par
     // `paiement_fournisseur.piece_id` (D36/D38). Tous les modes, avoir
@@ -3916,12 +3975,13 @@ pub fn lire_donnees_piece_sur_base(
         "lignes":  lignes,
         "societe": societe,
         "totaux": {
-            "total_ht":       total_ht,
-            "total_tva":      total_tva,
+            "total_ht":       t.ht,
+            "total_tva":      t.tva,
             "remise_globale": remise_g,
-            "remise_montant": remise_mt,
-            "total_net":      total_net,
+            "remise_montant": t.remise,
+            "total_net":      t.net,
             "total_ttc":      total_ttc,
+            "par_taux":       recap_par_taux(&t),
             "total_paye":     total_paye,
             "encaisse":       crate::coeur::calcul::acompte_verse(total_paye, eteint_par_retour, regle_par_avoir),
             "eteint_par_retour": eteint_par_retour,
@@ -3997,23 +4057,8 @@ pub fn lire_fiche_client_sur_base(
         .unwrap_or(0);
     let ca_total = crate::coeur::calcul::ca_net(ca_total, retours);
 
-    let encours: i64 = base
-        .lire_une(
-            "SELECT CAST(COALESCE(SUM(
-                (SELECT COALESCE(SUM(prix_pratique * quantite), 0)
-                 FROM ligne_vente WHERE vente_id = v.id) -
-                (SELECT COALESCE(SUM(montant), 0)
-                 FROM paiement WHERE vente_id = v.id)
-             ), 0) AS BIGINT)
-             FROM vente v
-             WHERE v.client_id = ?1
-               AND v.statut IN ('creance_ouverte','partiellement_payee')
-               AND v.dossier_id = ?2",
-            &parametres![client_id.clone(), dossier.clone()],
-            |r| r.get::<i64>(0),
-        )
-        .map_err(|e| e.0)?
-        .unwrap_or(0);
+    // Ce qu'il doit : les creances que tous les ecrans lisent (I4).
+    let encours = crate::creances::par_client(&crate::creances::ouvertes_sur(base)?).get(client_id.as_str()).copied().unwrap_or(0);
 
     let avoirs_total: i64 = base
         .lire_une(
