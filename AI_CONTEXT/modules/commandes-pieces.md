@@ -3,38 +3,35 @@
 Rôle : le cycle documentaire. Devis → commande → BL → facture → vente.
 C'est ici que le stock sort et que l'argent entre.
 
-⚠️ [pieces.rs](../../src-tauri/src/commandes/pieces.rs) est le plus gros
-fichier du projet (2 143 l.) et le plus chargé en règles. Ne pas le
+⚠️ [noyau/src/pieces.rs](../../src-tauri/noyau/src/pieces.rs) est le plus gros
+fichier du noyau et le plus chargé en règles. Ne pas le
 modifier depuis un résumé — ouvrir le fichier.
 
 ## Fichiers
 
-- [commandes/pieces.rs](../../src-tauri/src/commandes/pieces.rs) (2 143 l.)
-- [commandes/pieces_pos.rs](../../src-tauri/src/commandes/pieces_pos.rs) (221 l.)
+- [noyau/src/pieces.rs](../../src-tauri/noyau/src/pieces.rs)
+- [noyau/src/pieces_pos.rs](../../src-tauri/noyau/src/pieces_pos.rs)
   — facture automatique derrière une vente au comptoir.
-- [commandes/livraisons.rs](../../src-tauri/src/commandes/livraisons.rs) (232 l.)
+- [noyau/src/livraisons.rs](../../src-tauri/noyau/src/livraisons.rs)
   — suivi de livraison, **informatif seulement** (D49).
-- [commandes/impression.rs](../../src-tauri/src/commandes/impression.rs) (103 l.)
+- [src/impression.rs](../../src-tauri/src/impression.rs)
 
 ## Fonctions clés
 
-- `reserver_numero(conn, type_piece) -> Result<String, String>`
-  ([argent.rs](../../src-tauri/noyau/src/argent.rs)), réexporté
-  `pub(crate)` par `pieces.rs` — **seul** point de génération de numéro
+- `reserver_numero_sur(&mut impl Acces, type_piece) -> Result<String, String>`
+  ([argent.rs](../../src-tauri/noyau/src/argent.rs)) — **seul** point de génération de numéro
   de pièce du projet. ⚠️ **Il écrit** : chaque appel consomme un numéro,
   ce n'est pas un aperçu. Voir [numerotation.md](numerotation.md).
-- `valider_facture` ([pieces.rs:831](../../src-tauri/src/commandes/pieces.rs#L831))
-  et `valider_facture_sur(tx, …)`
-  ([pieces.rs:849](../../src-tauri/src/commandes/pieces.rs#L849)) —
+- `argent::valider_facture_sur_base`
+  ([argent.rs](../../src-tauri/noyau/src/argent.rs)) —
   **le seul endroit où le stock sort et l'argent entre.**
-- `creer_facture_depuis_vente` / `_sur`
-  ([pieces_pos.rs:12](../../src-tauri/src/commandes/pieces_pos.rs#L12))
+- `argent::creer_facture_depuis_vente_sur_base`
   — appelée après `creer_vente`, en try/catch (D16).
 
-Le doublet `fn X` / `fn X_sur(tx, …)` est le motif du module : la
-variante `_sur` prend une transaction déjà ouverte, pour composer
-plusieurs écritures atomiquement. Ajouter une écriture composée impose
-d'écrire la variante `_sur`, pas d'appeler la commande publique.
+Le motif du module : la commande, `fn X_sur_base(&mut Base)`, ouvre sa
+transaction ; l'aide, `fn X_sur(&mut impl Acces)`, prend celle d'un
+autre geste, pour composer plusieurs écritures atomiquement. Une écriture
+composée appelle l'aide, jamais la commande.
 
 ## Les bornes de date côté fournisseur (18/09/2026)
 
@@ -124,15 +121,15 @@ nom et le code du tiers tels qu'ils étaient à l'émission. Posés au
 renommage d'un client (`passage::figer_noms[_sur]`), d'un **fournisseur**
 (`fournisseurs::figer_noms[_sur]`, D.9) et au rattachement d'une fiche
 de passage (`passage::rattacher_sur`, D.10, les deux) ; NULL tant que
-rien n'a changé. `lire_donnees_piece` (deux versions) les lit pour les
-deux côtés ; la liste fournisseur (deux versions) montre
+rien n'a changé. `lire_donnees_piece` les lit pour les
+deux côtés ; la liste fournisseur montre
 `COALESCE(pc.tiers_nom, f.nom)` et cherche dans les deux noms ; la liste
 client garde le nom d'aujourd'hui mais sa recherche trouve aussi
 `tiers_code` (le `PAS-…` d'un passant rattaché).
 
 ## Commandes exposées
 
-`lire_lignes_piece` (deux versions) rend sur chaque ligne le
+`lire_lignes_piece` rend sur chaque ligne le
 `tiers_type` de sa pièce depuis le 27/10/2026 (lot C.7) : le serveur
 masque les prix d'une pièce fournisseur sans `achats:lire_prix` ni
 `achats:creer` ([permissions.md](permissions.md)). La modale
@@ -169,8 +166,7 @@ et `valider_facture_credit` *(jamais appelées)*.
   du front l'appellent, pas seulement les pièces.
 
 Sortant : `coeur::pieces` (les trois gardes d'immuabilité),
-`coeur::calcul`, `coeur::stock`, `utils::exiger_session_caisse`
-(3 sites), `commandes::ventes` (`EtatApp`), `persistance::journal`.
+`coeur::calcul`, `coeur::stock`, `caisses::exiger_sur`.
 
 ## Règles métier
 

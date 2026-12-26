@@ -51,10 +51,10 @@ Créées hors `schema.sql`, dans les migrations de `mod.rs` :
 
 ## Entrant
 
-`lib.rs` (au démarrage), `commandes/parametres.rs`
-(`diagnostiquer_base`, `entretenir_base`), `commandes/sauvegarde.rs`.
-`journal::ecrire_evenement` est appelé depuis presque toutes les
-commandes d'écriture.
+`serveur/src/main.rs` (au démarrage, sur un fichier SQLite),
+`parametres.rs` (`diagnostiquer_base`, `entretenir_base`), `sauvegarde.rs`,
+`reprise.rs`. Avec `seed.rs`, les derniers à parler à `rusqlite` en direct
+(D69).
 
 ## Règles métier
 

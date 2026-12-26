@@ -64,7 +64,7 @@ Une règle qui n'est pas ici est une règle qu'aucun test ne protège.
 - `acompte_verse(total_payé, éteint_par_retour, réglé_par_avoir) -> i64`
   (01/11/2026) — l'acompte d'une facture imprimée : `encaisse` moins la
   part réglée par un avoir (paiement `mode = 'avoir'`), qui reste dans
-  `total_paye`. Appelée par les deux versions de `lire_donnees_piece`.
+  `total_paye`. Appelée par `lire_donnees_piece`.
 - `ca_net(brut, retours) -> i64` et `RETOUR_HORS_CA = "echange"` (lot
   B.2) — le chiffre d'affaires d'une période = ventes de la période −
   retours **datés** dans la période (usage d'un avoir : un mois clos ne
@@ -74,7 +74,7 @@ Une règle qui n'est pas ici est une règle qu'aucun test ne protège.
   Le SQL lie la constante en paramètre, ne la recopie pas.
 - `MODE_ETEINT_PAR_RETOUR = "retour"` et `refuser_si_eteint_par_retour(mode,
   refus)` (D53) — la dette éteinte par un retour n'est pas un règlement :
-  `annuler_reglement` et `lire_donnees_recu` la refusent (deux versions).
+  `annuler_reglement` et `lire_donnees_recu` la refusent.
 - **`coeur/tva.rs`** (D53) — la TVA des marchandises rendues :
   `tva_rendue_par_retour(tva_ligne, qté_vendue, quantités)` (cumulée par
   ligne : 33 + 34 + 33 sur 100 F), `retours_par_taux(&[RetourTaxe])`
@@ -216,8 +216,8 @@ Appelée par `noyau::horloge` (référence dans `config_app`, clé
 
 ## Entrant
 
-Importé par `commandes/*` — surtout `pieces.rs` (immuabilité),
-`ventes.rs` et `creances.rs` (montants), `caisse.rs`, `transferts.rs`.
+Importé par tout le noyau — surtout `pieces.rs` (immuabilité),
+`argent.rs` et `creances.rs` (montants), `caisse.rs`, `transferts.rs`.
 `calcul.rs` est touché par ~20 fichiers, `pieces.rs` par ~13.
 
 Rien dans `coeur/` n'importe quoi que ce soit du projet : c'est la

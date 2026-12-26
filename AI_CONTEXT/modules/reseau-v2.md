@@ -14,9 +14,9 @@ l'arrêt (récit : [JOURNAL.md](../JOURNAL.md), [DECISIONS.md](../DECISIONS.md) 
 |---|---|
 | [noyau/src/protocole.rs](../../src-tauri/noyau/src/protocole.rs) | le contrat client/serveur, compilé des deux côtés — un champ renommé casse l'autre |
 | [noyau/src/sessions.rs](../../src-tauri/noyau/src/sessions.rs), [postes.rs](../../src-tauri/noyau/src/postes.rs), [caisses.rs](../../src-tauri/noyau/src/caisses.rs) | jeton/expiration/révocation ; les machines ; quel tiroir pour qui |
-| [noyau/src/registre.rs](../../src-tauri/noyau/src/registre.rs) | nom → poignée `Connection` **et** poignée `Base` (`aussi_sur_base`) ; `sur_base` pour une commande née sur `Base` seule (v3), servie par la `Base` sur les deux moteurs |
+| [noyau/src/registre.rs](../../src-tauri/noyau/src/registre.rs) | nom → poignée sur `Base` (`sur_base`), une par commande, sur les deux moteurs |
 | [serveur/src/service.rs](../../src-tauri/serveur/src/service.rs) | le service Windows (D12) : installer, désinstaller, tourner sous le gestionnaire, journal dans `ProgramData` |
-| [serveur/src/socle.rs](../../src-tauri/serveur/src/socle.rs) | les 210 commandes enregistrées ; le bloc généré vit entre marqueurs (`outils/generer_socle.py`) |
+| [serveur/src/socle.rs](../../src-tauri/serveur/src/socle.rs) | les commandes enregistrées : nom, permission, poignée |
 | [serveur/src/http.rs](../../src-tauri/serveur/src/http.rs), [api.rs](../../src-tauri/serveur/src/api.rs), [canal.rs](../../src-tauri/serveur/src/canal.rs) | HTTP/1.1 minimal sans dépendance (ni TLS ni keep-alive) ; les routes ; la longue attente |
 | [serveur/src/sauvegarde.rs](../../src-tauri/serveur/src/sauvegarde.rs) | une copie par jour, 14 gardées : `VACUUM INTO` relu (SQLite) ou `pg_dump` (PostgreSQL). **Depuis le 25/09** : contrôle 5 min après le démarrage puis chaque heure, copie si la dernière du dossier a 24 h (`noyau::sauvegarde::sauvegarde_due`) — avant, 24 h de marche continue exigées, jamais atteintes sur un poste éteint le soir. `GESCOM_SAUVEGARDE_DELAI_S` raccourcit le premier contrôle (tests) |
 | [serveur/src/journal_technique.rs](../../src-tauri/serveur/src/journal_technique.rs) | le journal technique (20/09/2026) : une ligne horodatée par refus, erreur, commande lente, démarrage, arrêt, sauvegarde ; contexte `ip METHODE /route · commande · utilisateur@poste` posé par `api::traiter` ; rotation 5 Mo × 3 ; `--journal` / clé `journal` ; jamais de mot de passe |
@@ -25,7 +25,7 @@ l'arrêt (récit : [JOURNAL.md](../JOURNAL.md), [DECISIONS.md](../DECISIONS.md) 
 | [src/lib/pont.ts](../../src/lib/pont.ts) | **le** pont côté écran : `invoke` → `POST /rpc` ; la liste `LOCALES` des commandes qui restent sur le poste (imprimer, ouvrir un fichier, régler le réseau) |
 
 Trois crates : `noyau` (lib, sans Tauri), `serveur` (`gescom-serveur.exe`),
-`src-tauri` (la fenêtre, façades `commandes/*.rs` qui délèguent au noyau).
+`src-tauri` (la fenêtre : imprimer, ouvrir un fichier, le rôle du poste).
 
 ## Routes
 
@@ -66,10 +66,9 @@ la liste exacte est `pont.ts::LOCALES`. Une caisse qui les appelle
 reçoit `commande_inconnue` : voulu, l'impression se fait sur la machine
 qui a l'écran. Aucune ne lit de base : **la fenêtre n'en ouvre plus**
 (lot E.13, 27/10/2026 — jusque-là `lib.rs` ouvrait, amorçait et gardait
-le `gescom.db` de son dossier sans que l'écran le lise). Les façades
-`Connection` encore déclarées dans `generate_handler!` refusent avec une
-phrase claire (`commandes::ventes::EtatApp::sans_base`, `REFUS_SANS_BASE`),
-sans panique ni écriture ; les retirer est le grand nettoyage, à part.
+le `gescom.db` de son dossier sans que l'écran le lise), et elle n'a
+plus aucune façade de métier (D69) : `generate_handler!` et `LOCALES`
+disent la même liste.
 Un `gescom.db` déjà présent n'est pas effacé : c'est aussi la base par
 défaut du serveur de ce poste (`role_poste::dossier_donnees`). Les images, elles, ne sont plus locales : **écriture et
 lecture** passent par le serveur (D8). L'entretien non plus : ni

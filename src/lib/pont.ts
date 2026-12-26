@@ -297,8 +297,8 @@ function racine(): string {
  * Cette liste est **fermée**. Une commande absente part au serveur :
  * c'est le bon défaut, parce que la fenêtre n'a pas de base à elle
  * (lot E, 27/10/2026) — une commande métier ajoutée ici par erreur
- * tomberait sur sa façade, qui refuse tout (`REFUS_SANS_BASE`), et le
- * geste échouerait à chaque fois.
+ * n'existe pas dans la fenêtre (D69), et le geste échouerait à chaque
+ * fois. La même liste est dans `src-tauri/src/lib.rs`.
  */
 const LOCALES = new Set([
   "imprimer_piece",

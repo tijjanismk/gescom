@@ -9,7 +9,7 @@ du noyau, **à chaque appel** ; l'écran ne fait que cacher des boutons.
 | | rôle |
 |---|---|
 | [noyau/src/portes.rs](../../src-tauri/noyau/src/portes.rs) | `CATALOGUE` ([l.64](../../src-tauri/noyau/src/portes.rs#L64)), `existe`, `permissions_de` / `permissions_de_sur` (les deux moteurs), `verifier_permission` / `_sur` |
-| [noyau/src/roles.rs](../../src-tauri/noyau/src/roles.rs) | créer, modifier, supprimer un rôle ; permissions par personne — en deux versions (`_sur_base`) |
+| [noyau/src/roles.rs](../../src-tauri/noyau/src/roles.rs) | créer, modifier, supprimer un rôle ; permissions par personne |
 | [src/lib/droits.ts](../../src/lib/droits.ts) | `peut(droit)` côté écran : menu, onglets, choix de rôle |
 | [src/components/OngletRoles.tsx](../../src/components/OngletRoles.tsx) | Paramètres → Rôles : les rôles, leurs cases par groupe, création |
 | [src/components/ModalPermissionsUtilisateur.tsx](../../src/components/ModalPermissionsUtilisateur.tsx) | Paramètres → Utilisateurs → Permissions : le sur-mesure d'une personne, à trois états par permission |
@@ -111,7 +111,7 @@ suivent `peut(...)` et ne demandent pas ce qui serait refusé.
 
 **Fermé le 27/10/2026 (lot C.7)** : `lire_lignes_piece` d'une pièce
 fournisseur rendait ses prix à tous. Chaque ligne porte désormais le
-`tiers_type` de sa pièce (deux versions de `pieces::lire_lignes_piece`),
+`tiers_type` de sa pièce (`pieces::lire_lignes_piece_sur_base`),
 et `coeur::lecture` masque `TOTAUX_PIECE` (prix unitaire, montants,
 remise en francs) sans `achats:lire_prix` **ni** `achats:creer` — la
 même règle que `lire_donnees_piece`, sinon un prix caché sur l'aperçu

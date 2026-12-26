@@ -123,7 +123,7 @@ Convention : `[CONFIRMÉ]` = lu dans le code, référence cliquable.
   fiche « Client de passage » (`PAS-000123`, `est_generique = 1`,
   `statut = 'passage'`) — [passage.rs](../src-tauri/noyau/src/passage.rs).
   Le passant **paie en entier** : `coeur::saisie::verifier_vente_passage`,
-  dans les deux versions de `creer_vente` et de `valider_facture`, avant
+  dans `creer_vente` et `valider_facture`, avant
   d'écrire. « Passer en client ordinaire » (`passage::promouvoir_sur`)
   garde le code et les achats ; avant tout changement de nom, le nom en
   cours est figé sur les pièces émises (`piece_commerciale.tiers_nom`).

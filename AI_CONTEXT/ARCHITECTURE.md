@@ -55,8 +55,9 @@ Voir [modules/reseau-v2.md](modules/reseau-v2.md).
 Front et back ne partagent **aucun** type. Ils ne communiquent que par
 `invoke("nom_commande", {...})` — qui passe désormais par
 [src/lib/pont.ts](../src/lib/pont.ts), seul endroit qui sache si le code
-métier tourne ici ou sur le serveur. Les 174 commandes sont énumérées dans
-`generate_handler!` — [lib.rs:39-248](../src-tauri/src/lib.rs#L39).
+métier tourne ici ou sur le serveur. Les commandes sont énumérées dans
+[socle.rs](../src-tauri/serveur/src/socle.rs) ; les huit de la fenêtre, dans
+`generate_handler!` ([lib.rs](../src-tauri/src/lib.rs)).
 
 Conséquence pratique : renommer une commande Rust ne casse **rien** à la
 compilation. La rupture n'apparaît qu'à l'exécution, sur l'écran qui
@@ -80,17 +81,15 @@ des commandes. Le reste est typé en ligne dans les pages.
 
 ```
 src-tauri/
-  noyau/src/      SANS Tauri — partagé par la fenêtre et le serveur
+  noyau/src/      SANS Tauri — toute la logique, une seule version (D69)
     coeur/          règles pures, sans I/O — 100 % testé
     persistance/    ouverture, schema.sql, migrations, journal
     protocole.rs    le contrat client/serveur
     sessions.rs postes.rs caisses.rs registre.rs portes.rs
   serveur/src/    gescom-serveur.exe — http.rs, api.rs, canal.rs, socle.rs
   src/            l'application Tauri
-    commandes/      27 fichiers, une façade Tauri par domaine
+    impression.rs   imprimer, ouvrir un fichier
     reseau.rs       adresse du serveur, poste.json
-    seed.rs         jeu de données initial
-    tests_multi_depot.rs   scénarios sur base en mémoire
 
 src/
   pages/          18 écrans plein cadre, appelés par App.tsx
@@ -102,11 +101,10 @@ src/
 ## Deux invariants structurels
 
 1. **Le stock et l'argent ne sortent qu'à `valider_facture`**
-   ([pieces.rs:831](../src-tauri/src/commandes/pieces.rs#L831)). Bons de
+   ([argent.rs](../src-tauri/noyau/src/argent.rs)). Bons de
    livraison, aperçus et suivi de livraison sont du document.
 2. **Aucune opération d'argent sans session de caisse ouverte**
-   (`utils::exiger_session_caisse`, code d'erreur `CAISSE_FERMEE`) — le
-   garde-fou est posé sur 16 sites d'appel, tous listés dans
+   (`caisses::exiger_sur`, code d'erreur `CAISSE_FERMEE`) —
    [modules/commandes-argent.md](modules/commandes-argent.md).
 
 ## Où lire quoi

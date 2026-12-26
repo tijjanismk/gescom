@@ -98,7 +98,6 @@ prochaines » réécrit le réglage du genre (`parametres:modifier`).
   de la pièce ; `modifier_piece` prend `colonnes`, null = ne bouge pas).
 - **Une pièce née d'une autre garde ses colonnes** (02/11) : conversion,
   commande → BL + facture, duplicata, avoir d'annulation —
-  `recopier_colonnes` (version `Connection`) et
   `documents::recopier_colonnes_piece_sur`, dans la transaction. NULL
   reste NULL.
 - Pas de colonnes : ticket, reçu, relevé, bulletin.
@@ -163,7 +162,7 @@ mention de pied, « Imprimé le », les styles propres et le contenu.
 - **Jamais « Client de passage » sur le papier** (le propriétaire :
   « presque une insulte ») : `passage::tiers_a_imprimer` met le code
   (`PAS-000123`, il retrouve la facture) à la place du nom, sans le
-  répéter dessous — `lire_donnees_piece` et le reçu (deux versions), et
+  répéter dessous — `lire_donnees_piece` et le reçu, et
   le bon d'échange côté écran. Vaut aussi pour une facture émise avant
   une promotion, dont le nom est figé.
 - **Le tiers écrit à l'émission** (lots D.9-D.10, 27/10/2026) : la

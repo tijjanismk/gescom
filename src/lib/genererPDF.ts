@@ -25,7 +25,7 @@ import { choixImpression } from "@/lib/colonnes";
 // `window.close()` est refuse par WebView2 sur une fenetre que le script
 // n'a pas ouverte : la fenetre restait ouverte, blanche. Le document
 // change donc aussi son titre en un signal que la fenetre Tauri attend
-// (`TITRE_FERMER`, commandes/impression.rs) et c'est elle qui se ferme.
+// (`TITRE_FERMER`, src-tauri/src/impression.rs) et c'est elle qui se ferme.
 // Le bouton de repli (apres 2,5 s, si la fenetre est encore la) fait
 // pareil ; il est masque a l'impression et ne finit jamais sur le papier.
 export const SCRIPT_IMPRESSION = `

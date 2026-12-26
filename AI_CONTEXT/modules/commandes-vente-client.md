@@ -5,27 +5,22 @@ avoirs, relances, chèques.
 
 ## Fichiers
 
-- [commandes/ventes.rs](../../src-tauri/src/commandes/ventes.rs) (809 l.)
-  — **porte `EtatApp`**, que toute autre commande importe. D'où sa place
-  en tête du graphe inverse (47 entrants) : ce n'est pas un couplage
-  métier. **Depuis le 27/10/2026 (lot E.13), plus de base** : `EtatApp.conn`
-  est `SansBase`, dont `lock()` rend toujours `Err(REFUS_SANS_BASE)` —
-  les 182 façades gardent leur appel et refusent toutes au même endroit,
-  sans panique ni écriture. L'écran n'en appelle aucune (tout passe au
-  serveur sauf `pont.ts::LOCALES`).
-- [commandes/creances.rs](../../src-tauri/src/commandes/creances.rs) (824 l.)
-- [commandes/retours.rs](../../src-tauri/src/commandes/retours.rs) (686 l.)
-- [commandes/avoirs.rs](../../src-tauri/src/commandes/avoirs.rs) (524 l.)
+- [noyau/src/argent.rs](../../src-tauri/noyau/src/argent.rs) (la vente),
+  [comptoir.rs](../../src-tauri/noyau/src/comptoir.rs),
+  [catalogue.rs](../../src-tauri/noyau/src/catalogue.rs)
+- [noyau/src/creances.rs](../../src-tauri/noyau/src/creances.rs)
+- [noyau/src/retours.rs](../../src-tauri/noyau/src/retours.rs)
+- [noyau/src/avoirs.rs](../../src-tauri/noyau/src/avoirs.rs)
   — avoirs **et** lecture des codes-barres au scan.
-- [commandes/relances.rs](../../src-tauri/src/commandes/relances.rs) (181 l.)
-- [commandes/cheques.rs](../../src-tauri/src/commandes/cheques.rs) (246 l.)
+- [noyau/src/relances.rs](../../src-tauri/noyau/src/relances.rs)
+- [noyau/src/cheques.rs](../../src-tauri/noyau/src/cheques.rs)
 
 ## Commandes exposées
 
 **ventes.rs** — `lire_clients`, `lire_client_generique`,
 `creer_client_rapide`, `modifier_client`, `lire_articles_avec_unites`,
 `lire_depots`, `lire_depot_defaut`, `creer_article_rapide`,
-`creer_vente` ([ventes.rs:407](../../src-tauri/src/commandes/ventes.rs#L407)),
+`creer_vente` ([noyau/src/argent.rs](../../src-tauri/noyau/src/argent.rs)),
 `enregistrer_paiement` *(plus appelée par l'écran ; depuis le 23/09
 une enveloppe de `regler_creance_datee`, D27)*,
 `lire_clients_avec_creances` *(jamais appelée)*.
@@ -35,29 +30,27 @@ la liste de `coeur::saisie`, jamais `avoir` ; tout ou rien sur les deux
 moteurs — D27),
 `lire_etat_creances_client`, `lire_etat_creances_global`,
 `lire_reglements_client`,
-`annuler_reglement` ([creances.rs:233](../../src-tauri/src/commandes/creances.rs#L233)),
+`annuler_reglement` ([noyau/src/creances.rs](../../src-tauri/noyau/src/creances.rs)),
 `lire_donnees_recu`, `solder_residus_creances` *(jamais appelée — depuis
-le 27/10 un simple rattrapage des ventes anciennes, voir `solder_residu`)*.
+le 27/10 un simple rattrapage des ventes anciennes, voir `solder_residu_sur`)*.
 `lire_creances_ouvertes` rend aussi `encaisse` et `eteint_par_retour`
 (lot B.3, 27/10) ; `total_paye` et `reste` inchangés.
 
 **Le résidu D41 au règlement (lot B.4, 27/10/2026)** —
-`creances::solder_residu(tx: &Connection, vente, auteur, maintenant)` et
-`solder_residu_sur(&mut impl Acces, …)` : appelées **dans la transaction**
+`creances::solder_residu_sur(&mut impl Acces, …)` : appelée **dans la transaction**
 du geste, juste après l'écriture du paiement. Si `coeur::calcul::residu_a_solder`
 trouve 1 à 5 F : vente `payee`, pièce `paye`, journal `residu_absorbe`
-— aucun paiement, aucune caisse. Rendent le résidu (0 sinon). Appelants,
-dans les deux versions : `regler_creance_datee` (son `residu_absorbe`
-en vient), `regler_creance_exceptionnel`, `argent::creer_vente_datee_sur`,
-`valider_facture_sur` (si acompte), `retours::enregistrer_retour_sur` /
-`enregistrer_retour_sur_base` / `enregistrer_retour_groupe_sur_base`
+— aucun paiement, aucune caisse. Rend le résidu (0 sinon). Appelants :
+`regler_creance_datee` (son `residu_absorbe`
+en vient), `regler_creance_exceptionnel`, `argent::creer_vente_datee_sur_base`,
+`valider_facture_sur_base` (si acompte), `retours::enregistrer_retour_sur_base` / `enregistrer_retour_groupe_sur_base`
 (une fois le geste entier écrit, si une dette a été éteinte),
 `avoirs::appliquer_avoir_vente`. Ne pas l'appeler sans paiement écrit
 (un échange) : le journal compterait deux fois. Scénarios :
 `retours_chiffres_base.rs`.
 
 **retours.rs** — `lire_ventes_recentes`,
-`enregistrer_retour` ([retours.rs:110](../../src-tauri/src/commandes/retours.rs#L110)),
+`enregistrer_retour` ([noyau/src/retours.rs](../../src-tauri/noyau/src/retours.rs)),
 `lire_avoirs_ouverts_tous`. Le retour crédite `prix_pratique × qté`
 (prix net, remise déduite), éteint d'abord la dette (D33), puis rend le
 solde selon `coeur::calcul::repartir_retour` (D15) : la part payée en
@@ -96,9 +89,8 @@ page, `Pagination`), qui rend maintenant ce que lit `ModalRetour` :
 porte sur le nom, le **code** du client et le **numéro de facture**
 (`RECHERCHE_VENTE`) ; Pièces retrouve la vente d'une facture par son
 numéro. Ordre `date_vente DESC, cree_le DESC, id` (pas de vente sur deux
-pages). `lire_ventes_paginees` suit les mêmes règles ; ses deux versions
-lisent le numéro dans `piece_commerciale` (la version `Connection`
-lisait l'ancienne table `facture`). `lire_ventes_recentes` reste
+pages). `lire_ventes_paginees` suit les mêmes règles et lit
+le numéro dans `piece_commerciale`. `lire_ventes_recentes` reste
 enregistrée, plus appelée. Scénario `donnees_base::les_ventes_se_lisent_par_pages_de_50`.
 
 **avoirs.rs** — `lire_avoirs_client`, `total_avoirs_client`,
@@ -135,8 +127,8 @@ Scénario : `journal_rapports_base::un_cheque_suit_son_cycle_et_un_rejet_rouvre_
 | [ListePassages.tsx](../../src/components/ListePassages.tsx) (Clients → Passages) | `lire_passages`, `promouvoir_passage`, `rattacher_passage` (lot D.10), `lire_clients_pagines` pour choisir la cible |
 
 Sortant : `coeur::calcul` (montants, statuts, répartition, effet caisse),
-`utils::exiger_session_caisse`, `commandes::pieces_pos`
-(facture POS automatique après `creer_vente`), `persistance::journal`.
+`caisses::exiger_sur`, `argent::creer_facture_depuis_vente_sur_base`
+(facture POS automatique après `creer_vente`).
 
 ## Règles métier
 
@@ -191,11 +183,11 @@ Sortant : `coeur::calcul` (montants, statuts, répartition, effet caisse),
   transfert est un mouvement interne que rien ne presse.
 
 - [CONFIRMÉ] `creer_vente` exige une session de caisse ouverte
-  ([ventes.rs:455](../../src-tauri/src/commandes/ventes.rs#L455)) — de
+  ([noyau/src/argent.rs](../../src-tauri/noyau/src/argent.rs)) — de
   même `enregistrer_paiement`
-  ([ventes.rs:712](../../src-tauri/src/commandes/ventes.rs#L712)).
+  ([noyau/src/argent.rs](../../src-tauri/noyau/src/argent.rs)).
 - [CONFIRMÉ] `annuler_reglement` n'exige la session que **conditionnellement**
-  ([creances.rs:289](../../src-tauri/src/commandes/creances.rs#L289), un
+  ([noyau/src/creances.rs](../../src-tauri/noyau/src/creances.rs), un
   `Some(...)`) : c'est l'application directe de `effet_caisse_annulation`
   — une erreur de saisie sur session close ne doit toucher à rien.
   **D53** : elle refuse une ligne `mode = 'retour'` (dette éteinte par un

@@ -135,8 +135,7 @@ REINDEX, autovacuum veille sur les index, un REINDEX bloquerait les
 caisses. Voir [JOURNAL.md](../JOURNAL.md) pour le détail des lots et
 [DECISIONS.md](../DECISIONS.md) D11.
 
-Ce qui distingue une version `Base` de sa jumelle `Connection`, partout
-de la même façon :
+Une commande n'a qu'une version, sur `Base` (D69). Ce qu'elle respecte :
 
 - chaque table cloisonnée porte `dossier_id` dans ses `WHERE` et ses
   `INSERT` ;
@@ -150,8 +149,7 @@ de la même façon :
   PostgreSQL, que `i64` refuse ;
 - les dates se comparent par `SUBSTR(x, 1, 10)` ; les durées
   (`julianday`) se calculent en Rust (`utils::jours_depuis`) ;
-- les écritures composées tournent dans une transaction, même là où la
-  version SQLite n'en ouvrait pas ;
+- les écritures composées tournent dans une transaction ;
 - **une instruction en échec avorte la transaction PostgreSQL**, et
   `COMMIT` répond alors `ROLLBACK` sans erreur. `Transaction::valider`
   vérifie que la transaction vit encore (`SELECT 1`) et refuse sinon

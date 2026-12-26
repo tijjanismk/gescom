@@ -103,8 +103,8 @@ plus de `setup`, les façades `Connection` refusent toutes au même
 endroit, `REFUS_SANS_BASE`) ; ~~CSP de `tauri.conf.json`~~ (lot A, D39 :
 la plage 40000–40100).
 
-- **Le grand nettoyage des façades `Connection`** reste un chantier :
-  182 appels `etat.conn.lock()` refusent désormais, mais le code est là.
+- ~~**Le grand nettoyage des façades `Connection`**~~ **fait le 25/12**
+  (lot 9 de la revue, D69) : une commande n'a plus qu'une version.
 - ~~**`postgres_amorcage::le_compte_limite_ne_voit…`** échoue sur ce poste~~
   **corrigé le 27/10** : le test accepte le refus en anglais comme en
   français (`lc_messages`) ; `postgres_amorcage` 22/22 sur `gescom_test`.
@@ -268,9 +268,7 @@ disent aux utilisateurs en attendant.
   Paramètres à l'employé) **D57** : il y crée avec `articles:creer`, la
   case grisée sans `parametres:modifier`, que le serveur exige pour un
   article créé non suivi. **Reste** : l'employé crée mais ne retouche
-  pas (unités, seuil, catégories demandent `parametres:modifier`) ;
-  `outils/generer_socle.py` ne reconnaît plus `r.sur_base` — le bloc
-  « généré » du socle s'entretient à la main.
+  pas (unités, seuil, catégories demandent `parametres:modifier`).
 
 ### Trouvé le 01/11/2026 en faisant D54, pas fait
 
@@ -312,8 +310,8 @@ un autre fil sans le reposer.
 
 ⚠️ **Le serveur juge la saisie** (D27). Une commande qui reçoit un
 montant, un mode de paiement, une quantité, un prix ou une remise
-appelle [coeur/saisie.rs](../src-tauri/noyau/src/coeur/saisie.rs) dans
-ses deux versions — l'écran ne protège rien, la commande s'appelle
+appelle [coeur/saisie.rs](../src-tauri/noyau/src/coeur/saisie.rs)
+— l'écran ne protège rien, la commande s'appelle
 sans lui. `avoir` n'est pas un mode de paiement.
 
 ⚠️ **PostgreSQL : une erreur ignorée avorte TOUTE la transaction.**
@@ -352,21 +350,16 @@ pas verrou en main** : `sauvegarde::dossier` relit son réglage par
 `Base` et reprend le mutex — c'est l'interblocage du 13/09, corrigé en
 calculant le dossier avant de verrouiller. Le mutex n'est pas réentrant.
 
-## Deux fichiers du même nom : lequel ouvrir
+## Une commande n'a qu'une version (D69, 25/12/2026)
 
-`src-tauri/src/commandes/<module>.rs` et `src-tauri/noyau/src/<module>.rs`
-existent en parallèle pour 29 modules. **Ce n'est pas un doublon** :
+La logique est dans `noyau/src/<module>.rs`, sur `Base`, et nulle part
+ailleurs ; le serveur l'enregistre dans `socle.rs`. La fenêtre n'a que
+`impression.rs`, `reseau.rs` et `garde.rs`. Une commande s'appelle
+`fn_sur_base` ou `fn_sur` : le suffixe reste, sans jumelle.
 
-- `noyau/src/<module>.rs` — **la logique**. C'est là qu'on lit et qu'on
-  modifie. Chaque commande y a deux versions : `fn(conn: &Connection)`
-  (SQLite, chemin de la fenêtre) et `fn_sur_base(base: &mut Base)` (les
-  deux moteurs, chemin du serveur). **Une correction se fait dans les
-  deux**, ou la fenêtre et le serveur divergent.
-- `src-tauri/src/commandes/<module>.rs` — une façade `#[tauri::command]`
-  de 200 lignes qui délègue au noyau. Ne contient aucune règle.
-
-Le script signale 180 « symboles dupliqués » entre les deux arbres :
-c'est ce motif, voulu, et rien d'autre.
+`rusqlite::Connection` ne se voit plus que dans ce qui est propre au
+fichier SQLite : `persistance/*`, `seed.rs`, `sauvegarde.rs`, `reprise.rs`,
+`base.rs`, et le démarrage du serveur (`postes`, `sessions`).
 
 ## Fichiers orphelins — vérifiés
 
@@ -377,7 +370,6 @@ c'est ce motif, voulu, et rien d'autre.
 | [src/lib/session.ts](../src/lib/session.ts) | **Mort et dupliqué.** La règle des 8 h vit dans `App.tsx`. |
 | [src/lib/tauri.ts](../src/lib/tauri.ts) | **Mort.** Ancienne façade typée sur `invoke`. |
 | [src/lib/remise.ts](../src/lib/remise.ts) | **Mort.** Le calcul de remise est en Rust. |
-| `outils/generer_socle.py` | **Vivant, hors application.** Régénère le bloc de `serveur/src/socle.rs` entre ses marqueurs. |
 | `creer_tiers_test.py`, `generer_catalogue.py`, `nettoyer_imports.py`, `preparer_demo_video.py`, `t_regles.py` | **Vivants, hors application.** Outillage lancé à la main ; `t_regles.py` rejoue les règles du cœur en Python, ce n'est pas un doublon. |
 
 `portes.rs` n'est **plus** orphelin : déclaré dans `lib.rs`, il porte le
@@ -424,16 +416,11 @@ Modifier une signature ici casse loin.
 
 | fichier | lignes | pourquoi |
 |---|---|---|
-| [noyau/src/pieces.rs](../src-tauri/noyau/src/pieces.rs) | 3 579 | le cycle documentaire, en deux versions |
-| [serveur/src/socle.rs](../src-tauri/serveur/src/socle.rs) | 3 100 | 210 commandes × 2 poignées ; le bloc généré est entre marqueurs |
-| [noyau/src/argent.rs](../src-tauri/noyau/src/argent.rs) | 2 420 | vente, facture, règlement — **ouvrir avant de toucher à l'argent** |
-| [noyau/src/achats.rs](../src-tauri/noyau/src/achats.rs) | 2 030 | |
+| [noyau/src/pieces.rs](../src-tauri/noyau/src/pieces.rs) | 2 350 | le cycle documentaire |
+| [serveur/src/socle.rs](../src-tauri/serveur/src/socle.rs) | 2 410 | une poignée par commande |
+| [noyau/src/argent.rs](../src-tauri/noyau/src/argent.rs) | 1 770 | vente, facture, règlement — **ouvrir avant de toucher à l'argent** |
+| [noyau/src/achats.rs](../src-tauri/noyau/src/achats.rs) | 1 370 | |
 | [src/pages/Pieces.tsx](../src/pages/Pieces.tsx), [Ventes.tsx](../src/pages/Ventes.tsx) | 1 700 | |
-
-Les modules du noyau ont doublé de taille avec le portage : la moitié
-« `Connection` » deviendra du code mort le jour où la fenêtre passera
-elle aussi par le serveur (D11). C'est le prochain grand nettoyage, pas
-un bug.
 
 ## Régénérer
 

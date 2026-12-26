@@ -6,17 +6,17 @@ rapports, pagination.
 
 ## Fichiers
 
-| Fichier | l. | Rôle |
-|---|---|---|
-| [auth.rs](../../src-tauri/src/commandes/auth.rs) | 207 | connexion bcrypt, utilisateurs |
-| [parametres.rs](../../src-tauri/src/commandes/parametres.rs) | 132 | catégories, articles complets, unités de vente, réglages d'écran, diagnostic — **sans l'entretien** : il est au serveur (D9) |
-| [societe.rs](../../src-tauri/src/commandes/societe.rs) | 80 | identité de l'entreprise |
-| [logo.rs](../../src-tauri/src/commandes/logo.rs) | 132 | logo, bandeau d'en-tête, pied de page — mince : le travail est dans `noyau/src/images.rs` |
-| [sauvegarde.rs](../../src-tauri/src/commandes/sauvegarde.rs) | 242 | sauvegarde manuelle et auto |
-| [journal.rs](../../src-tauri/src/commandes/journal.rs) | 415 | journal du jour (lecture) |
-| [dashboard.rs](../../src-tauri/src/commandes/dashboard.rs) | 428 | résumé, ventes période, tops |
-| [rapports.rs](../../src-tauri/src/commandes/rapports.rs) | 281 | TVA, CA mensuel, tops, stock, créances |
-| [pagination.rs](../../src-tauri/src/commandes/pagination.rs) | 663 | listes paginées |
+| Fichier | Rôle |
+|---|---|
+| [noyau/src/auth.rs](../../src-tauri/noyau/src/auth.rs) | connexion bcrypt, utilisateurs |
+| [noyau/src/parametres.rs](../../src-tauri/noyau/src/parametres.rs) | catégories, articles complets, unités de vente, réglages d'écran, diagnostic — **sans l'entretien** : il est au serveur (D9) |
+| [noyau/src/societe.rs](../../src-tauri/noyau/src/societe.rs) | identité de l'entreprise |
+| [noyau/src/images.rs](../../src-tauri/noyau/src/images.rs) | logo, bandeau d'en-tête, pied de page |
+| [noyau/src/sauvegarde.rs](../../src-tauri/noyau/src/sauvegarde.rs) | sauvegarde manuelle et auto |
+| [noyau/src/journal.rs](../../src-tauri/noyau/src/journal.rs) | journal du jour (lecture) |
+| [noyau/src/tableau_bord.rs](../../src-tauri/noyau/src/tableau_bord.rs) | résumé, ventes période, tops |
+| [noyau/src/rapports.rs](../../src-tauri/noyau/src/rapports.rs) | TVA, CA mensuel, tops, stock, créances |
+| [noyau/src/pagination.rs](../../src-tauri/noyau/src/pagination.rs) | listes paginées |
 
 ## Commandes exposées
 

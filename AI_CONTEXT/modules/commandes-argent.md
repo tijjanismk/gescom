@@ -5,9 +5,9 @@ clôture et les écarts. **Et le garde-fou qui gouverne tout le reste.**
 
 ## Fichiers
 
-- [commandes/caisse.rs](../../src-tauri/src/commandes/caisse.rs) (568 l.)
-- [utils.rs](../../src-tauri/noyau/src/utils.rs) (44 l.) — porte
-  `exiger_session_caisse`, le garde-fou.
+- [noyau/src/caisse.rs](../../src-tauri/noyau/src/caisse.rs)
+- [noyau/src/caisses.rs](../../src-tauri/noyau/src/caisses.rs) — porte
+  `exiger_sur`, le garde-fou.
 
 ## Commandes exposées
 
@@ -16,7 +16,7 @@ clôture et les écarts. **Et le garde-fou qui gouverne tout le reste.**
 | `lire_resume_caisse` | Caisse |
 | `lire_mouvements_caisse_du_jour` | Caisse |
 | `ouvrir_session_caisse` | Caisse, ModalOuvrirCaisse |
-| `fermer_session_caisse` ([caisse.rs:208](../../src-tauri/src/commandes/caisse.rs#L208)) | Caisse |
+| `fermer_session_caisse` ([noyau/src/caisse.rs](../../src-tauri/noyau/src/caisse.rs)) | Caisse |
 | `enregistrer_depense` | Caisse |
 | `lire_sessions_caisse` | OngletHistoriqueCaisse |
 | `lire_mouvements_session` | OngletHistoriqueCaisse |
@@ -58,7 +58,6 @@ mode inconnu ; `enregistrer_paiement*` n'est plus qu'une enveloppe de
 `regler_creance_datee*` (plafond au reste, `peut_regler`, caisse
 exigée). `regler_dette_fournisseur*` refuse un montant ≤ 0. Règles dans
 [coeur/saisie.rs](../../src-tauri/noyau/src/coeur/saisie.rs).
-`regler_creance_datee` (version `Connection`) est en transaction.
 
 ## L'irrécouvrable et le règlement exceptionnel (18/09/2026)
 
@@ -84,26 +83,16 @@ ligne d'affichage (`pieces::ligne_d_avoir_accorde`) pour ne pas sortir
 
 ## Le garde-fou `CAISSE_FERMEE`
 
-`utils::exiger_session_caisse(&conn) -> Result<String, String>` renvoie
+`caisses::exiger_sur(&mut impl Acces, …) -> Result<String, String>` rend
 l'id de la session ouverte, ou une erreur commençant par
 `CAISSE_FERMEE`. Le front la reconnaît par cette chaîne
 (`estCaisseFermee`, dans
 [ModalOuvrirCaisse.tsx](../../src/components/ModalOuvrirCaisse.tsx)) et
 propose d'ouvrir la caisse.
 
-**16 sites d'appel**, à garder synchronisés — toute nouvelle opération
-qui fait bouger un franc doit s'y ajouter :
-
-| Fichier | Lignes |
-|---|---|
-| [achats.rs](../../src-tauri/src/commandes/achats.rs) | 105, 282, 384, 465 |
-| [avoirs.rs](../../src-tauri/src/commandes/avoirs.rs) | 416 |
-| [chantiers.rs](../../src-tauri/src/commandes/chantiers.rs) | 165 |
-| [creances.rs](../../src-tauri/src/commandes/creances.rs) | 289, 621 |
-| [fournisseurs.rs](../../src-tauri/src/commandes/fournisseurs.rs) | 698 |
-| [pieces.rs](../../src-tauri/src/commandes/pieces.rs) | 1040, 1073, 1741 |
-| [retours.rs](../../src-tauri/src/commandes/retours.rs) | 501, 569 |
-| [ventes.rs](../../src-tauri/src/commandes/ventes.rs) | 455, 712 |
+Toute opération nouvelle qui fait bouger un franc l'appelle AVANT
+d'écrire ; les appelants se trouvent par `grep exiger_sur` dans
+`noyau/src`.
 
 ## Entrant
 

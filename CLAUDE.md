@@ -10,16 +10,16 @@ français, sans accents dans le code.
 
 Ne charge pas tout `AI_CONTEXT/`. Le routeur : [AI_CONTEXT/README.md](AI_CONTEXT/README.md).
 Avant de corriger quoi que ce soit : [AI_CONTEXT/ALERTES.md](AI_CONTEXT/ALERTES.md)
-(deux arbres du même nom, lequel ouvrir). État du projet :
+(les pièges connus). État du projet :
 [AI_CONTEXT/ETAPES.md](AI_CONTEXT/ETAPES.md), une page.
 
 ## Règles de code — non négociables
 
-1. **La logique vit dans `noyau/src/<module>.rs`**, jamais dans
-   `src-tauri/src/commandes/` (façades) ni dans le serveur.
-2. **Toute commande existe en deux versions** : `fn(conn: &Connection)`
-   et `fn_sur_base(base: &mut Base)`. Une correction se fait dans les
-   deux. Une aide partagée prend `&mut impl Acces` (sert dedans et hors
+1. **La logique vit dans `noyau/src/<module>.rs`**, jamais dans la
+   fenêtre (`src-tauri/src/`) ni dans le serveur.
+2. **Une commande n'a qu'une version**, `fn_sur_base(base: &mut Base)`,
+   pour les deux moteurs (D69) ; le serveur l'enregistre dans `socle.rs`.
+   Une aide partagée prend `&mut impl Acces` (sert dedans et hors
    transaction), pas `&mut Base`.
 3. **SQL portable, une seule fois** — jamais deux variantes par moteur :
    - `dossier_id` sur chaque table cloisonnée, en `WHERE` et en `INSERT` ;
@@ -38,8 +38,8 @@ Avant de corriger quoi que ce soit : [AI_CONTEXT/ALERTES.md](AI_CONTEXT/ALERTES.
    `CAISSE_FERMEE`).
 5. **Refuser plutôt que faire semblant** : une commande qui ne sait pas
    faire quelque chose sur un moteur rend une erreur qui le dit.
-6. Une règle métier vit dans `coeur/` (pure, testée) et s'appelle des deux
-   versions ; on ne la recopie pas en SQL sauf pour un agrégat, et alors
+6. Une règle métier vit dans `coeur/` (pure, testée) ; on ne la
+   recopie pas en SQL sauf pour un agrégat, et alors
    la constante vient de `coeur`.
 7. Les décisions numérotées (D1…D51) ne se rediscutent pas dans le code :
    [AI_CONTEXT/DECISIONS.md](AI_CONTEXT/DECISIONS.md).
@@ -48,7 +48,7 @@ Avant de corriger quoi que ce soit : [AI_CONTEXT/ALERTES.md](AI_CONTEXT/ALERTES.
    `argent::id_utilisateur_*` lisent `noyau::auteur::courant()`, que le
    serveur pose pour chaque requête. **Le serveur juge la saisie**
    (D27) : montant, mode, quantité, prix, remise passent par
-   `coeur/saisie.rs` dans les deux versions — l'écran ne protège rien.
+   `coeur/saisie.rs` — l'écran ne protège rien.
 
 ## Tests
 
@@ -61,7 +61,7 @@ npx tsc --noEmit ; node --test src/lib/*.test.ts   # l'écran, dont le garde-fou
 
 - **Jamais `GESCOM_PG` sur la base du serveur** (`gescom`) : les
   scénarios font `DROP SCHEMA`. La base jetable est `gescom_test`.
-- Un module porté a son fichier `noyau/tests/<lot>_base.rs` : des
+- Un module a son fichier `noyau/tests/<lot>_base.rs` : des
   scénarios qui vérifient **stock, caisse et créance après le geste**,
   et un dernier test « tout passe le détecteur » (`base.auditer(true)`).
 - Toute colonne ajoutée va dans `persistance/schema.sql`, dans la liste

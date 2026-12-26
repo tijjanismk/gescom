@@ -5,11 +5,11 @@ inter-dépôts, catalogue, codes-barres.
 
 ## Fichiers
 
-- [commandes/depots.rs](../../src-tauri/src/commandes/depots.rs) (573 l.)
-- [commandes/transferts.rs](../../src-tauri/src/commandes/transferts.rs) (319 l.)
-- [commandes/catalogue.rs](../../src-tauri/src/commandes/catalogue.rs) (466 l.)
+- [noyau/src/depots.rs](../../src-tauri/noyau/src/depots.rs)
+- [noyau/src/transferts.rs](../../src-tauri/noyau/src/transferts.rs)
+- [noyau/src/catalogue_csv.rs](../../src-tauri/noyau/src/catalogue_csv.rs)
   — import/export CSV, état du stock.
-- [commandes/codebarre.rs](../../src-tauri/src/commandes/codebarre.rs) (176 l.)
+- [noyau/src/codebarre.rs](../../src-tauri/noyau/src/codebarre.rs)
   — attribution EAN-13. ⚠️ La **lecture** au scan est dans
   `avoirs.rs::chercher_article_par_code_barre`, pas ici.
 
@@ -22,7 +22,7 @@ inter-dépôts, catalogue, codes-barres.
 et `lire_stock_article_depots` *(jamais appelées)*.
 
 **transferts.rs** — `enregistrer_transfert`
-([transferts.rs:50](../../src-tauri/src/commandes/transferts.rs#L50)),
+([noyau/src/transferts.rs](../../src-tauri/noyau/src/transferts.rs)),
 `lire_transferts`, `lire_bon_transfert`.
 
 **catalogue.rs** — `exporter_articles_csv`, `importer_articles_csv`,
@@ -33,7 +33,7 @@ d'écrit (`catalogue_csv::lire_entete`, 01/11/2026 ; même règle pour les
 fournisseurs, `Nom` exigé). Sans en-tête, l'ordre v1.3, huit colonnes au
 plus : au-delà, un export sans ses titres, tout le fichier refusé (D60).
 Une colonne absente ou une cellule vide ne s'écrit pas ; les nombres se
-jugent dans `coeur::import_csv`, par `lire_ligne`, commune aux deux versions.
+jugent dans `coeur::import_csv`, par `lire_ligne`.
 
 **codebarre.rs** — `generer_code_barre`,
 `generer_codes_barres_manquants`, `definir_code_barre`,
@@ -52,8 +52,7 @@ jugent dans `coeur::import_csv`, par `lire_ligne`, commune aux deux versions.
 | [Dashboard.tsx](../../src/pages/Dashboard.tsx) | `lire_ventes_a_decouvert` |
 
 Sortant : `coeur::stock` (types de mouvement, `est_a_decouvert`),
-`coeur::codebarre`, `commandes::ventes` (`EtatApp`),
-`persistance::journal`.
+`coeur::codebarre`.
 
 ## Règles métier
 
@@ -69,12 +68,9 @@ Sortant : `coeur::stock` (types de mouvement, `est_a_decouvert`),
 - [CONFIRMÉ] Un bon `BTR-AAAA-NNNNN` regroupe les lignes d'un même
   transfert via `transfert.bon` (colonne de migration, v1.2).
 - [CONFIRMÉ] Un transfert refuse de mettre le dépôt source à découvert
-  (D32) : le refus est levé dans `enregistrer_transfert_sur`, avec le
+  (D32) : le refus est levé dans `enregistrer_transfert_sur_base`, avec le
   message « Stock insuffisant pour « … » : … disponible(s) » —
-  [transferts.rs:97](../../src-tauri/src/commandes/transferts.rs#L97)
-  pour le commentaire,
-  [transferts.rs:126](../../src-tauri/src/commandes/transferts.rs#L126)
-  pour le message.
+  [noyau/src/transferts.rs](../../src-tauri/noyau/src/transferts.rs).
 - [DÉDUIT] Un échange sort le remplacement du dépôt **de la vente**,
   jamais du dépôt par défaut (D43). Logé dans `retours.rs`, pas ici.
 - [CONFIRMÉ] `unite_vente.code_barre` existe **en plus** de
@@ -116,6 +112,6 @@ valeur illisible refuse la ligne avec le message. Deux versions. Scénario
 
 À l'achat (27/10/2026, lot C.8) : il reste achetable comme les autres ;
 `Achats.tsx` et `ModalNouvellePiece.tsx` lisent `gere_en_stock` dans
-`lire_articles_avec_unites` (déjà rendu par les deux versions) et le
+`lire_articles_avec_unites` et le
 marquent « stock non suivi » au lieu d'un stock à 0 qui ferait croire à
 une rupture. Scénario : `garde_fous_base::un_article_non_suivi_reste_achetable_et_la_lecture_des_achats_le_dit`.

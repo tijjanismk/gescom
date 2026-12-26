@@ -242,7 +242,7 @@ revenir un parti (`parti_le` vidé, `revenu_le` daté) — même aide, mêmes
 cinq chemins. `lire_clients_a_relancer` : un parti ne garde que le motif
 `creance`, n'est pas parmi les meilleurs ; bloc `partis` (`nombre`,
 `par_raison`, `reconquis_mois`, `liste`, sans montant). La fiche client
-(deux versions) rend `etape_prospect`, `raison_sortie`, `parti_le`.
+rend `etape_prospect`, `raison_sortie`, `parti_le`.
 Écran : libellés dans `src/equipe/raisonsCrm.ts` ; fiche 360
 (`SuiviEtat`), onglet Prospects (tuiles du mois, case « voir les
 abandonnés »), « À relancer » (ligne des partis, « Parti… », « Il est
