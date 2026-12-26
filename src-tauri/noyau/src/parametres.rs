@@ -1,131 +1,28 @@
-//! Commandes Tauri pour les paramètres (articles, catégories).
+//! Les paramètres (articles, catégories).
+//!
+//! ## Le bon de sortie
+//!
+//! Reglage d'atelier : inutile la ou le vendeur remet lui-meme la
+//! marchandise, indispensable quand le magasin est separe de la caisse
+//! — le cas d'un depot. Celui qui encaisse n'est alors pas celui qui
+//! delivre, et le bon est la seule piece qui circule entre les deux.
+//!
+//! ## Le suivi de livraison
+//!
+//! Second axe, parallele au paiement : « qu'est-ce qui est deja parti ? »,
+//! question que le reglement ne pose pas. Leur croisement rend visible le
+//! cas « paye non livre ».
+//!
+//! Desactive par defaut, comme le bon de sortie : la plupart des
+//! commercants vises remettent la marchandise au comptoir et n'ont rien a
+//! suivre. Actif, le bon de livraison s'intercale entre la commande et la
+//! facture (cote fournisseur : le bon de reception, entre le BCF et la
+//! facture fournisseur).
+//!
+//! Purement informatif — aucun effet sur le stock ni sur la caisse, la
+//! marchandise sort toujours a `valider_facture`. Voir livraisons.rs.
 
 use crate::utils::maintenant_iso;
-
-pub fn lire_categories(conn: &rusqlite::Connection) -> Result<Vec<serde_json::Value>, String> {
-    let mut stmt = conn.prepare(
-        "SELECT id, nom FROM categorie WHERE actif = 1 ORDER BY nom"
-    ).map_err(|e| e.to_string())?;
-    let x = stmt.query_map([], |row| {
-        Ok(serde_json::json!({"id": row.get::<_,String>(0)?, "nom": row.get::<_,String>(1)?}))
-    }).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
-    Ok(x)
-}
-
-pub fn creer_categorie(conn: &rusqlite::Connection, nom: String) -> Result<String, String> {
-    let id = uuid::Uuid::new_v4().to_string();
-    let now = maintenant_iso();
-    conn.execute(
-        "INSERT INTO categorie (id, nom, schema_attributs, actif, cree_le, modifie_le, origine)
-         VALUES (?1,?2,'[]',1,?3,?4,'app')",
-        rusqlite::params![id, nom, now, now],
-    ).map_err(|e| e.to_string())?;
-    Ok(id)
-}
-
-pub fn lire_articles_complets(conn: &rusqlite::Connection) -> Result<Vec<serde_json::Value>, String> {
-    let mut stmt = conn.prepare(
-        "SELECT a.id, a.nom, a.unite_base, a.dernier_prix_achat,
-                u.id, u.libelle, u.facteur, u.prix_reference, u.code_barre
-         FROM article a
-         JOIN unite_vente u ON u.article_id = a.id AND u.actif = 1
-         WHERE a.actif = 1 ORDER BY a.nom, u.facteur"
-    ).map_err(|e| e.to_string())?;
-
-    let mut articles: Vec<serde_json::Value> = Vec::new();
-    let mut courant_id = String::new();
-
-    stmt.query_map([], |row| {
-        Ok((
-            row.get::<_,String>(0)?,
-            row.get::<_,String>(1)?,
-            row.get::<_,String>(2)?,
-            row.get::<_,Option<i64>>(3)?,
-            row.get::<_,String>(4)?,
-            row.get::<_,String>(5)?,
-            row.get::<_,f64>(6)?,
-            row.get::<_,i64>(7)?,
-            row.get::<_,Option<String>>(8)?,
-        ))
-    }).map_err(|e| e.to_string())?
-    .filter_map(|r| r.ok())
-    .for_each(|(art_id, art_nom, unite_base, prix_achat,
-                u_id, u_libelle, facteur, prix_ref, code_barre)| {
-        let unite = serde_json::json!({
-            "id": u_id, "libelle": u_libelle,
-            "facteur": facteur, "prix_reference": prix_ref,
-            "code_barre": code_barre,
-        });
-        if art_id != courant_id {
-            courant_id = art_id.clone();
-            articles.push(serde_json::json!({
-                "id": art_id, "nom": art_nom,
-                "unite_base": unite_base,
-                "dernier_prix_achat": prix_achat,
-                "unites": [unite],
-            }));
-        } else if let Some(last) = articles.last_mut() {
-            if let Some(unites) = last["unites"].as_array_mut() {
-                unites.push(unite);
-            }
-        }
-    });
-    // D36 : voir la version `Base`.
-    let non_suivis: Vec<String> = conn
-        .prepare("SELECT id FROM article WHERE gere_en_stock = 0")
-        .and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0)).map(|it| it.filter_map(|x| x.ok()).collect()))
-        .unwrap_or_default();
-    for a in articles.iter_mut() {
-        let suivi = !non_suivis.iter().any(|id| a["id"] == id.as_str());
-        a["gere_en_stock"] = serde_json::json!(suivi);
-    }
-    Ok(articles)
-}
-
-pub fn creer_article_complet(
-    conn: &rusqlite::Connection,
-    nom: String,
-    categorie_id: Option<String>,
-    unite_base: String,
-    prix_reference: i64,
-) -> Result<String, String> {
-    let now = maintenant_iso();
-    let art_id = uuid::Uuid::new_v4().to_string();
-    let auteur = crate::argent::id_utilisateur_courant_pub(&conn);
-
-    conn.execute(
-        "INSERT INTO article
-         (id, nom, categorie_id, unite_base, gere_en_stock, attributs,
-          actif, cree_le, modifie_le, cree_par, modifie_par, origine)
-         VALUES (?1,?2,?3,?4,1,'{}',1,?5,?6,?7,?8,'app')",
-        rusqlite::params![art_id, nom, categorie_id, unite_base,
-                          now, now, auteur, auteur],
-    ).map_err(|e| e.to_string())?;
-
-    conn.execute(
-        "INSERT INTO unite_vente
-         (id, article_id, libelle, facteur, prix_reference, actif,
-          cree_le, modifie_le, cree_par, modifie_par, origine)
-         VALUES (?1,?2,?3,1.0,?4,1,?5,?6,?7,?8,'app')",
-        rusqlite::params![
-            uuid::Uuid::new_v4().to_string(), art_id, unite_base,
-            prix_reference, now, now, auteur, auteur
-        ],
-    ).map_err(|e| e.to_string())?;
-
-    let depot_id: String = conn.query_row(
-        "SELECT id FROM depot WHERE est_defaut = 1 LIMIT 1",
-        [], |r| r.get(0)
-    ).map_err(|e| e.to_string())?;
-
-    conn.execute(
-        "INSERT OR IGNORE INTO stock_depot (id, article_id, depot_id, quantite)
-         VALUES (?1,?2,?3,0)",
-        rusqlite::params![uuid::Uuid::new_v4().to_string(), art_id, depot_id],
-    ).ok();
-
-    Ok(art_id)
-}
 
 // =====================================================================
 //  UNITÉS DE VENTE (packs)
@@ -140,249 +37,6 @@ pub fn creer_article_complet(
 /// avant d'avertir. Les remises de gros sont réelles : on signale,
 /// on ne bloque pas.
 const ECART_PRIX_TOLERE: f64 = 0.30;
-
-pub fn ajouter_unite_vente(
-    conn: &rusqlite::Connection,
-    article_id: String,
-    libelle: String,
-    facteur: f64,
-    prix_reference: i64,
-    // EAN propre au conditionnement (D45). Le carton porte le sien.
-    code_barre: Option<String>,
-) -> Result<serde_json::Value, String> {
-    let lib = libelle.trim().to_string();
-
-    if lib.is_empty() {
-        return Err("Le libellé de l'unité est obligatoire".to_string());
-    }
-    if facteur <= 0.0 {
-        return Err("Le facteur doit être supérieur à zéro".to_string());
-    }
-    if prix_reference <= 0 {
-        return Err("Le prix de vente est obligatoire".to_string());
-    }
-
-    // Deux unites de meme nom rendent la vente ambigue, et l'import CSV
-    // met a jour `WHERE lower(libelle) = ?` — il en toucherait deux.
-    let existe: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM unite_vente
-         WHERE article_id = ?1 AND lower(libelle) = lower(?2) AND actif = 1",
-        rusqlite::params![article_id, lib], |r| r.get(0),
-    ).unwrap_or(0);
-    if existe > 0 {
-        return Err(format!("L'unité « {} » existe déjà pour cet article.", lib));
-    }
-
-    // Un code-barres en double fait scanner le mauvais article : la
-    // caisse vend un carton au prix d'une piece sans que personne ne
-    // le voie. On verifie des DEUX cotes — `article` et `unite_vente`.
-    let cb = code_barre.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
-    if let Some(ref c) = cb {
-        let pris: i64 = conn.query_row(
-            "SELECT (SELECT COUNT(*) FROM article WHERE code_barre = ?1)
-                  + (SELECT COUNT(*) FROM unite_vente
-                     WHERE code_barre = ?1 AND actif = 1)",
-            rusqlite::params![c], |r| r.get(0),
-        ).unwrap_or(0);
-        if pris > 0 {
-            return Err(format!("Le code-barres {} est déjà attribué.", c));
-        }
-    }
-
-    let now = maintenant_iso();
-    let auteur = crate::argent::id_utilisateur_courant_pub(&conn);
-    let id = uuid::Uuid::new_v4().to_string();
-
-    conn.execute(
-        "INSERT INTO unite_vente
-         (id, article_id, libelle, facteur, prix_reference, code_barre, actif,
-          cree_le, modifie_le, cree_par, modifie_par, origine)
-         VALUES (?1,?2,?3,?4,?5,?6,1,?7,?8,?9,?10,'app')",
-        rusqlite::params![id, article_id, lib, facteur, prix_reference,
-                          cb, now, now, auteur, auteur],
-    ).map_err(|e| e.to_string())?;
-
-    // Avertissement, pas un refus : un pack a 1 000 F quand la piece
-    // est a 100 F est presque toujours une faute de frappe, mais le
-    // patron reste seul juge de sa remise de gros.
-    let prix_base: Option<i64> = conn.query_row(
-        "SELECT prix_reference FROM unite_vente
-         WHERE article_id = ?1 AND facteur = 1.0 AND actif = 1 LIMIT 1",
-        rusqlite::params![article_id], |r| r.get(0),
-    ).ok();
-
-    let alerte = prix_base.and_then(|pb| {
-        let attendu = pb as f64 * facteur;
-        if attendu <= 0.0 { return None; }
-        let ecart = (prix_reference as f64 - attendu).abs() / attendu;
-        if ecart > ECART_PRIX_TOLERE {
-            Some(format!(
-                "Prix inhabituel : {} F pour {} × {} F attendus ({} F). À vérifier.",
-                prix_reference, facteur, pb, attendu.round() as i64
-            ))
-        } else {
-            None
-        }
-    });
-
-    Ok(serde_json::json!({ "id": id, "alerte": alerte }))
-}
-
-pub fn modifier_unite_vente(
-    conn: &rusqlite::Connection,
-    unite_id: String,
-    libelle: Option<String>,
-    facteur: Option<f64>,
-    prix_reference: Option<i64>,
-    code_barre: Option<String>,
-) -> Result<(), String> {
-
-    if let Some(f) = facteur {
-        if f <= 0.0 {
-            return Err("Le facteur doit être supérieur à zéro".to_string());
-        }
-    }
-    if let Some(p) = prix_reference {
-        if p <= 0 {
-            return Err("Le prix de vente doit être positif".to_string());
-        }
-    }
-
-    // Le facteur de l'unite de base est structurant : `lire_etat_stock`
-    // et l'export CSV cherchent `facteur = 1.0` pour trouver l'unite
-    // d'affichage. Le changer ferait disparaitre l'article des etats.
-    let facteur_actuel: f64 = conn.query_row(
-        "SELECT facteur FROM unite_vente WHERE id = ?1",
-        rusqlite::params![unite_id], |r| r.get(0),
-    ).map_err(|_| "Unité introuvable".to_string())?;
-
-    if facteur_actuel == 1.0 && facteur.map(|f| f != 1.0).unwrap_or(false) {
-        return Err(
-            "Le facteur de l'unité de base ne peut pas changer. \
-             Créer une nouvelle unité pour le conditionnement.".to_string()
-        );
-    }
-
-    conn.execute(
-        "UPDATE unite_vente SET
-            libelle = COALESCE(?1, libelle),
-            facteur = COALESCE(?2, facteur),
-            prix_reference = COALESCE(?3, prix_reference),
-            code_barre = COALESCE(?4, code_barre),
-            modifie_le = ?5
-         WHERE id = ?6",
-        rusqlite::params![
-            libelle.map(|l| l.trim().to_string()).filter(|l| !l.is_empty()),
-            facteur, prix_reference,
-            code_barre.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()),
-            maintenant_iso(), unite_id
-        ],
-    ).map_err(|e| e.to_string())?;
-
-    Ok(())
-}
-
-/// Désactive une unité. Jamais de suppression : `ligne_vente` et
-/// `ligne_piece` référencent `unite_vente_id` sur des pièces émises.
-pub fn desactiver_unite_vente(
-    conn: &rusqlite::Connection,
-    unite_id: String,
-) -> Result<(), String> {
-
-    let (article_id, facteur): (String, f64) = conn.query_row(
-        "SELECT article_id, facteur FROM unite_vente WHERE id = ?1",
-        rusqlite::params![unite_id], |r| Ok((r.get(0)?, r.get(1)?)),
-    ).map_err(|_| "Unité introuvable".to_string())?;
-
-    if facteur == 1.0 {
-        return Err(
-            "L'unité de base ne peut pas être désactivée : c'est elle qui \
-             porte le stock et les états.".to_string()
-        );
-    }
-
-    let restantes: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM unite_vente
-         WHERE article_id = ?1 AND actif = 1 AND id <> ?2",
-        rusqlite::params![article_id, unite_id], |r| r.get(0),
-    ).unwrap_or(0);
-    if restantes == 0 {
-        return Err("Un article doit garder au moins une unité de vente.".to_string());
-    }
-
-    conn.execute(
-        "UPDATE unite_vente SET actif = 0, modifie_le = ?1 WHERE id = ?2",
-        rusqlite::params![maintenant_iso(), unite_id],
-    ).map_err(|e| e.to_string())?;
-
-    Ok(())
-}
-
-// =====================================================================
-//  BON DE SORTIE
-// =====================================================================
-//
-// Reglage d'atelier : inutile la ou le vendeur remet lui-meme la
-// marchandise, indispensable quand le magasin est separe de la caisse
-// — le cas d'un depot. Celui qui encaisse n'est alors pas celui qui
-// delivre, et le bon est la seule piece qui circule entre les deux.
-
-pub fn lire_config_bon_sortie(conn: &rusqlite::Connection) -> Result<bool, String> {
-    let v: String = conn.query_row(
-        "SELECT valeur FROM config_app WHERE cle = 'bon_sortie_actif'",
-        [], |r| r.get(0),
-    ).unwrap_or_else(|_| "0".to_string());
-    Ok(v == "1")
-}
-
-pub fn sauvegarder_config_bon_sortie(
-    conn: &rusqlite::Connection,
-    actif: bool,
-) -> Result<(), String> {
-    conn.execute(
-        "INSERT INTO config_app (cle, valeur) VALUES ('bon_sortie_actif', ?1)
-         ON CONFLICT(cle) DO UPDATE SET valeur = ?1",
-        rusqlite::params![if actif { "1" } else { "0" }],
-    ).map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-// =====================================================================
-//  SUIVI DE LIVRAISON
-// =====================================================================
-//
-// Second axe, parallele au paiement : « qu'est-ce qui est deja parti ? »,
-// question que le reglement ne pose pas. Leur croisement rend visible le
-// cas « paye non livre ».
-//
-// Desactive par defaut, comme le bon de sortie : la plupart des
-// commercants vises remettent la marchandise au comptoir et n'ont rien a
-// suivre. Actif, le bon de livraison s'intercale entre la commande et la
-// facture (cote fournisseur : le bon de reception, entre le BCF et la
-// facture fournisseur).
-//
-// Purement informatif — aucun effet sur le stock ni sur la caisse, la
-// marchandise sort toujours a `valider_facture`. Voir livraisons.rs.
-
-pub fn lire_config_suivi_livraison(conn: &rusqlite::Connection) -> Result<bool, String> {
-    let v: String = conn.query_row(
-        "SELECT valeur FROM config_app WHERE cle = 'suivi_livraison_actif'",
-        [], |r| r.get(0),
-    ).unwrap_or_else(|_| "0".to_string());
-    Ok(v == "1")
-}
-
-pub fn sauvegarder_config_suivi_livraison(
-    conn: &rusqlite::Connection,
-    actif: bool,
-) -> Result<(), String> {
-    conn.execute(
-        "INSERT INTO config_app (cle, valeur) VALUES ('suivi_livraison_actif', ?1)
-         ON CONFLICT(cle) DO UPDATE SET valeur = ?1",
-        rusqlite::params![if actif { "1" } else { "0" }],
-    ).map_err(|e| e.to_string())?;
-    Ok(())
-}
 
 // =====================================================================
 //  SIGNATURES DES DOCUMENTS
@@ -409,99 +63,6 @@ const SIGNATURES: [(&str, &str); 6] = [
     ("signature_defaut_droite",    "Le client"),
 ];
 
-pub fn lire_config_signatures(
-    conn: &rusqlite::Connection,
-) -> Result<serde_json::Value, String> {
-    let mut out = serde_json::Map::new();
-
-    for (cle, defaut) in SIGNATURES {
-        // `unwrap_or(defaut)` seulement si la cle n'existe PAS. Une
-        // chaine vide enregistree volontairement doit le rester : c'est
-        // ainsi qu'on retire le bloc signature d'une famille.
-        let valeur: String = conn.query_row(
-            "SELECT valeur FROM config_app WHERE cle = ?1",
-            rusqlite::params![cle], |r| r.get(0),
-        ).unwrap_or_else(|_| defaut.to_string());
-        out.insert(cle.to_string(), serde_json::json!(valeur));
-    }
-
-    Ok(serde_json::Value::Object(out))
-}
-
-pub fn sauvegarder_config_signatures(
-    conn: &rusqlite::Connection,
-    valeurs: std::collections::HashMap<String, String>,
-) -> Result<(), String> {
-
-    for (cle, _) in SIGNATURES {
-        // On n'ecrit QUE les cles connues : un appelant qui enverrait
-        // n'importe quoi ne doit pas pouvoir semer des lignes libres
-        // dans config_app.
-        if let Some(v) = valeurs.get(cle) {
-            conn.execute(
-                "INSERT INTO config_app (cle, valeur) VALUES (?1, ?2)
-                 ON CONFLICT(cle) DO UPDATE SET valeur = ?2",
-                rusqlite::params![cle, v.trim()],
-            ).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(())
-}
-
-pub fn lire_stocks(conn: &rusqlite::Connection) -> Result<Vec<serde_json::Value>, String> {
-    let mut stmt = conn.prepare(
-        "SELECT a.id, a.nom, a.unite_base, d.nom, sd.quantite, sd.depot_id
-         FROM stock_depot sd
-         JOIN article a ON a.id = sd.article_id
-         JOIN depot d ON d.id = sd.depot_id
-         WHERE a.actif = 1
-         ORDER BY sd.quantite ASC, a.nom ASC"
-    ).map_err(|e| e.to_string())?;
-    let x = stmt.query_map([], |row| {
-        Ok(serde_json::json!({
-            "article_id": row.get::<_,String>(0)?,
-            "article_nom": row.get::<_,String>(1)?,
-            "unite_base": row.get::<_,String>(2)?,
-            "depot_nom": row.get::<_,String>(3)?,
-            "quantite": row.get::<_,f64>(4)?,
-            "depot_id": row.get::<_,String>(5)?,
-        }))
-    }).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
-    Ok(x)
-}
-
-// =====================================================================
-//  SANTE DE LA BASE
-// =====================================================================
-
-/// Diagnostic complet : structure SQLite + coherence metier.
-///
-/// A appeler au demarrage et depuis Parametres. Ne repare rien — dire
-/// au commercant qu'il doit restaurer AVANT de saisir sa journee
-/// par-dessus une base abimee, c'est tout l'interet.
-pub fn diagnostiquer_base(
-    conn: &rusqlite::Connection,
-) -> Result<serde_json::Value, String> {
-
-    let corruption = crate::persistance::verifier_integrite(&conn)
-        .map_err(|e| e.to_string())?;
-    let anomalies = crate::persistance::anomalies_metier(&conn);
-
-    Ok(serde_json::json!({
-        // null = fichier sain. Non-null = base corrompue, RESTAURER.
-        "corruption": corruption,
-        "anomalies": anomalies.iter().map(|(libelle, n)| serde_json::json!({
-            "libelle": libelle, "nombre": n,
-        })).collect::<Vec<_>>(),
-        "sain": corruption.is_none() && anomalies.is_empty(),
-    }))
-}
-
-
-// =====================================================================
-//  SUR L'UN OU L'AUTRE MOTEUR
-// =====================================================================
-//
 // `categorie`, `article`, `unite_vente`, `config_app` ne sont pas
 // cloisonnes ; `stock_depot` et `depot` le sont. Le diagnostic de
 // sante n'a de « corruption » que sur SQLite (`quick_check`) : sur
@@ -846,6 +407,8 @@ pub fn modifier_unite_vente_sur_base(
     Ok(())
 }
 
+/// Désactive une unité. Jamais de suppression : `ligne_vente` et
+/// `ligne_piece` référencent `unite_vente_id` sur des pièces émises.
 pub fn desactiver_unite_vente_sur_base(base: &mut Base, unite_id: String) -> Result<(), String> {
     let (article_id, facteur): (String, f64) = base
         .lire_une(
@@ -967,9 +530,13 @@ pub fn lire_stocks_sur_base(base: &mut Base) -> Result<Vec<serde_json::Value>, S
 }
 
 /// Les controles de coherence metier, en SQL que les deux moteurs
-/// acceptent. Meme liste que `persistance::anomalies_metier`, moins le
-/// controle des compteurs, qui lit `substr(numero, -5)` — un SQLite-isme
-/// a reecrire avec lui.
+/// acceptent.
+///
+/// `quick_check` valide le fichier SQLite ; il ne dit rien d'une vente
+/// dont les lignes ont disparu, ni d'un paiement sans vente. Ces cas
+/// naissent d'une transaction interrompue, pas d'une corruption.
+///
+/// Rend un compte par anomalie. Liste vide = base saine.
 pub fn anomalies_metier_sur_base(base: &mut Base) -> Vec<(String, i64)> {
     let dossier = base.dossier().to_string();
     let controles: [(&str, &str); 6] = [
@@ -987,13 +554,16 @@ pub fn anomalies_metier_sur_base(base: &mut Base) -> Vec<(String, i64)> {
             AND NOT EXISTS (SELECT 1 FROM session_caisse WHERE id = mc.session_id)"),
         ("Stock negatif",
          "SELECT COUNT(*) FROM stock_depot WHERE quantite < 0 AND dossier_id = ?1"),
+        // Le compteur de stock est un CACHE : la verite est la somme des
+        // mouvements, et le declencheur les tient egaux. Un ecart signale
+        // une ecriture directe, ou une base modifiee a la main.
         ("Stocks qui ne correspondent pas a leurs mouvements",
          "SELECT COUNT(*) FROM stock_depot sd WHERE sd.dossier_id = ?1
           AND sd.quantite <> COALESCE((
                 SELECT SUM(ms.quantite_delta) FROM mouvement_stock ms
                 WHERE ms.article_id = sd.article_id AND ms.depot_id = sd.depot_id), 0)"),
     ];
-    controles
+    let mut trouvees: Vec<(String, i64)> = controles
         .iter()
         .filter_map(|(libelle, sql)| {
             let n = base
@@ -1003,9 +573,61 @@ pub fn anomalies_metier_sur_base(base: &mut Base) -> Vec<(String, i64)> {
                 .unwrap_or(0);
             (n > 0).then(|| (libelle.to_string(), n))
         })
-        .collect()
+        .collect();
+    let en_retard = compteurs_en_retard_sur_base(base);
+    if en_retard > 0 {
+        trouvees.push(("Compteurs de numerotation en retard sur les pieces emises".to_string(), en_retard));
+    }
+    trouvees
 }
 
+/// Combien de series ont un compteur en retard sur leurs numeros emis.
+///
+/// Un tel compteur refabriquera un numero pris, et la contrainte UNIQUE
+/// bloquera la vente au moment ou le client attend. Le cas arrive si une
+/// base est restauree en partie, ou modifiee a la main.
+///
+/// Compte en Rust : decouper `FAC-2026-00042` en SQL ne s'ecrit pas pareil
+/// sur les deux moteurs, et PostgreSQL refuse un rang qui n'est pas un
+/// nombre la ou SQLite rend 0.
+fn compteurs_en_retard_sur_base(base: &mut Base) -> i64 {
+    let dossier = base.dossier().to_string();
+    let numeros = base
+        .lire_plusieurs(
+            "SELECT numero FROM piece_commerciale WHERE dossier_id = ?1 AND numero IS NOT NULL",
+            &parametres![dossier.clone()],
+            |r| r.get::<String>(0),
+        )
+        .unwrap_or_default();
+    let mut plus_haut: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
+    for (serie, rang) in numeros.iter().filter_map(|n| n.rsplit_once('-')) {
+        if let Ok(rang) = rang.parse::<i64>() {
+            let vu = plus_haut.entry(serie).or_insert(rang);
+            *vu = rang.max(*vu);
+        }
+    }
+    plus_haut
+        .iter()
+        .filter(|(serie, rang)| {
+            let dernier = base
+                .lire_une(
+                    "SELECT dernier FROM compteur_piece WHERE cle = ?1",
+                    &parametres![crate::dossiers::cle_compteur(&dossier, serie)],
+                    |r| r.get::<i64>(0),
+                )
+                .ok()
+                .flatten()
+                .unwrap_or(0);
+            **rang > dernier
+        })
+        .count() as i64
+}
+
+/// Diagnostic complet : structure SQLite + coherence metier.
+///
+/// A appeler au demarrage et depuis Parametres. Ne repare rien — dire
+/// au commercant qu'il doit restaurer AVANT de saisir sa journee
+/// par-dessus une base abimee, c'est tout l'interet.
 pub fn diagnostiquer_base_sur_base(base: &mut Base) -> Result<serde_json::Value, String> {
     // `quick_check` n'existe que sur SQLite. Sur PostgreSQL, le fichier
     // n'est pas a nous : le moteur veille sur ses pages, on ne rend que

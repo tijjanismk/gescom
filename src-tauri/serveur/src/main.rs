@@ -459,8 +459,9 @@ fn preparer(options: Options) -> (Arc<Serveur>, TcpListener) {
 
     let mut amorcage_fait = false;
 
-    // ---- La connexion SQLite brute, pour les commandes pas encore
-    // portees (D11). `None` sur une cible PostgreSQL : voir etat.rs. ----
+    // ---- La connexion SQLite brute, pour preparer le fichier : tables,
+    // mise a jour d'une base ancienne, integrite. `None` sur une cible
+    // PostgreSQL : voir etat.rs. ----
     let conn: Option<Connection> = if est_postgres {
         None
     } else {
@@ -527,9 +528,7 @@ fn preparer(options: Options) -> (Arc<Serveur>, TcpListener) {
     // ---- La Base, sur l'un ou l'autre moteur (D11) ----
     //
     // Sur une cible fichier, c'est une SECONDE connexion vers le MEME
-    // fichier que `conn` — SQLite en WAL le permet, et c'est exactement
-    // la transition que D11 decrit : une `Base` pour ce qui est porte,
-    // une `Connection` pour le reste. Le schema est deja pret (la
+    // fichier que `conn` — SQLite en WAL le permet. Le schema est deja pret (la
     // premiere connexion vient de le poser) : pas la peine de rejouer
     // `amorcage::amorcer` par-dessus.
     //

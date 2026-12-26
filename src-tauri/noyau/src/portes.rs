@@ -234,40 +234,6 @@ pub fn calculer_permissions(
     acquises
 }
 
-/// Tout ce que cette personne a le droit de faire — lecture SQLite.
-pub fn permissions_de(
-    conn: &rusqlite::Connection,
-    utilisateur_id: &str,
-    role: &str,
-) -> HashSet<String> {
-    if role == SUPERADMIN {
-        return CATALOGUE.iter().map(|p| p.code.to_string()).collect();
-    }
-
-    let (liste_json, acces_total): (String, i64) = conn
-        .query_row(
-            "SELECT COALESCE(permissions, '[]'), COALESCE(acces_total, 0)
-             FROM role WHERE nom = ?1",
-            rusqlite::params![role],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap_or_else(|_| ("[]".to_string(), 0));
-
-    let mut reglages: Vec<(String, bool)> = Vec::new();
-    if let Ok(mut st) = conn.prepare(
-        "SELECT permission, accorde FROM utilisateur_permission
-         WHERE utilisateur_id = ?1",
-    ) {
-        if let Ok(lignes) = st.query_map(rusqlite::params![utilisateur_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))
-        }) {
-            reglages.extend(lignes.flatten());
-        }
-    }
-
-    calculer_permissions(role, &liste_json, acces_total != 0, &reglages)
-}
-
 /// La meme chose, sur l'un ou l'autre moteur.
 pub fn permissions_de_sur(
     base: &mut crate::base::Base,
@@ -354,28 +320,3 @@ pub fn verifier_permission_sur(
     }
 }
 
-pub fn verifier_permission(
-    conn: &rusqlite::Connection,
-    contexte: &ContexteUtilisateur,
-    permission: &str,
-) -> Result<(), ErreurPermission> {
-    let refus = || ErreurPermission::Refuse {
-        role: contexte.role.clone(),
-        permission: permission.to_string(),
-    };
-
-    // Une permission hors catalogue est refusee a tout le monde, y
-    // compris au superadmin : elle ne correspond a aucune commande, la
-    // laisser passer masquerait une faute de frappe cote code.
-    if !existe(permission) {
-        return Err(refus());
-    }
-    if contexte.role == SUPERADMIN {
-        return Ok(());
-    }
-    if permissions_de(conn, &contexte.id, &contexte.role).contains(permission) {
-        Ok(())
-    } else {
-        Err(refus())
-    }
-}

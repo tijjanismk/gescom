@@ -10,12 +10,12 @@
 //! un role (revue du 23/09/2026, D26).
 //!
 //! Passer l'identifiant en argument aurait touche une centaine de
-//! signatures, dans les deux versions de chaque commande. Le serveur
+//! signatures. Le serveur
 //! sert chaque requete sur son propre fil (`main.rs::boucle`) : il pose
 //! ici l'utilisateur de la SESSION avant d'appeler la commande, et les
 //! aides d'auteur (`argent::id_utilisateur_*`) le lisent en premier.
 //!
-//! Hors serveur (fenetre monoposte v1, tests), rien n'est pose : les
+//! Hors serveur (les tests), rien n'est pose : les
 //! aides retombent sur leur ancien comportement.
 
 use std::cell::RefCell;

@@ -8,8 +8,6 @@
 //! suffit (remise, credit d'une vente, remboursement d'un avoir) se
 //! jugent dans la poignee du serveur, comme `pieces:antidater`.
 
-use rusqlite::Connection;
-
 use crate::base::{Acces, Base};
 use crate::coeur::plafonds::{self as regle, Plafonds};
 use crate::parametres;
@@ -38,15 +36,6 @@ fn fondre(b: Brut) -> Plafonds {
 }
 
 /// Les plafonds d'une personne (role + sur-mesure).
-pub fn de(conn: &Connection, utilisateur_id: &str) -> Plafonds {
-    conn.query_row(LIRE, rusqlite::params![utilisateur_id], |r| {
-        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
-    })
-    .map(fondre)
-    .unwrap_or_default()
-}
-
-/// La meme chose, sur l'un ou l'autre moteur.
 pub fn de_sur(acces: &mut impl Acces, utilisateur_id: &str) -> Plafonds {
     acces
         .lire_une(LIRE, &parametres![utilisateur_id], |r| {
@@ -68,15 +57,8 @@ pub fn de_sur(acces: &mut impl Acces, utilisateur_id: &str) -> Plafonds {
 }
 
 /// Le remboursement de la personne qui agit (celle de la session, D26)
-/// ne depasse pas son plafond. Hors serveur (fenetre monoposte, tests
+/// ne depasse pas son plafond. Hors serveur (les tests
 /// sans auteur), personne n'est pose : pas de plafond.
-pub fn exiger_remboursement(conn: &Connection, montant: i64) -> Result<(), String> {
-    match crate::auteur::courant() {
-        Some(id) => regle::verifier_remboursement(montant, &de(conn, &id)),
-        None => Ok(()),
-    }
-}
-
 pub fn exiger_remboursement_sur(acces: &mut impl Acces, montant: i64) -> Result<(), String> {
     match crate::auteur::courant() {
         Some(id) => {
@@ -89,13 +71,6 @@ pub fn exiger_remboursement_sur(acces: &mut impl Acces, montant: i64) -> Result<
 
 /// La remise de chaque ligne d'une vente (prix de reference RELU, prix
 /// pratique), sous le plafond de qui agit.
-pub fn exiger_remises(conn: &Connection, lignes: &[(i64, i64)]) -> Result<(), String> {
-    match crate::auteur::courant() {
-        Some(id) => juger_remises(lignes, &de(conn, &id)),
-        None => Ok(()),
-    }
-}
-
 pub fn exiger_remises_sur(acces: &mut impl Acces, lignes: &[(i64, i64)]) -> Result<(), String> {
     match crate::auteur::courant() {
         Some(id) => {
@@ -113,13 +88,6 @@ fn juger_remises(lignes: &[(i64, i64)], p: &Plafonds) -> Result<(), String> {
 /// Ce qu'un geste laisse VRAIMENT a credit, sous le plafond de qui agit.
 /// Appele une fois le reglement ecrit : ni l'avoir que le poste annonce,
 /// ni le mot « comptant », n'y changent rien.
-pub fn exiger_credit(conn: &Connection, reste: i64) -> Result<(), String> {
-    match crate::auteur::courant() {
-        Some(id) => regle::verifier_credit(reste, &de(conn, &id)),
-        None => Ok(()),
-    }
-}
-
 pub fn exiger_credit_sur(acces: &mut impl Acces, reste: i64) -> Result<(), String> {
     match crate::auteur::courant() {
         Some(id) => {

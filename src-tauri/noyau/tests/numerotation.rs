@@ -17,25 +17,39 @@
 use std::sync::{Arc, Barrier};
 use std::thread;
 
-use rusqlite::Connection;
+mod commun;
 
-use gescom_noyau::{argent, codebarre, persistance, transferts};
+use commun::base_nue;
+use gescom_noyau::base::Base;
+use gescom_noyau::parametres::anomalies_metier_sur_base;
+use gescom_noyau::{amorcage, argent, codebarre, parametres, persistance, transferts};
+
+/// Une base ouverte par le chemin des bases anciennes (`persistance`),
+/// celui que le serveur suit a l'ouverture d'un fichier SQLite.
+fn base_du_fichier() -> Base {
+    let mut base = Base::ouvrir(":memory:").expect("base en mémoire");
+    persistance::initialiser_tables(base.sqlite_mut().unwrap()).expect("schéma");
+    base
+}
+
+/// La migration des bases anciennes : SQLite seulement, comme elle.
+fn migrer(base: &mut Base) {
+    persistance::v2::migrer(base.sqlite().unwrap()).unwrap();
+}
 
 fn annee() -> String {
     chrono::Local::now().format("%Y").to_string()
 }
 
-fn base() -> Connection {
-    let conn = Connection::open_in_memory().expect("base en mémoire");
-    persistance::initialiser_tables(&conn).expect("schéma");
-    conn
+fn base() -> Base {
+    base_nue()
 }
 
 #[test]
 fn deux_reservations_ne_rendent_pas_le_meme_numero() {
-    let conn = base();
-    let a = argent::reserver_numero(&conn, "facture").unwrap();
-    let b = argent::reserver_numero(&conn, "facture").unwrap();
+    let mut base = base();
+    let a = argent::reserver_numero_sur(&mut base, "facture").unwrap();
+    let b = argent::reserver_numero_sur(&mut base, "facture").unwrap();
     assert_ne!(a, b);
     assert_eq!(a, format!("FAC-{}-00001", annee()));
     assert_eq!(b, format!("FAC-{}-00002", annee()));
@@ -45,13 +59,13 @@ fn deux_reservations_ne_rendent_pas_le_meme_numero() {
 fn chaque_serie_a_son_compteur() {
     // Le bon de livraison ne doit pas faire avancer la facture : ce
     // sont deux suites que le commercant lit separement.
-    let conn = base();
-    let bl = argent::reserver_numero(&conn, "bon_livraison").unwrap();
-    let fac = argent::reserver_numero(&conn, "facture").unwrap();
+    let mut base = base();
+    let bl = argent::reserver_numero_sur(&mut base, "bon_livraison").unwrap();
+    let fac = argent::reserver_numero_sur(&mut base, "facture").unwrap();
     assert_eq!(bl, format!("BL-{}-00001", annee()));
     assert_eq!(fac, format!("FAC-{}-00001", annee()));
 
-    let bon = transferts::reserver_bon(&conn).unwrap();
+    let bon = transferts::reserver_bon_sur(&mut base).unwrap();
     assert_eq!(bon, format!("BTR-{}-00001", annee()));
 }
 
@@ -60,12 +74,12 @@ fn une_piece_supprimee_ne_rend_pas_son_numero() {
     // C'etait deja vrai avec MAX, ca doit le rester : rejouer un
     // numero deja imprime met deux papiers differents sous la meme
     // reference, et le client ne sait plus laquelle est la sienne.
-    let conn = base();
-    let premier = argent::reserver_numero(&conn, "facture").unwrap();
-    let deuxieme = argent::reserver_numero(&conn, "facture").unwrap();
+    let mut base = base();
+    let premier = argent::reserver_numero_sur(&mut base, "facture").unwrap();
+    let deuxieme = argent::reserver_numero_sur(&mut base, "facture").unwrap();
     // La deuxieme piece disparait — annulation, erreur de saisie.
     drop(deuxieme);
-    let troisieme = argent::reserver_numero(&conn, "facture").unwrap();
+    let troisieme = argent::reserver_numero_sur(&mut base, "facture").unwrap();
     assert_eq!(troisieme, format!("FAC-{}-00003", annee()));
     assert_ne!(troisieme, premier);
 }
@@ -74,14 +88,14 @@ fn une_piece_supprimee_ne_rend_pas_son_numero() {
 fn un_retour_arriere_rend_le_numero() {
     // Reserver DANS la transaction, c'est ce qui evite un trou dans la
     // serie quand l'enregistrement echoue.
-    let mut conn = base();
+    let mut base = base();
     {
-        let tx = conn.transaction().unwrap();
-        let n = argent::reserver_numero(&tx, "facture").unwrap();
+        let mut tx = base.transaction().unwrap();
+        let n = argent::reserver_numero_sur(&mut tx, "facture").unwrap();
         assert_eq!(n, format!("FAC-{}-00001", annee()));
         // Pas de commit : la transaction retombe.
     }
-    let apres = argent::reserver_numero(&conn, "facture").unwrap();
+    let apres = argent::reserver_numero_sur(&mut base, "facture").unwrap();
     assert_eq!(
         apres,
         format!("FAC-{}-00001", annee()),
@@ -93,9 +107,9 @@ fn un_retour_arriere_rend_le_numero() {
 fn le_code_barre_a_sa_propre_suite_sans_annee() {
     // Un code-barre est colle sur un sac : il ne se reinitialise pas
     // au 1er janvier.
-    let conn = base();
-    assert_eq!(codebarre::reserver_sequence(&conn).unwrap(), 1);
-    assert_eq!(codebarre::reserver_sequence(&conn).unwrap(), 2);
+    let mut base = base();
+    assert_eq!(codebarre::reserver_sequence_sur(&mut base).unwrap(), 1);
+    assert_eq!(codebarre::reserver_sequence_sur(&mut base).unwrap(), 2);
 }
 
 // =====================================================================
@@ -122,10 +136,7 @@ fn deux_connexions_simultanees_ne_se_marchent_pas_dessus() {
     let chemin = dossier.join("gescom.db");
     let chemin_txt = chemin.to_string_lossy().to_string();
 
-    {
-        let conn = persistance::ouvrir_base(&chemin_txt).unwrap();
-        persistance::initialiser_tables(&conn).unwrap();
-    }
+    amorcage::amorcer(&mut Base::ouvrir(&chemin_txt).unwrap()).unwrap();
 
     const FILS: usize = 4;
     const PAR_FIL: usize = 25;
@@ -137,13 +148,13 @@ fn deux_connexions_simultanees_ne_se_marchent_pas_dessus() {
         let chemin_txt = chemin_txt.clone();
         let depart = Arc::clone(&depart);
         mains.push(thread::spawn(move || {
-            let conn = persistance::ouvrir_base(&chemin_txt).unwrap();
+            let mut base = Base::ouvrir(&chemin_txt).unwrap();
             // Tous partent au meme instant : sans cela, les fils se
             // suivraient sagement et le test ne prouverait rien.
             depart.wait();
             let mut miens = Vec::new();
             for _ in 0..PAR_FIL {
-                miens.push(argent::reserver_numero(&conn, "facture").unwrap());
+                miens.push(argent::reserver_numero_sur(&mut base, "facture").unwrap());
             }
             miens
         }));
@@ -186,9 +197,8 @@ fn deux_connexions_simultanees_ne_se_marchent_pas_dessus() {
 /// a jour — la panne la plus visible qu'on puisse livrer.
 #[test]
 fn la_reprise_repart_du_dernier_numero_emis() {
-    let conn = Connection::open_in_memory().unwrap();
-    conn.execute_batch(include_str!("../src/persistance/schema.sql"))
-        .unwrap();
+    let mut base = Base::ouvrir(":memory:").unwrap();
+    base.sqlite_mut().unwrap().execute_batch(include_str!("../src/persistance/schema.sql")).unwrap();
 
     for (table, valeurs) in [
         ("depot (id, nom, est_defaut, actif, cree_le, modifie_le, origine)",
@@ -198,7 +208,7 @@ fn la_reprise_repart_du_dernier_numero_emis() {
         ("article (id, nom, unite_base, actif, cree_le, modifie_le, origine)",
          "('a1', 'Ciment', 'sac', 1, '2026-01-01', '2026-01-01', 'test')"),
     ] {
-        conn.execute(&format!("INSERT INTO {table} VALUES {valeurs}"), [])
+        base.executer(&format!("INSERT INTO {table} VALUES {valeurs}"), &[])
             .unwrap();
     }
 
@@ -208,39 +218,35 @@ fn la_reprise_repart_du_dernier_numero_emis() {
         (format!("FAC-{an}-00007"), "facture"),
         (format!("BL-{an}-00003"), "bon_livraison"),
     ] {
-        conn.execute(
+        base.executer(
             "INSERT INTO piece_commerciale
                (id, type_piece, numero, statut, tiers_type, tiers_id,
                 date_piece, cree_le, modifie_le, origine)
              VALUES (?1, ?2, ?3, 'emis', 'client', 'c1',
-                     '2026-01-01', '2026-01-01', '2026-01-01', 'test')",
-            rusqlite::params![uuid::Uuid::new_v4().to_string(), type_piece, numero],
-        )
+                     '2026-01-01', '2026-01-01', '2026-01-01', 'test')", &parametres![uuid::Uuid::new_v4().to_string(), type_piece, numero])
         .unwrap();
     }
-    conn.execute(
+    base.executer(
         "INSERT INTO transfert
            (id, bon, article_id, depot_source, depot_dest, quantite,
             date_transfert, auteur_id, cree_le, origine)
          VALUES ('t1', ?1, 'a1', 'd1', 'd2', 1, '2026-01-01', 'u1',
-                 '2026-01-01', 'test')",
-        rusqlite::params![format!("BTR-{an}-00011")],
-    )
+                 '2026-01-01', 'test')", &parametres![format!("BTR-{an}-00011")])
     .unwrap();
 
-    persistance::v2::migrer(&conn).unwrap();
+    migrer(&mut base);
 
     assert_eq!(
-        argent::reserver_numero(&conn, "facture").unwrap(),
+        argent::reserver_numero_sur(&mut base, "facture").unwrap(),
         format!("FAC-{an}-00043"),
         "le compteur doit repartir APRÈS le plus grand numéro émis"
     );
     assert_eq!(
-        argent::reserver_numero(&conn, "bon_livraison").unwrap(),
+        argent::reserver_numero_sur(&mut base, "bon_livraison").unwrap(),
         format!("BL-{an}-00004")
     );
     assert_eq!(
-        transferts::reserver_bon(&conn).unwrap(),
+        transferts::reserver_bon_sur(&mut base).unwrap(),
         format!("BTR-{an}-00012")
     );
 }
@@ -249,15 +255,15 @@ fn la_reprise_repart_du_dernier_numero_emis() {
 fn la_reprise_ne_se_joue_qu_une_fois() {
     // Rejouee, elle remettrait le compteur sur le plus grand numero
     // ecrit — donc en arriere de tout ce qui a ete reserve depuis.
-    let conn = base();
-    let premier = argent::reserver_numero(&conn, "facture").unwrap();
+    let mut base = base_du_fichier();
+    let premier = argent::reserver_numero_sur(&mut base, "facture").unwrap();
     assert_eq!(premier, format!("FAC-{}-00001", annee()));
 
-    persistance::v2::migrer(&conn).unwrap();
-    persistance::v2::migrer(&conn).unwrap();
+    migrer(&mut base);
+    migrer(&mut base);
 
     assert_eq!(
-        argent::reserver_numero(&conn, "facture").unwrap(),
+        argent::reserver_numero_sur(&mut base, "facture").unwrap(),
         format!("FAC-{}-00002", annee()),
         "la reprise a rejoué et a fait reculer le compteur"
     );
@@ -270,36 +276,33 @@ fn la_reprise_ne_se_joue_qu_une_fois() {
 /// une vente qui refuse de s'enregistrer, sans explication.
 #[test]
 fn un_compteur_en_retard_est_signale() {
-    let conn = base();
+    let mut base = base();
     let an = annee();
-    conn.execute(
+    base.executer(
         "INSERT INTO piece_commerciale
            (id, type_piece, numero, statut, tiers_type, tiers_id,
             date_piece, cree_le, modifie_le, origine)
          VALUES ('p1', 'facture', ?1, 'emis', 'client', 'c1',
-                 '2026-01-01', '2026-01-01', '2026-01-01', 'test')",
-        rusqlite::params![format!("FAC-{an}-00042")],
-    )
+                 '2026-01-01', '2026-01-01', '2026-01-01', 'test')", &parametres![format!("FAC-{an}-00042")])
     .unwrap();
 
     // Le compteur ignore cette piece : c'est exactement l'etat qui
     // refabriquerait FAC-...-00001.
-    let anomalies = persistance::anomalies_metier(&conn);
+    let anomalies = anomalies_metier_sur_base(&mut base);
     assert!(
         anomalies.iter().any(|(l, _)| l.contains("Compteurs")),
         "le retard doit être signalé : {anomalies:?}"
     );
 
     // Une fois le compteur remis a niveau, plus rien a signaler.
-    conn.execute(
-        "INSERT OR REPLACE INTO compteur_piece (cle, dernier) VALUES (?1, 42)",
-        rusqlite::params![gescom_noyau::dossiers::cle_compteur(
+    base.executer(
+        "INSERT INTO compteur_piece (cle, dernier) VALUES (?1, 42)
+         ON CONFLICT (cle) DO UPDATE SET dernier = excluded.dernier", &parametres![gescom_noyau::dossiers::cle_compteur(
             gescom_noyau::dossiers::DOSSIER_DEFAUT,
             &format!("FAC-{an}")
-        )],
-    )
+        )])
     .unwrap();
-    let anomalies = persistance::anomalies_metier(&conn);
+    let anomalies = anomalies_metier_sur_base(&mut base);
     assert!(
         !anomalies.iter().any(|(l, _)| l.contains("Compteurs")),
         "{anomalies:?}"
@@ -315,20 +318,18 @@ fn un_compteur_en_retard_est_signale() {
 /// client.
 #[test]
 fn une_base_d_avant_le_cloisonnement_ne_recommence_pas_a_un() {
-    let conn = base();
+    let mut base = base_du_fichier();
     let an = annee();
 
     // Etat d'avant : une cle SANS dossier, comme l'ecrivait l'ancien code.
-    conn.execute(
-        "INSERT INTO compteur_piece (cle, dernier) VALUES (?1, 42)",
-        rusqlite::params![format!("FAC-{an}")],
-    )
+    base.executer(
+        "INSERT INTO compteur_piece (cle, dernier) VALUES (?1, 42)", &parametres![format!("FAC-{an}")])
     .unwrap();
 
-    persistance::v2::migrer(&conn).unwrap();
+    migrer(&mut base);
 
     assert_eq!(
-        argent::reserver_numero(&conn, "facture").unwrap(),
+        argent::reserver_numero_sur(&mut base, "facture").unwrap(),
         format!("FAC-{an}-00043"),
         "le compteur est reparti de zéro : un numéro déjà émis va ressortir"
     );
@@ -336,19 +337,17 @@ fn une_base_d_avant_le_cloisonnement_ne_recommence_pas_a_un() {
 
 #[test]
 fn migrer_deux_fois_ne_prefixe_pas_deux_fois_la_cle() {
-    let conn = base();
+    let mut base = base_du_fichier();
     let an = annee();
-    conn.execute(
-        "INSERT INTO compteur_piece (cle, dernier) VALUES (?1, 7)",
-        rusqlite::params![format!("FAC-{an}")],
-    )
+    base.executer(
+        "INSERT INTO compteur_piece (cle, dernier) VALUES (?1, 7)", &parametres![format!("FAC-{an}")])
     .unwrap();
 
-    persistance::v2::migrer(&conn).unwrap();
-    persistance::v2::migrer(&conn).unwrap();
+    migrer(&mut base);
+    migrer(&mut base);
 
     assert_eq!(
-        argent::reserver_numero(&conn, "facture").unwrap(),
+        argent::reserver_numero_sur(&mut base, "facture").unwrap(),
         format!("FAC-{an}-00008")
     );
 }
@@ -360,19 +359,17 @@ fn migrer_deux_fois_ne_prefixe_pas_deux_fois_la_cle() {
 /// d'un autre dossier — et ce sont des suites ou un doublon se voit.
 #[test]
 fn toutes_les_suites_sont_cloisonnees() {
-    let conn = base();
+    let mut base = base();
     let prefixe = format!("{}:", gescom_noyau::dossiers::DOSSIER_DEFAUT);
 
-    argent::reserver_numero(&conn, "facture").unwrap();
-    transferts::reserver_bon(&conn).unwrap();
-    codebarre::reserver_sequence(&conn).unwrap();
+    argent::reserver_numero_sur(&mut base, "facture").unwrap();
+    transferts::reserver_bon_sur(&mut base).unwrap();
+    codebarre::reserver_sequence_sur(&mut base).unwrap();
 
-    let nues: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM compteur_piece WHERE cle NOT LIKE ?1 || '%'",
-            rusqlite::params![prefixe],
-            |r| r.get(0),
-        )
+    let nues: i64 = base
+        .lire_une(
+            "SELECT COUNT(*) FROM compteur_piece WHERE cle NOT LIKE ?1 || '%'", &parametres![prefixe], |r| r.get(0))
+        .unwrap()
         .unwrap();
     assert_eq!(nues, 0, "une suite échappe au cloisonnement");
 }

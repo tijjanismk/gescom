@@ -74,62 +74,6 @@ pub fn lire(conn: &Connection, id: &str) -> Result<Poste> {
     )
 }
 
-pub fn lister(conn: &Connection) -> Result<Vec<Poste>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, nom, empreinte, genre, actif, dernier_contact, derniere_ip
-         FROM poste ORDER BY genre DESC, nom ASC",
-    )?;
-    let v = stmt
-        .query_map([], ligne_poste)?
-        .collect::<Result<Vec<_>>>()?;
-    Ok(v)
-}
-
-/// Coupe l'acces d'une caisse : ses sessions tombent, et elle ne peut
-/// plus en ouvrir. Le geste qu'on veut avoir sous la main quand une
-/// machine disparait de la boutique.
-///
-/// Rend `Err` avec un message destine au commercant, pas une erreur
-/// SQL : ce texte s'affiche tel quel dans la console du serveur.
-pub fn desactiver(conn: &Connection, id: &str, par: &str) -> std::result::Result<(), String> {
-    // Seule une caisse se desactive. Le poste « serveur » est la
-    // boutique elle-meme, et le poste « console » est l'ecran d'ou
-    // vient le clic : les eteindre enferme dehors celui qui les
-    // eteint, sans aucun chemin de retour.
-    let genre: String = conn
-        .query_row("SELECT genre FROM poste WHERE id = ?1", params![id], |r| {
-            r.get(0)
-        })
-        .map_err(|_| "Ce poste n'existe plus.".to_string())?;
-    if genre != "caisse" {
-        return Err(format!(
-            "Le poste « {genre} » ne se désactive pas : plus rien ne permettrait de le rallumer."
-        ));
-    }
-
-    let maintenant = maintenant_iso();
-    conn.execute(
-        "UPDATE poste SET actif = 0, modifie_le = ?1 WHERE id = ?2",
-        params![maintenant, id],
-    )
-    .map_err(|e| e.to_string())?;
-    conn.execute(
-        "UPDATE session_reseau SET revoque_le = ?1, revoque_par = ?2
-         WHERE poste_id = ?3 AND revoque_le IS NULL",
-        params![maintenant, par, id],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-pub fn reactiver(conn: &Connection, id: &str) -> Result<()> {
-    conn.execute(
-        "UPDATE poste SET actif = 1, modifie_le = ?1 WHERE id = ?2",
-        params![maintenant_iso(), id],
-    )?;
-    Ok(())
-}
-
 fn ligne_poste(r: &rusqlite::Row) -> Result<Poste> {
     Ok(Poste {
         id: r.get(0)?,
@@ -142,14 +86,8 @@ fn ligne_poste(r: &rusqlite::Row) -> Result<Poste> {
     })
 }
 
-// =====================================================================
-//  LA MEME CHOSE, SUR L'UN OU L'AUTRE MOTEUR
-// =====================================================================
-//
-// Pour authentifier une caisse sur PostgreSQL (D11) : `connexion`
-// inscrit le poste avant d'ouvrir la session, sur les deux moteurs
-// desormais. `poste` n'est pas cloisonne — une machine reste la meme
-// machine, quel que soit le dossier ouvert depuis elle.
+// `poste` n'est pas cloisonne — une machine reste la meme machine, quel
+// que soit le dossier ouvert depuis elle.
 
 use crate::base::Base;
 use crate::parametres;
@@ -240,8 +178,14 @@ pub fn lister_sur_base(base: &mut Base) -> std::result::Result<Vec<Poste>, Strin
     .map_err(|e| e.0)
 }
 
-/// Coupe l'acces d'une caisse et fait tomber ses sessions — les deux
-/// dans une transaction, ou rien.
+/// Coupe l'acces d'une caisse : ses sessions tombent, et elle ne peut
+/// plus en ouvrir. Le geste qu'on veut avoir sous la main quand une
+/// machine disparait de la boutique.
+///
+/// Rend `Err` avec un message destine au commercant, pas une erreur
+/// SQL : ce texte s'affiche tel quel dans la console du serveur.
+///
+/// Les deux dans une transaction, ou rien.
 pub fn desactiver_sur_base(base: &mut Base, id: &str, par: &str) -> std::result::Result<(), String> {
     let genre: String = base
         .lire_une("SELECT genre FROM poste WHERE id = ?1", &parametres![id], |r| r.get::<String>(0))

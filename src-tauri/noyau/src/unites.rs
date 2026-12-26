@@ -31,16 +31,6 @@ fn unite((facteur, prix, taux): (f64, i64, f64), boutique: Option<i64>) -> Unite
     Unite { facteur, reference_ttc: reference_ttc(prix, taux_applique(boutique, taux)) }
 }
 
-pub fn lire(conn: &rusqlite::Connection, article_id: &str, unite_vente_id: &str) -> Result<Unite, String> {
-    let boutique = crate::assistant::tva_boutique(conn);
-    conn.query_row(LIRE, rusqlite::params![unite_vente_id, article_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .map(|u| unite(u, boutique))
-        .map_err(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => INCONNUE.to_string(),
-            autre => autre.to_string(),
-        })
-}
-
 pub fn lire_sur(acces: &mut impl Acces, article_id: &str, unite_vente_id: &str) -> Result<Unite, String> {
     let boutique = crate::assistant::tva_boutique_sur(acces);
     acces
@@ -53,17 +43,6 @@ pub fn lire_sur(acces: &mut impl Acces, article_id: &str, unite_vente_id: &str) 
 }
 
 /// Les lignes d'une vente, facteur et prix de reference relus.
-pub fn relire_vente(conn: &rusqlite::Connection, lignes: &mut [ParamsLigneInput]) -> Result<(), String> {
-    let boutique = crate::assistant::tva_boutique(conn);
-    for l in lignes {
-        exiger_sans_tva(boutique, l.taux_tva.unwrap_or(0.0), VIDER_LE_PANIER)?;
-        let u = lire(conn, &l.article_id, &l.unite_vente_id)?;
-        l.facteur = u.facteur;
-        l.prix_reference = u.reference_ttc;
-    }
-    Ok(())
-}
-
 pub fn relire_vente_sur(acces: &mut impl Acces, lignes: &mut [ParamsLigneInput]) -> Result<(), String> {
     let boutique = crate::assistant::tva_boutique_sur(acces);
     for l in lignes {

@@ -632,15 +632,11 @@ fn les_ventes_se_lisent_par_pages_de_50() {
 }
 
 // =====================================================================
-//  Les versions `Connection` (la fenetre monoposte), corrigees ensemble
+//  Les quatre lots sur une meme boutique
 // =====================================================================
 
 #[test]
-fn les_versions_de_la_fenetre_suivent() {
-    // Elles ne parlent qu'a SQLite : sur PostgreSQL, rien a prouver.
-    if std::env::var("GESCOM_PG").is_ok() {
-        return;
-    }
+fn les_corrections_tiennent_ensemble_sur_une_meme_boutique() {
     let mut base = base_avec_demo();
     ouvrir_caisse(&mut base);
     let sucre = article_unite(&mut base, "Sucre");
@@ -659,30 +655,30 @@ fn les_versions_de_la_fenetre_suivent() {
     let fac = argent::creer_facture_depuis_vente_sur_base(&mut base, vente.clone(), comptant, "comptant".into(), None).unwrap();
     let numero = fac["numero"].as_str().unwrap().to_string();
 
-    let conn = base.sqlite().expect("SQLite");
     // D.9
-    fournisseurs::modifier_fournisseur(conn, f.clone(), "Diarra & Fils".into(), None, None, None, None, None).unwrap();
-    assert_eq!(pieces::lire_donnees_piece(conn, faf.clone()).unwrap()["piece"]["client_nom"], "Ets Diarra");
-    let liste = pieces::lire_toutes_pieces_fournisseur(conn, None, None, Some("Ets".into()), Some(f.clone()), None, None).unwrap();
+    fournisseurs::modifier_fournisseur_sur_base(&mut base, f.clone(), "Diarra & Fils".into(), None, None, None, None, None, false).unwrap();
+    assert_eq!(pieces::lire_donnees_piece_sur_base(&mut base, faf.clone()).unwrap()["piece"]["client_nom"], "Ets Diarra");
+    let liste = pieces::lire_toutes_pieces_fournisseur_sur_base(&mut base, None, None, Some("Ets".into()), Some(f.clone()), None, None).unwrap();
     assert_eq!(liste.len(), 1);
     assert_eq!(liste[0]["tiers_nom"], "Ets Diarra");
     // D.12
-    let p = pagination::lire_ventes_recentes_paginee(conn, 0, 50, Some(numero.clone()), None, None, None).unwrap();
+    let p = pagination::lire_ventes_recentes_paginee_sur_base(&mut base, 0, 50, Some(numero.clone()), None, None, None).unwrap();
     assert_eq!(p["total"], 1, "{p}");
     assert_eq!(p["donnees"][0]["id"], vente.as_str());
     assert_eq!(p["donnees"][0]["client_generique"], true);
     assert!(p["donnees"][0]["lignes"][0]["deja_retourne"].is_number());
-    let l = pagination::lire_ventes_paginees(conn, 0, 50, Some(numero.clone()), None, None, None, None).unwrap();
+    let l = pagination::lire_ventes_paginees_sur_base(&mut base, 0, 50, Some(numero.clone()), None, None, None, None).unwrap();
     assert_eq!(l["total"], 1);
     assert_eq!(l["donnees"][0]["numero_facture"], numero.as_str());
     // D.11
-    let export = catalogue_csv::exporter_articles_csv(conn).unwrap();
+    let export = catalogue_csv::exporter_articles_csv_sur_base(&mut base).unwrap();
     assert!(export.lines().next().unwrap().ends_with(";Suivre le stock;Seuil"));
-    let conn = base.sqlite_mut().expect("SQLite");
-    let r = catalogue_csv::importer_articles_csv(
-        conn,
+    let r = catalogue_csv::importer_articles_csv_sur_base(
+        &mut base,
         format!("{ENTETE}\nSachets;;u;100;;;;;non\nCordes;;m;300;;;;;bof\nSucre;;kg;950;;;;;non"),
         Some(true),
+        true,
+        false,
     )
     .unwrap();
     assert_eq!((r["crees"].as_i64(), r["nb_erreurs"].as_i64()), (Some(1), Some(2)), "{r}");

@@ -10,8 +10,8 @@
 //!
 //! Chaque scénario vérifie la base APRÈS le geste (ou son refus) :
 //! stock, caisse, créance. SQLite par défaut, PostgreSQL avec
-//! `GESCOM_PG` — sauf les deux `sur_sqlite_*`, qui portent sur la
-//! version `Connection` et n'existent que sur SQLite.
+//! `GESCOM_PG` — sauf `sur_sqlite_*`, qui fabrique sa panne avec un
+//! déclencheur SQLite.
 
 mod commun;
 
@@ -305,21 +305,17 @@ fn tout_ce_qui_est_touche_par_la_revue_passe_le_detecteur() {
 }
 
 // =====================================================================
-//  La version `Connection` (le serveur sur fichier SQLite)
+//  Une panne en route, une ligne fausse
 // =====================================================================
 
-fn base_sqlite() -> Base {
-    // Ces scénarios portent sur les versions `conn` : sur PostgreSQL
-    // ils ne prouvent rien, on les joue toujours en mémoire.
-    let mut base = Base::ouvrir(":memory:").expect("base en mémoire");
-    gescom_noyau::amorcage::amorcer(&mut base).expect("amorçage");
-    gescom_noyau::amorcage::donnees_demo(&mut base).expect("démo");
-    base
-}
-
+/// La panne se fabrique par un déclencheur SQLite : sur PostgreSQL ce
+/// scénario ne se joue pas (`une_erreur_ignoree…` y tient le même rôle).
 #[test]
 fn sur_sqlite_le_reglement_est_tout_ou_rien() {
-    let mut base = base_sqlite();
+    let mut base = base_avec_demo();
+    if base.est_postgres() {
+        return;
+    }
     ouvrir_caisse(&mut base);
     let (vente, total) = vente_a_credit(&mut base, 2.0);
 
@@ -329,35 +325,32 @@ fn sur_sqlite_le_reglement_est_tout_ou_rien() {
          BEGIN SELECT RAISE(ABORT, 'panne simulee'); END;",
     )
     .unwrap();
-    let conn = base.sqlite().unwrap();
-    let e = creances::regler_creance_datee(conn, vente.clone(), total, "especes".into(), None, None)
+    let e = creances::regler_creance_datee_sur_base(&mut base, vente.clone(), total, "especes".into(), None, None)
         .unwrap_err();
     assert!(e.contains("panne"), "{e}");
     assert_eq!(paye(&mut base, &vente), 0, "aucun paiement orphelin");
     assert_eq!(statut_vente(&mut base, &vente), "creance_ouverte");
 
     base.executer_lot("DROP TRIGGER panne_caisse;").unwrap();
-    let conn = base.sqlite().unwrap();
-    assert!(creances::regler_creance_datee(conn, vente.clone(), total, "avoir".into(), None, None).is_err());
-    assert!(argent::enregistrer_paiement(conn, vente.clone(), -1_000, "especes".into(), None).is_err());
-    creances::regler_creance_datee(conn, vente.clone(), total, "especes".into(), None, None)
+    assert!(creances::regler_creance_datee_sur_base(&mut base, vente.clone(), total, "avoir".into(), None, None).is_err());
+    assert!(argent::enregistrer_paiement_sur_base(&mut base, vente.clone(), -1_000, "especes".into(), None).is_err());
+    creances::regler_creance_datee_sur_base(&mut base, vente.clone(), total, "especes".into(), None, None)
         .expect("règlement");
     assert_eq!(paye(&mut base, &vente), total);
     assert_eq!(caisse_nette(&mut base), total);
 }
 
 #[test]
-fn sur_sqlite_la_vente_juge_aussi_ses_lignes() {
-    let mut base = base_sqlite();
+fn la_vente_juge_aussi_ses_lignes() {
+    let mut base = base_avec_demo();
     ouvrir_caisse(&mut base);
     let depot = depot_defaut(&mut base);
     let sucre = article_unite(&mut base, "Sucre");
     let client = client_generique(&mut base);
     let avant = stock(&mut base, &sucre.0, &depot);
 
-    let conn = base.sqlite_mut().unwrap();
-    let refus = argent::creer_vente_sur(
-        conn, client, depot.clone(), "comptant".into(),
+    let refus = argent::creer_vente_sur_base(
+        &mut base, client, depot.clone(), "comptant".into(),
         vec![ligne_vente(&sucre, &depot, -5.0)], None, Some(0), None, None,
     )
     .unwrap_err();

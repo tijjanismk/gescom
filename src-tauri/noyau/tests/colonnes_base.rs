@@ -120,13 +120,6 @@ fn cacher_la_tva_et_la_remise_ne_change_aucun_montant() {
     assert!(c["totaux"]["total_tva"].as_i64().unwrap() > 0, "la TVA cachée reste due");
     assert_eq!(c["totaux"]["reste_du"], c["totaux"]["total_ttc"], "la créance compte la TVA");
     assert_eq!(stock(&mut base, &sucre.0, &depot), stock_avant, "un brouillon ne sort rien du stock");
-
-    // La version `Connection` (le serveur sur fichier SQLite) rend la même chose.
-    if let Some(conn) = base.sqlite() {
-        let d = pieces::lire_donnees_piece(conn, cachee["id"].as_str().unwrap().to_string()).unwrap();
-        assert_eq!(d["piece"]["colonnes"], json!(FIXES));
-        assert_eq!(d["totaux"]["total_ttc"], c["totaux"]["total_ttc"]);
-    }
 }
 
 /// Les chiffres que `src/lib/colonnes.test.ts` attend de `totauxSaisie` :
@@ -229,13 +222,6 @@ fn dupliquer_une_piece_recopie_ses_colonnes() {
     .unwrap();
     let copie = pieces::dupliquer_piece_sur_base(&mut base, id(&sans)).unwrap();
     assert_eq!(colonnes_de(&mut base, &id(&copie)), serde_json::Value::Null);
-
-    // La version `Connection` (le serveur sur fichier SQLite) fait pareil.
-    if let Some(conn) = base.sqlite() {
-        let c = pieces::dupliquer_piece(conn, id(&d)).unwrap();
-        let lu = pieces::lire_donnees_piece(conn, id(&c)).unwrap();
-        assert_eq!(lu["piece"]["colonnes"], json!(choix));
-    }
 }
 
 #[test]
@@ -276,26 +262,6 @@ fn convertir_une_piece_garde_les_colonnes_de_sa_source() {
     .unwrap();
     let f = pieces::convertir_piece_sur_base(&mut base, id(&sans), "facture".into()).unwrap();
     assert_eq!(colonnes_de(&mut base, &id(&f)), serde_json::Value::Null);
-}
-
-#[test]
-fn la_conversion_cote_connection_recopie_aussi() {
-    let mut base = base_avec_demo();
-    let client = client_reel(&mut base);
-    let sucre = article_unite(&mut base, "Sucre");
-    let choix = avec(&["tva"]);
-    let devis = pieces::creer_piece_colonnes_sur_base(
-        &mut base, Some(choix.clone()), client, "devis".into(), vec![ligne_taxee(&sucre)],
-        None, None, None, None, None, None,
-    )
-    .unwrap();
-    let Some(conn) = base.sqlite_mut() else { return };
-    let cmd = pieces::convertir_piece(conn, id(&devis), "commande_client".into()).unwrap();
-    let cmd_id = cmd["id"].as_str().or(cmd["piece_id"].as_str()).unwrap().to_string();
-    assert_eq!(pieces::lire_donnees_piece(conn, cmd_id.clone()).unwrap()["piece"]["colonnes"], json!(choix));
-    let r = pieces::convertir_commande_en_livraison_et_facture(conn, cmd_id).unwrap();
-    let fac = r["facture_id"].as_str().or(r["facture"]["id"].as_str()).expect("facture").to_string();
-    assert_eq!(pieces::lire_donnees_piece(conn, fac).unwrap()["piece"]["colonnes"], json!(choix));
 }
 
 /// L'avoir qui annule une facture garde les colonnes de la facture : le

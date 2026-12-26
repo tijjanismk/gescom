@@ -3,8 +3,6 @@
 //! Un reglage d'affichage, par dossier (`config_app`, cle
 //! `menu_caches:<dossier>`, une liste JSON d'ecrans). Les regles —
 //! quoi peut se cacher, « Boutique simple » — sont dans `coeur::menu`.
-//! Version `Base` seule : la fenetre ne passe plus par les facades
-//! `Connection` (D22 revise), comme les autres reglages de la v3.
 
 use crate::base::{Acces, Base};
 use crate::coeur::menu as regles;

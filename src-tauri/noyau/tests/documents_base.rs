@@ -178,8 +178,7 @@ fn tout_ce_qui_est_touche_passe_le_detecteur() {
 
 /// A-2 : la pièce à imprimer porte la référence de l'article et toutes
 /// les coordonnées de la société — le document choisit lesquelles
-/// montrer. Les deux versions de la lecture (le serveur sur fichier
-/// SQLite passe par la version `Connection`).
+/// montrer.
 #[test]
 fn la_piece_a_imprimer_porte_reference_et_coordonnees() {
     let mut base = base_avec_demo();
@@ -192,14 +191,9 @@ fn la_piece_a_imprimer_porte_reference_et_coordonnees() {
     )
     .unwrap();
     let id = p["id"].as_str().unwrap().to_string();
-    let d = gescom_noyau::pieces::lire_donnees_piece_sur_base(&mut base, id.clone()).unwrap();
+    let d = gescom_noyau::pieces::lire_donnees_piece_sur_base(&mut base, id).unwrap();
     assert_eq!(d["lignes"][0]["article_reference"], "2000000000017");
     assert_eq!(d["societe"]["site_web"], "www.boutique.ml");
-    if let Some(conn) = base.sqlite() {
-        let d = gescom_noyau::pieces::lire_donnees_piece(conn, id).unwrap();
-        assert_eq!(d["lignes"][0]["article_reference"], "2000000000017");
-        assert_eq!(d["societe"]["site_web"], "www.boutique.ml");
-    }
 }
 
 /// A-3 : l'atelier part, ses tables aussi — sur une base qui les avait,

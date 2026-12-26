@@ -13,14 +13,10 @@
 //! recoit `commande_inconnue` au lieu d'un silence —, et attacher une
 //! permission a chaque nom en un seul endroit.
 //!
-//! ## Une seule facon de servir (v3, D-2 — D22)
+//! ## Une seule facon de servir (D22, D69)
 //!
-//! Chaque commande avait deux poignees : une sur `Connection` (le
-//! serveur sur fichier SQLite), une sur `Base` (PostgreSQL), choisies
-//! selon le moteur (D11). Le serveur sert desormais TOUT par `Base`,
-//! sur les deux moteurs : une seule poignee par commande, celle que
-//! les scenarios `*_base.rs` eprouvent. Les fonctions `fn(conn)` du
-//! noyau restent pour la fenetre monoposte, qui ne passe pas par ici.
+//! Le serveur sert TOUT par `Base`, sur les deux moteurs : une seule
+//! poignee par commande, celle que les scenarios `*_base.rs` eprouvent.
 
 use std::collections::BTreeMap;
 use serde_json::Value;

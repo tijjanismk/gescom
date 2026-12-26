@@ -12,9 +12,6 @@
 //! defaut, le premier numero de facture, le magasin, le fond de caisse
 //! habituel, les vendeurs. Le logo, lui, part par sa commande
 //! (`sauvegarder_logo`), comme dans Parametres.
-//!
-//! Version `Base` seule : la fenetre ne passe plus par les facades
-//! `Connection` (D22 revise, lot E), comme les autres reglages de la v3.
 
 use crate::base::{Acces, Base};
 use crate::coeur::assistant as regles;
@@ -106,17 +103,6 @@ fn lire_config(acces: &mut impl Acces, cle: &str) -> Option<String> {
 pub fn tva_boutique_sur(acces: &mut impl Acces) -> Option<i64> {
     let dossier = acces.dossier().to_string();
     lire_config(acces, &cle_tva(&dossier)).and_then(|v| v.parse().ok())
-}
-
-/// La meme, version fenetre : la societe d'origine, la seule qu'elle sert.
-pub fn tva_boutique(conn: &rusqlite::Connection) -> Option<i64> {
-    conn.query_row(
-        "SELECT valeur FROM config_app WHERE cle = ?1",
-        rusqlite::params![cle_tva(crate::dossiers::DOSSIER_DEFAUT)],
-        |r| r.get::<_, String>(0),
-    )
-    .ok()
-    .and_then(|v| v.parse().ok())
 }
 
 /// Le taux de TVA par defaut du dossier, en pourcent (0 si rien).

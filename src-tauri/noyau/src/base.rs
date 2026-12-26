@@ -1,15 +1,9 @@
 //! Parler a SQLite ou a PostgreSQL, sans que l'appelant le sache.
 //!
-//! ## Pourquoi une facade et pas un remplacement
-//!
-//! Le noyau compte 739 points d'appel a rusqlite, 480 `params!` et 435
-//! fermetures de lecture. Les reecrire tous d'un coup, c'est des
-//! milliers d'editions sans filet : la premiere erreur se verrait chez
-//! un commercant, pas ici.
-//!
-//! Cette facade permet de porter MODULE PAR MODULE. Ce qui n'est pas
-//! encore porte continue de fonctionner sur SQLite, exactement comme
-//! avant.
+//! Tout le metier passe par ici (D69). Ce qui parle encore a `rusqlite`
+//! en direct est propre au fichier SQLite : l'ouvrir et mettre a jour une
+//! base ancienne (`persistance`), l'amorcer (`seed`), la copier
+//! (`sauvegarde`), reprendre celle d'un poste (`reprise`).
 //!
 //! ## Les deux ecarts qui comptent
 //!

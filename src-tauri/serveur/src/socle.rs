@@ -1,10 +1,9 @@
 //! Les commandes du serveur : un nom, une permission, une poignee sur
 //! `Base`.
 //!
-//! Depuis la v3 (D-2, D22), chaque commande n'a plus qu'une poignee,
-//! sur `Base`, servie de la meme facon sur SQLite et PostgreSQL. Les
-//! poignees `Connection` (D11) sont parties avec le chemin du meme nom ;
-//! les fonctions `fn(conn)` du noyau restent pour la fenetre monoposte.
+//! Chaque commande n'a qu'une poignee, sur `Base`, servie de la meme
+//! facon sur SQLite et PostgreSQL (D22), et le noyau n'a qu'une version
+//! de chacune (D69).
 
 use serde_json::{json, Value};
 
@@ -732,9 +731,8 @@ pub fn registre() -> Registre {
 
     // ---- L'argent ----
     //
-    // Les deux endroits ou le stock sort et ou l'argent entre. Portes
-    // avec leur code, pas recrits : le texte vient de `commandes/`, et
-    // les 26 scenarios de `tests_multi_depot` continuent de l'eprouver.
+    // Les deux endroits ou le stock sort et ou l'argent entre. Le filet :
+    // `multi_depot_base`, `argent_base`, `chiffres_base`.
     //
     // Le role vient de la SESSION, comme pour les lectures. Un poste
     // qui enverrait « patron » dans son JSON pourrait sinon franchir
@@ -877,12 +875,9 @@ pub fn registre() -> Registre {
         gescom_noyau::horloge::confirmer_heure_sur(c.base, &gescom_noyau::utils::maintenant_iso())
     });
 
-// <<< POIGNEES GENEREES >>>
     // =================================================================
-    //  Le reste du metier, genere depuis les facades Tauri
+    //  Le reste du metier
     // =================================================================
-    //
-    //  Regenerer avec : python outils/generer_socle.py
     //
     //  Les lectures ne demandent aucune permission, le jeton suffit.
     //  Les ecritures portent celle de leur domaine ; la liste blanche

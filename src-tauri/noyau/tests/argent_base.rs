@@ -6,7 +6,7 @@
 //! d'être expédiées à la fin d'une autre. » Ce fichier est cette
 //! séance. Il vérifie ce que le SQL fait RÉELLEMENT à la base — stock,
 //! caisse, avoir, cloisonnement — pas seulement que la fonction rend
-//! `Ok`, dans l'esprit de `tests_multi_depot` côté SQLite.
+//! `Ok`, dans l'esprit de `multi_depot_base`.
 
 use gescom_noyau::amorcage;
 use gescom_noyau::argent::{self, ParamsLigneInput};

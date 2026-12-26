@@ -32,13 +32,6 @@ pub fn est_suivi_sur(acces: &mut impl Acces, article_id: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// Voir `est_suivi_sur` (facades `Connection`).
-pub fn est_suivi(conn: &rusqlite::Connection, article_id: &str) -> bool {
-    conn.query_row("SELECT gere_en_stock FROM article WHERE id = ?1", rusqlite::params![article_id], |r| r.get::<_, i64>(0))
-        .map(|v| v != 0)
-        .unwrap_or(true)
-}
-
 /// Le refus commun des ecrans de stock (transfert, inventaire).
 pub fn refus_non_suivi(nom: &str) -> String {
     format!(
@@ -58,17 +51,6 @@ pub fn exiger_suivi_sur(acces: &mut impl Acces, article_id: &str) -> Result<(), 
         .ok()
         .flatten()
         .unwrap_or_else(|| article_id.to_string());
-    Err(refus_non_suivi(&nom))
-}
-
-/// Voir `exiger_suivi_sur`.
-pub fn exiger_suivi(conn: &rusqlite::Connection, article_id: &str) -> Result<(), String> {
-    if est_suivi(conn, article_id) {
-        return Ok(());
-    }
-    let nom: String = conn
-        .query_row("SELECT nom FROM article WHERE id = ?1", rusqlite::params![article_id], |r| r.get(0))
-        .unwrap_or_else(|_| article_id.to_string());
     Err(refus_non_suivi(&nom))
 }
 

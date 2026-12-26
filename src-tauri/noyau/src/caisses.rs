@@ -31,56 +31,10 @@
 //! seconde session que pour une autre personne (l'index partiel
 //! `idx_caisse_ouverte_par_utilisateur` est deja en base).
 
-use rusqlite::{Connection, params};
-
 /// Le refus du reglage retire.
 pub const MODE_INDISPONIBLE: &str = "MODE_CAISSE_INDISPONIBLE — la caisse par utilisateur \
      (un tiroir par personne) n'est pas disponible dans cette version de Gescom : \
      la boutique garde un seul tiroir par dossier.";
-
-/// La caisse est-elle nominative ? Jamais depuis le lot C.6 — meme une
-/// base qui porte encore `'1'` se sert d'un tiroir par dossier.
-pub fn par_utilisateur(_conn: &Connection) -> bool {
-    false
-}
-
-/// Choisir le mode de caisse. `true` est refuse (mode retire) ; `false`
-/// remet le reglage a `'0'` — sans condition de caisse fermee : le
-/// comportement ne change pas, c'est deja celui-la.
-pub fn definir_par_utilisateur(conn: &Connection, actif: bool) -> Result<(), String> {
-    if actif {
-        return Err(MODE_INDISPONIBLE.to_string());
-    }
-    conn.execute(
-        "INSERT INTO config_app (cle, valeur) VALUES ('caisse_par_utilisateur', ?1)
-         ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur",
-        params!["0"],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-/// La session de caisse a laquelle rattacher une operation : LA caisse
-/// ouverte. `_utilisateur_id` ne choisit rien (mode nominatif retire,
-/// C.6) ; garde dans la signature pour le jour ou il reviendrait.
-///
-/// Le refus vaut mieux que l'ecriture manquante : une operation
-/// bloquee se voit, une ecriture absente ne se voit jamais.
-pub fn exiger(
-    conn: &Connection,
-    _utilisateur_id: Option<&str>,
-) -> Result<String, String> {
-    conn.query_row(
-        "SELECT id FROM session_caisse WHERE statut = 'ouverte' LIMIT 1",
-        [],
-        |r| r.get(0),
-    )
-    .map_err(|_| {
-        "CAISSE_FERMEE — la caisse n'est pas ouverte. \
-         L'ouvrir pour enregistrer cette opération."
-            .to_string()
-    })
-}
 
 /// Ce paiement a-t-il ete SAISI pendant la session encore ouverte ? C'est
 /// ce qui decide si sa ligne de caisse se corrige encore, ou si la cloture
@@ -90,18 +44,6 @@ pub fn exiger(
 /// reglement antidate porte la date de l'affaire, mais son argent est
 /// entre dans la session ou on l'a saisi. Juge sur la date de l'affaire,
 /// l'annuler laissait 50 000 F de trop au theorique (A6).
-pub fn saisi_dans_la_session_ouverte(conn: &Connection, saisi_le: &str) -> bool {
-    conn.query_row(
-        "SELECT COUNT(*) FROM session_caisse
-         WHERE statut = 'ouverte' AND ?1 >= cree_le",
-        rusqlite::params![saisi_le],
-        |r| r.get::<_, i64>(0),
-    )
-    .map(|n| n > 0)
-    .unwrap_or(false)
-}
-
-/// La meme regle, dans le dossier courant.
 pub fn saisi_dans_la_session_ouverte_sur(acces: &mut impl Acces, saisi_le: &str) -> Result<bool, String> {
     let dossier = acces.dossier().to_string();
     Ok(acces
@@ -116,29 +58,25 @@ pub fn saisi_dans_la_session_ouverte_sur(acces: &mut impl Acces, saisi_le: &str)
         > 0)
 }
 
-// =====================================================================
-//  SUR L'UN OU L'AUTRE MOTEUR
-// =====================================================================
-//
-// Pour `creer_vente_sur_base` et `valider_facture_sur_base`. Deux
-// variantes et non une seule generique : `Base` et `Transaction`
-// n'ont pas de trait commun dans `base.rs`, et l'une des deux se
-// verifie DANS une transaction deja ouverte — c'est le cas historique
-// de `valider_facture`, garde tel quel plutot que deplace au passage.
-
 use crate::base::Acces;
 use crate::parametres;
 
-/// La caisse est-elle nominative ? Jamais depuis le lot C.6 (voir
-/// `par_utilisateur`). `config_app` n'est PAS cloisonnee : le reglage
-/// valait pour tous les dossiers.
+/// La caisse est-elle nominative ? Jamais depuis le lot C.6 — meme une
+/// base qui porte encore `'1'` se sert d'un tiroir par dossier.
+/// `config_app` n'est PAS cloisonnee : le reglage valait pour tous les
+/// dossiers.
 pub fn par_utilisateur_sur(_base: &mut impl Acces) -> bool {
     false
 }
 
-/// La session de caisse a laquelle rattacher une operation, dans le
-/// dossier courant. `session_caisse` est cloisonnee. `_utilisateur_id`
-/// ne choisit rien : un tiroir par dossier (C.6).
+/// La session de caisse a laquelle rattacher une operation : LA caisse
+/// ouverte. `_utilisateur_id` ne choisit rien (mode nominatif retire,
+/// C.6) ; garde dans la signature pour le jour ou il reviendrait.
+///
+/// Le refus vaut mieux que l'ecriture manquante : une operation
+/// bloquee se voit, une ecriture absente ne se voit jamais.
+///
+/// Dans le dossier courant : `session_caisse` est cloisonnee.
 pub fn exiger_sur(base: &mut impl Acces, _utilisateur_id: Option<&str>) -> Result<String, String> {
     let dossier = base.dossier().to_string();
     base.lire_une(
@@ -198,8 +136,9 @@ pub fn mouvement_especes_sur(
     Ok(id)
 }
 
-/// Choisir le mode de caisse, sur l'un ou l'autre moteur. Meme regle
-/// que `definir_par_utilisateur` : `true` refuse, `false` remet `'0'`.
+/// Choisir le mode de caisse. `true` est refuse (mode retire) ; `false`
+/// remet le reglage a `'0'` — sans condition de caisse fermee : le
+/// comportement ne change pas, c'est deja celui-la.
 pub fn definir_par_utilisateur_sur(base: &mut impl Acces, actif: bool) -> Result<(), String> {
     if actif {
         return Err(MODE_INDISPONIBLE.to_string());

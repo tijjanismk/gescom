@@ -43,75 +43,9 @@ fn colonne_et_base(genre: &str) -> Option<(&'static str, &'static str)> {
 ///
 /// `None` quand il n'y a pas d'image : ce n'est pas une erreur, une
 /// boutique sans logo imprime très bien.
-pub fn lire_base64(
-    conn: &rusqlite::Connection,
-    genre: &str,
-    dossier_donnees: Option<&std::path::Path>,
-) -> Result<Option<String>, String> {
-    let Some((colonne, base)) = colonne_et_base(genre) else {
-        return Err(format!("Image inconnue : « {genre} »"));
-    };
-
-    // `format!` sur un nom de COLONNE, pas sur une valeur : les trois
-    // seules chaines possibles sont ecrites ci-dessus, jamais recues.
-    let chemin_bd: Option<String> = conn
-        .query_row(
-            &format!("SELECT {colonne} FROM parametres_societe WHERE id = 1"),
-            [],
-            |r| r.get(0),
-        )
-        .ok()
-        .flatten();
-
-    let chemin = match chemin_bd {
-        Some(c) if !c.is_empty() => c,
-        _ => {
-            let Some(dossier) = dossier_donnees else {
-                return Ok(None);
-            };
-            let trouve = ["png", "jpg", "jpeg", "svg", "webp"]
-                .iter()
-                .map(|e| dossier.join(format!("{base}.{e}")))
-                .find(|p| p.exists());
-            match trouve {
-                Some(p) => p.to_string_lossy().to_string(),
-                None => return Ok(None),
-            }
-        }
-    };
-
-    let path = std::path::Path::new(&chemin);
-    if !path.exists() {
-        return Ok(None);
-    }
-
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("png")
-        .to_lowercase();
-
-    let mime = match ext.as_str() {
-        "svg" => "image/svg+xml",
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        _ => "image/png",
-    };
-
-    let mut fichier = std::fs::File::open(path)
-        .map_err(|e| format!("Impossible de lire l'image : {e}"))?;
-    let mut buffer = Vec::new();
-    fichier
-        .read_to_end(&mut buffer)
-        .map_err(|e| format!("Erreur lecture : {e}"))?;
-
-    use base64::Engine;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&buffer);
-    Ok(Some(format!("data:{mime};base64,{b64}")))
-}
-
-/// Meme lecture, sur `Base`. Le chemin vient de la base ; le repli
-/// « a cote du fichier » n'existe que pour SQLite, qui a un fichier.
+///
+/// Le repli « a cote du fichier » n'existe que pour SQLite, qui a un
+/// fichier.
 pub fn lire_base64_sur_base(
     base: &mut crate::base::Base,
     genre: &str,
@@ -253,24 +187,6 @@ fn poser_fichier(
 /// Le fichier d'abord : si l'enregistrement échoue, il ne reste qu'un
 /// fichier orphelin que la prochaine écriture écrasera — l'inverse
 /// laisserait la base montrer une image absente.
-pub fn ecrire(
-    conn: &rusqlite::Connection,
-    genre: &str,
-    nom: &str,
-    contenu: &[u8],
-    dossier: &std::path::Path,
-) -> Result<(), String> {
-    let (colonne, chemin) = poser_fichier(genre, nom, contenu, dossier)?;
-    let chemin_texte = chemin.to_string_lossy().to_string();
-    conn.execute(
-        &format!("UPDATE parametres_societe SET {colonne} = ?1 WHERE id = 1"),
-        rusqlite::params![chemin_texte],
-    )
-    .map_err(|e| format!("Impossible d'enregistrer l'image : {e}"))?;
-    Ok(())
-}
-
-/// Même écriture, sur `Base`.
 ///
 /// `dossier` vient de l'appelant : à côté du fichier SQLite, ou un
 /// dossier fixe côté PostgreSQL. Sans dossier, refuse plutôt que de
@@ -302,28 +218,6 @@ pub fn ecrire_sur_base(
 /// Effacer aussi le fichier compte : la lecture a un repli sur le
 /// dossier, et un fichier laisse en place ferait revenir l'image
 /// qu'on vient de supprimer.
-pub fn supprimer(
-    conn: &rusqlite::Connection,
-    genre: &str,
-    dossier: Option<&std::path::Path>,
-) -> Result<(), String> {
-    let Some((colonne, base)) = colonne_et_base(genre) else {
-        return Err(format!("Image inconnue : « {genre} »"));
-    };
-    conn.execute(
-        &format!("UPDATE parametres_societe SET {colonne} = NULL WHERE id = 1"),
-        [],
-    )
-    .map_err(|e| format!("Impossible de supprimer l'image : {e}"))?;
-    if let Some(dossier) = dossier {
-        for ext in EXTENSIONS_IMAGE {
-            let _ = std::fs::remove_file(dossier.join(format!("{base}.{ext}")));
-        }
-    }
-    Ok(())
-}
-
-/// Même suppression, sur `Base`.
 pub fn supprimer_sur_base(
     base: &mut crate::base::Base,
     genre: &str,

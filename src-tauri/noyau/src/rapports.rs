@@ -17,7 +17,7 @@ type VenteDuMois = (String, i64, i64, i64);
 /// Par mois : `ca` net des retours du mois, `nb_ventes`, `encaisse`
 /// (l'argent reellement recu sur les ventes du mois), `retours` (ce qui
 /// a ete deduit) et `creances` (ce qui reste du sur les ventes du mois,
-/// vente par vente via `creances::ouvertes`, D41, I4). `ca - encaisse` ne dit
+/// vente par vente via `creances::ouvertes_sur`, D41, I4). `ca - encaisse` ne dit
 /// plus la creance des qu'un retour a eu lieu : l'ecran lit `creances`.
 /// Un mois de retours sans vente a sa ligne, son chiffre negatif.
 fn mois_du_rapport(ventes: Vec<VenteDuMois>, retours: Vec<(String, i64)>, creances: &[crate::creances::Creance]) -> Vec<serde_json::Value> {
@@ -57,77 +57,6 @@ fn mois_du_rapport(ventes: Vec<VenteDuMois>, retours: Vec<(String, i64)>, creanc
 }
 
 // =====================================================================
-//  CA mensuel sur N mois
-// =====================================================================
-
-pub fn lire_rapport_ca_mensuel(
-    conn: &rusqlite::Connection,
-    nb_mois: Option<i64>,
-) -> Result<Vec<serde_json::Value>, String> {
-    let mois = nb_mois.unwrap_or(12).min(24).max(1);
-    let depuis_jour = chrono::Local::now()
-        .date_naive()
-        .checked_sub_months(chrono::Months::new(mois as u32))
-        .unwrap_or_else(|| chrono::Local::now().date_naive())
-        .format("%Y-%m-%d")
-        .to_string();
-
-    // Vente par vente : le reste du se juge par vente (D41), pas sur
-    // une somme.
-    let ventes: Vec<VenteDuMois> = {
-        let mut stmt = conn.prepare(
-            "SELECT SUBSTR(v.date_vente, 1, 7),
-                    CAST(COALESCE((SELECT SUM(prix_pratique * quantite)
-                                   FROM ligne_vente WHERE vente_id = v.id), 0) AS INTEGER),
-                    CAST(COALESCE((SELECT SUM(montant) FROM paiement WHERE vente_id = v.id), 0) AS INTEGER),
-                    CAST(COALESCE((SELECT SUM(montant) FROM paiement
-                                   WHERE vente_id = v.id AND mode = 'retour'), 0) AS INTEGER)
-             FROM vente v
-             WHERE v.statut != 'annulee'
-               AND SUBSTR(v.date_vente, 1, 10) >= ?1"
-        ).map_err(|e| e.to_string())?;
-        let v = stmt.query_map(rusqlite::params![depuis_jour], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
-        }).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
-        v
-    };
-    let retours: Vec<(String, i64)> = {
-        let mut stmt = conn.prepare(
-            "SELECT SUBSTR(rt.date_retour, 1, 7),
-                    CAST(COALESCE(SUM(rt.montant_credit), 0) AS INTEGER)
-             FROM retour rt
-             JOIN vente v ON v.id = rt.vente_id
-             WHERE v.statut != 'annulee'
-               AND rt.mode_resolution <> ?2
-               AND SUBSTR(rt.date_retour, 1, 10) >= ?1
-             GROUP BY SUBSTR(rt.date_retour, 1, 7)"
-        ).map_err(|e| e.to_string())?;
-        let v = stmt.query_map(rusqlite::params![depuis_jour, crate::coeur::calcul::RETOUR_HORS_CA], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-        }).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
-        v
-    };
-    let creances: Vec<_> = crate::creances::ouvertes(conn)?.into_iter().filter(|c| c.date_vente.as_str() >= depuis_jour.as_str()).collect();
-    let x = mois_du_rapport(ventes, retours, &creances);
-    // Gescom Equipe : le cout des salaires du mois, a cote du CA.
-    let depuis = depuis_jour[..7].to_string();
-    let salaires: std::collections::HashMap<String, i64> = conn
-        .prepare(
-            "SELECT SUBSTR(f.au, 1, 7),
-                    CAST(SUM(f.brut + COALESCE((SELECT SUM(l.montant) FROM ligne_paie l
-                        WHERE l.fiche_id = f.id AND l.genre = ?2), 0)) AS INTEGER)
-             FROM fiche_paie f WHERE f.statut = 'validee' AND SUBSTR(f.au, 1, 7) >= ?1
-             GROUP BY SUBSTR(f.au, 1, 7)",
-        )
-        .and_then(|mut s| {
-            s.query_map(rusqlite::params![depuis, crate::coeur::paie::CHARGE], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
-                .map(|it| it.filter_map(|r| r.ok()).collect())
-        })
-        .unwrap_or_default();
-    Ok(crate::coeur::paie::avec_salaires(x, &salaires))
-}
-
-// =====================================================================
 //  Top clients sur une période
 // =====================================================================
 
@@ -144,112 +73,9 @@ fn clients_du_palmares(
     lignes
 }
 
-pub fn lire_rapport_top_clients(
-    conn: &rusqlite::Connection,
-    date_debut: String,
-    date_fin: String,
-    limite: Option<i64>,
-) -> Result<Vec<serde_json::Value>, String> {
-    let lim = limite.unwrap_or(20);
-
-    // Les retours de la periode, par client de la vente rendue ; le
-    // classement se fait sur le chiffre net, la limite apres.
-    let mut stmt = conn.prepare(
-        "SELECT c.id, c.code, c.nom, c.telephone,
-                CAST(COALESCE(SUM(
-                  (SELECT COALESCE(SUM(prix_pratique * quantite), 0)
-                   FROM ligne_vente WHERE vente_id = v.id)
-                ), 0) AS INTEGER) as ca,
-                COUNT(v.id) as nb_ventes,
-                CAST(COALESCE((SELECT SUM(rt.montant_credit) FROM retour rt
-                               JOIN vente vr ON vr.id = rt.vente_id
-                               WHERE vr.client_id = c.id
-                                 AND rt.date_retour BETWEEN ?1 AND ?2
-                                 AND vr.statut != 'annulee'
-                                 AND rt.mode_resolution <> ?3), 0) AS INTEGER)
-         FROM vente v
-         JOIN client c ON c.id = v.client_id
-         WHERE v.date_vente BETWEEN ?1 AND ?2
-           AND v.statut != 'annulee'
-           AND c.est_generique = 0
-         GROUP BY c.id"
-    ).map_err(|e| e.to_string())?;
-
-    let x = stmt.query_map(
-        rusqlite::params![date_debut, date_fin, crate::coeur::calcul::RETOUR_HORS_CA],
-        |row| Ok((serde_json::json!({
-            "id":        row.get::<_,String>(0)?,
-            "code":      row.get::<_,String>(1)?,
-            "nom":       row.get::<_,String>(2)?,
-            "telephone": row.get::<_,Option<String>>(3)?,
-            "nb_ventes": row.get::<_,i64>(5)?,
-        }), row.get::<_,i64>(4)?, row.get::<_,i64>(6)?))
-    ).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
-    let mut creances = crate::creances::ouvertes(conn)?;
-    creances.retain(|c| c.entre(&date_debut, &date_fin));
-    Ok(crate::tableau_bord::classer_par_ca_net(clients_du_palmares(x, &creances), lim.max(0) as usize))
-}
-
 // =====================================================================
 //  Top articles sur une période
 // =====================================================================
-
-pub fn lire_rapport_top_articles(
-    conn: &rusqlite::Connection,
-    date_debut: String,
-    date_fin: String,
-    limite: Option<i64>,
-) -> Result<Vec<serde_json::Value>, String> {
-    let lim = limite.unwrap_or(20);
-
-    // Les retours de la periode, par article rendu : montant, quantite,
-    // et le cout d'achat de ce qui revient — la marge est nette aussi. Le
-    // prix d'achat est celui de l'unite de BASE : un sac de 50 kg coute 50
-    // fois ce prix, et compte 50 dans la quantite (D3).
-    let mut stmt = conn.prepare(
-        "SELECT a.id, a.nom, a.unite_base,
-                CAST(COALESCE(SUM(lv.prix_pratique * lv.quantite), 0) AS INTEGER) as ca,
-                COALESCE(SUM(lv.quantite * COALESCE(u.facteur, 1.0)), 0) as qte_vendue,
-                COUNT(DISTINCT lv.vente_id) as nb_ventes,
-                CAST(COALESCE(SUM(
-                  (COALESCE(a.dernier_prix_achat, 0) * lv.quantite * COALESCE(u.facteur, 1.0))
-                ), 0) AS INTEGER) as cout_achat,
-                CAST(COALESCE((SELECT SUM(rt.montant_credit) FROM retour rt
-                               JOIN vente vr ON vr.id = rt.vente_id
-                               WHERE rt.article_id = a.id
-                                 AND rt.date_retour BETWEEN ?1 AND ?2
-                                 AND vr.statut != 'annulee'
-                                 AND rt.mode_resolution <> ?3), 0) AS INTEGER),
-                CAST(COALESCE((SELECT SUM(rt.quantite * COALESCE(ur.facteur, 1.0)) FROM retour rt
-                               JOIN vente vr ON vr.id = rt.vente_id
-                               LEFT JOIN unite_vente ur ON ur.id = rt.unite_vente_id
-                               WHERE rt.article_id = a.id
-                                 AND rt.date_retour BETWEEN ?1 AND ?2
-                                 AND vr.statut != 'annulee'
-                                 AND rt.mode_resolution <> ?3), 0) AS REAL),
-                COALESCE(a.dernier_prix_achat, 0)
-         FROM ligne_vente lv
-         JOIN article a ON a.id = lv.article_id
-         JOIN vente v ON v.id = lv.vente_id
-         LEFT JOIN unite_vente u ON u.id = lv.unite_vente_id
-         WHERE v.date_vente BETWEEN ?1 AND ?2
-           AND v.statut != 'annulee'
-         GROUP BY a.id"
-    ).map_err(|e| e.to_string())?;
-
-    let x = stmt.query_map(
-        rusqlite::params![date_debut, date_fin, crate::coeur::calcul::RETOUR_HORS_CA],
-        |row| {
-            Ok(article_du_rapport(
-                row.get::<_,String>(0)?, row.get::<_,String>(1)?, row.get::<_,String>(2)?,
-                row.get::<_,i64>(3)?, row.get::<_,f64>(4)?, row.get::<_,i64>(5)?,
-                row.get::<_,i64>(6)?, row.get::<_,i64>(7)?, row.get::<_,f64>(8)?,
-                row.get::<_,i64>(9)?,
-            ))
-        }
-    ).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
-    Ok(crate::tableau_bord::classer_par_ca_net(x, lim.max(0) as usize))
-}
 
 /// Une ligne du top articles, nette des retours de la periode, quantites
 /// dans l'unite de base : la quantite rendue se retire de la vendue, et la marge retire aussi le
@@ -289,12 +115,6 @@ fn article_du_rapport(
 //  Rapport créances par ancienneté
 // =====================================================================
 
-pub fn lire_rapport_creances(
-    conn: &rusqlite::Connection,
-) -> Result<serde_json::Value, String> {
-    Ok(par_anciennete(&crate::creances::ouvertes(conn)?))
-}
-
 /// Tranches : <30j, 30-60j, 60-90j, >90j — rangees en Rust.
 fn par_anciennete(creances: &[crate::creances::Creance]) -> serde_json::Value {
     let tranches = [("moins_30j", i64::MIN, 30i64), ("tranche_30_60", 30, 60), ("tranche_60_90", 60, 90), ("plus_90j", 90, i64::MAX)];
@@ -316,33 +136,6 @@ fn par_anciennete(creances: &[crate::creances::Creance]) -> serde_json::Value {
 //  Rapport stock
 // =====================================================================
 
-pub fn lire_rapport_stock(
-    conn: &rusqlite::Connection,
-) -> Result<Vec<serde_json::Value>, String> {
-
-    let mut stmt = conn.prepare(
-        "SELECT a.nom, a.unite_base,
-                COALESCE(sd.quantite, 0) as quantite,
-                COALESCE(a.dernier_prix_achat, 0) as prix_achat,
-                d.nom as depot_nom,
-                a.seuil_alerte
-         FROM article a
-         JOIN stock_depot sd ON sd.article_id = a.id
-         JOIN depot d ON d.id = sd.depot_id
-         WHERE a.actif = 1 AND a.gere_en_stock = 1 AND d.actif = 1
-         ORDER BY a.nom"
-    ).map_err(|e| e.to_string())?;
-
-    let x = stmt.query_map([], |row| {
-        Ok(ligne_de_stock(
-            row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?,
-            // D45 : le seuil de l'article, sinon le defaut.
-            row.get::<_, Option<f64>>(5)?.unwrap_or(crate::coeur::stock::SEUIL_ALERTE_DEFAUT),
-        ))
-    }).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
-    Ok(par_valeur(x))
-}
-
 /// Une ligne du rapport de stock : un article dans un magasin, valorise
 /// par `coeur::stock::valeur` (I7) — un negatif vaut 0 et se signale.
 fn ligne_de_stock(nom: String, unite: String, quantite: f64, prix_achat: i64, depot: String, seuil: f64) -> serde_json::Value {
@@ -363,41 +156,6 @@ fn ligne_de_stock(nom: String, unite: String, quantite: f64, prix_achat: i64, de
 fn par_valeur(mut lignes: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
     lignes.sort_by_key(|l| std::cmp::Reverse(l["valeur_stock"].as_i64()));
     lignes
-}
-
-// =====================================================================
-//  Rapport TVA collectée
-// =====================================================================
-
-pub fn lire_rapport_tva(
-    conn: &rusqlite::Connection,
-    date_debut: String,
-    date_fin: String,
-) -> Result<serde_json::Value, String> {
-
-    let mut stmt = conn.prepare(
-        "SELECT lv.taux_tva,
-                CAST(SUM(lv.montant_tva) AS INTEGER) as total_tva,
-                CAST(SUM(lv.prix_pratique * lv.quantite)
-                     - SUM(lv.montant_tva) AS INTEGER) as total_ht,
-                COUNT(DISTINCT v.id) as nb_ventes
-         FROM ligne_vente lv
-         JOIN vente v ON v.id = lv.vente_id
-         WHERE v.date_vente BETWEEN ?1 AND ?2
-           AND v.statut != 'annulee'
-           AND lv.taux_tva > 0
-         GROUP BY lv.taux_tva
-         ORDER BY lv.taux_tva"
-    ).map_err(|e| e.to_string())?;
-
-    let ventes: Vec<(f64, i64, i64, i64)> = stmt.query_map(
-        rusqlite::params![date_debut, date_fin],
-        |row| Ok((row.get::<_,f64>(0)?, row.get::<_,i64>(1)?, row.get::<_,i64>(2)?, row.get::<_,i64>(3)?))
-    ).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
-
-    // D53 : nette des retours dates dans la periode.
-    let retours = tva_des_retours_conn(conn, &date_fin, None, |d| entre(d, &date_debut, &date_fin))?;
-    Ok(rapport_tva(&ventes, &retours))
 }
 
 // =====================================================================
@@ -505,32 +263,9 @@ pub(crate) fn tva_des_retours_sur(
     Ok(retours_taxes(lignes, dans_periode))
 }
 
-/// La meme lecture sur la connexion de la fenetre (un seul dossier).
-pub(crate) fn tva_des_retours_conn(
-    conn: &rusqlite::Connection,
-    au: &str,
-    depot: Option<String>,
-    dans_periode: impl Fn(&str) -> bool,
-) -> Result<Vec<crate::coeur::tva::TvaRendue>, String> {
-    let jour: String = au.chars().take(10).collect();
-    let sql = SQL_RETOURS_TAXES.replace("AND rt.dossier_id = ?3", "");
-    let mut st = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    let lignes: Vec<LigneRetourTaxe> = st
-        .query_map(rusqlite::params![jour, depot], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
-        })
-        .map_err(|e| e.to_string())?
-        .filter_map(|r| r.ok())
-        .collect();
-    Ok(retours_taxes(lignes, dans_periode))
-}
-// =====================================================================
-//  SUR L'UN OU L'AUTRE MOTEUR
-// =====================================================================
-//
-// `strftime('%Y-%m', x)` devient `SUBSTR(x, 1, 7)` ; `date('now', '-N
-// months')` se calcule ici ; les tranches d'anciennete des creances se
-// rangent en Rust apres lecture (`utils::jours_depuis`).
+// Un mois se lit par `SUBSTR(x, 1, 7)` ; les bornes se calculent ici ; les
+// tranches d'anciennete des creances se rangent en Rust apres lecture
+// (`utils::jours_depuis`).
 
 use crate::base::Base;
 use crate::parametres;

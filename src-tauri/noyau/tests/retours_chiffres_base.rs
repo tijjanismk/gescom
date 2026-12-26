@@ -491,114 +491,86 @@ fn chaque_chemin_de_reglement_solde_son_residu() {
 }
 
 // =====================================================================
-//  La version fenêtre (`Connection`) — mêmes règles, même base
+//  Une seule vente, tous les écrans : les chiffres se tiennent
 // =====================================================================
 
 #[test]
-fn la_version_fenetre_suit_les_memes_regles() {
-    // Une base SQLite sur fichier, amorcée comme celle du serveur, puis
-    // rouverte par une `Connection` nue : c'est le chemin de la fenêtre.
-    let chemin = std::env::temp_dir().join(format!("gescom_retours_chiffres_{}.db", uuid::Uuid::new_v4()));
-    let chemin_txt = chemin.to_string_lossy().to_string();
-    {
-        let mut base = Base::ouvrir(&chemin_txt).expect("base fichier");
-        gescom_noyau::amorcage::amorcer(&mut base).expect("amorçage");
-        gescom_noyau::amorcage::donnees_demo(&mut base).expect("démo");
-    }
-    let resultat = std::panic::catch_unwind(|| {
-        let mut conn = rusqlite::Connection::open(&chemin).expect("connexion");
-        scenario_fenetre(&mut conn);
-    });
-    for suffixe in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{chemin_txt}{suffixe}"));
-    }
-    if let Err(e) = resultat {
-        std::panic::resume_unwind(e);
-    }
-}
+fn une_vente_un_retour_un_reglement_et_tous_les_ecrans_se_tiennent() {
+    let mut base = base_avec_demo();
+    let client = client_reel(&mut base);
+    let depot = depot_defaut(&mut base);
+    let sucre = article_unite(&mut base, "Sucre");
+    gescom_noyau::caisse::ouvrir_session_caisse_sur(&mut base, 0, "patron".into()).expect("caisse");
 
-fn scenario_fenetre(conn: &mut rusqlite::Connection) {
-    let un = |conn: &rusqlite::Connection, sql: &str| -> String { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
-    let client = un(conn, "SELECT id FROM client WHERE est_generique = 0 ORDER BY code LIMIT 1");
-    let depot = un(conn, "SELECT id FROM depot WHERE est_defaut = 1");
-    let (article, unite): (String, String) = conn
-        .query_row(
-            "SELECT a.id, u.id FROM article a JOIN unite_vente u ON u.article_id = a.id
-             WHERE a.nom = 'Sucre' AND u.facteur = 1.0",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    gescom_noyau::caisse::ouvrir_session_caisse(conn, 0, "patron".into()).expect("caisse");
-
-    let v = argent::creer_vente_sur(
-        conn, client.clone(), depot.clone(), "credit".into(),
-        vec![ligne_vente(&(article, unite, 1.0, SUCRE), &depot, 3.0)],
+    let v = argent::creer_vente_sur_base(
+        &mut base, client.clone(), depot.clone(), "credit".into(),
+        vec![ligne_vente(&sucre, &depot, 3.0)],
         Some("patron".into()), None, None, None,
     )
     .expect("vente");
     let vente = v["vente_id"].as_str().unwrap().to_string();
-    let ligne_id: String = conn
-        .query_row("SELECT id FROM ligne_vente WHERE vente_id = ?1", rusqlite::params![vente], |r| r.get(0))
+    let ligne_id: String = base
+        .lire_une("SELECT id FROM ligne_vente WHERE vente_id = ?1", &parametres![vente.clone()], |r| r.get(0))
+        .unwrap()
         .unwrap();
-    let f = argent::creer_facture_depuis_vente_sur(conn, vente.clone(), client.clone(), "credit".into(), Some("patron".into()))
+    let f = argent::creer_facture_depuis_vente_sur_base(&mut base, vente.clone(), client.clone(), "credit".into(), Some("patron".into()))
         .expect("facture");
     let piece_id = f["piece_id"].as_str().unwrap().to_string();
-    creances::regler_creance(conn, vente.clone(), 1_000, "especes".into(), Some("patron".into())).expect("acompte");
+    creances::regler_creance_sur_base(&mut base, vente.clone(), 1_000, "especes".into(), Some("patron".into())).expect("acompte");
 
     // Un kilo revient : 800 F de dette eteinte.
-    retours::enregistrer_retour_sur(
-        conn, vente.clone(), ligne_id, 1.0, "remboursement".into(), Some("especes".into()),
+    retours::enregistrer_retour_sur_base(
+        &mut base, vente.clone(), ligne_id, 1.0, "remboursement".into(), Some("especes".into()),
         None, None, None, None, None,
     )
     .expect("retour");
 
     // B.2
-    let r = tableau_bord::lire_resume_dashboard(conn, None).unwrap();
+    let r = tableau_bord::lire_resume_dashboard_sur(&mut base, None).unwrap();
     assert_eq!((r["ca_jour"].as_i64(), r["ca_mois"].as_i64()), (Some(1_600), Some(1_600)));
-    let courbe = tableau_bord::lire_ventes_periode(conn, Some("jour".into()), None).unwrap();
+    let courbe = tableau_bord::lire_ventes_periode_sur(&mut base, Some("jour".into()), None).unwrap();
     assert_eq!(courbe["total"], 1_600);
-    assert_eq!(tableau_bord::lire_top_clients(conn).unwrap()[0]["ca"], 1_600);
-    let a = &tableau_bord::lire_top_articles(conn).unwrap()[0];
+    assert_eq!(tableau_bord::lire_top_clients_sur(&mut base).unwrap()[0]["ca"], 1_600);
+    let a = &tableau_bord::lire_top_articles_sur(&mut base).unwrap()[0];
     assert_eq!((a["ca"].as_i64(), a["qte_vendue"].as_f64()), (Some(1_600), Some(2.0)));
-    let mensuel = rapports::lire_rapport_ca_mensuel(conn, Some(3)).unwrap();
+    let mensuel = rapports::lire_rapport_ca_mensuel_sur_base(&mut base, Some(3)).unwrap();
     let m = mensuel.iter().find(|m| m["mois"] == mois_courant()).unwrap();
     assert_eq!((m["ca"].as_i64(), m["encaisse"].as_i64(), m["creances"].as_i64()),
         (Some(1_600), Some(1_000), Some(600)));
     let (debut, fin) = ("2000-01-01".to_string(), "2099-12-31".to_string());
-    assert_eq!(rapports::lire_rapport_top_clients(conn, debut.clone(), fin.clone(), None).unwrap()[0]["ca"], 1_600);
-    let a = &rapports::lire_rapport_top_articles(conn, debut, fin, None).unwrap()[0];
+    assert_eq!(rapports::lire_rapport_top_clients_sur_base(&mut base, debut.clone(), fin.clone(), None).unwrap()[0]["ca"], 1_600);
+    let a = &rapports::lire_rapport_top_articles_sur_base(&mut base, debut, fin, None).unwrap()[0];
     assert_eq!((a["ca"].as_i64(), a["qte_vendue"].as_f64()), (Some(1_600), Some(2.0)));
-    assert_eq!(pieces::lire_fiche_client(conn, client.clone()).unwrap()["stats"]["ca_total"], 1_600);
+    assert_eq!(pieces::lire_fiche_client_sur_base(&mut base, client.clone()).unwrap()["stats"]["ca_total"], 1_600);
 
     // B.3
-    let c = relances::lire_creances_relances(conn, None).unwrap();
+    let c = relances::lire_creances_relances_sur_base(&mut base, None).unwrap();
     let c = c.iter().find(|c| c["vente_id"] == vente).unwrap();
     assert_eq!((c["encaisse"].as_i64(), c["eteint_par_retour"].as_i64(), c["reste"].as_i64()),
         (Some(1_000), Some(800), Some(600)));
-    let o = creances::lire_creances_ouvertes(conn, None).unwrap();
+    let o = creances::lire_creances_ouvertes_sur_base(&mut base, None).unwrap();
     assert_eq!(o[0]["encaisse"], 1_000);
-    let t = pieces::lire_donnees_piece(conn, piece_id.clone()).unwrap()["totaux"].clone();
+    let t = pieces::lire_donnees_piece_sur_base(&mut base, piece_id.clone()).unwrap()["totaux"].clone();
     assert_eq!((t["encaisse"].as_i64(), t["eteint_par_retour"].as_i64(), t["reste_du"].as_i64()),
         (Some(1_000), Some(800), Some(600)));
 
     // B.4 : le reste de 600 regle a 5 F pres se solde, avec sa trace.
-    let r = creances::regler_creance(conn, vente.clone(), 595, "especes".into(), Some("patron".into())).unwrap();
+    let r = creances::regler_creance_sur_base(&mut base, vente.clone(), 595, "especes".into(), Some("patron".into())).unwrap();
     assert_eq!(r["residu_absorbe"], 5);
-    let statut: String = conn
-        .query_row("SELECT statut FROM vente WHERE id = ?1", rusqlite::params![vente], |r| r.get(0))
+    let statut: String = base
+        .lire_une("SELECT statut FROM vente WHERE id = ?1", &parametres![vente.clone()], |r| r.get(0))
+        .unwrap()
         .unwrap();
     assert_eq!(statut, "payee");
-    let piece_statut: String = conn
-        .query_row("SELECT statut FROM piece_commerciale WHERE id = ?1", rusqlite::params![piece_id], |r| r.get(0))
+    let piece_statut: String = base
+        .lire_une("SELECT statut FROM piece_commerciale WHERE id = ?1", &parametres![piece_id], |r| r.get(0))
+        .unwrap()
         .unwrap();
     assert_eq!(piece_statut, "paye");
-    let traces: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM journal WHERE type_evenement = 'residu_absorbe' AND entite_id = ?1",
-            rusqlite::params![vente],
-            |r| r.get(0),
-        )
+    let traces: i64 = base
+        .lire_une(
+            "SELECT COUNT(*) FROM journal WHERE type_evenement = 'residu_absorbe' AND entite_id = ?1", &parametres![vente], |r| r.get(0))
+        .unwrap()
         .unwrap();
     assert_eq!(traces, 1);
 }

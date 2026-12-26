@@ -6,20 +6,27 @@
 //! d'attraper les bugs corriges ici — aucun ne vivait dans une formule,
 //! tous vivaient dans une requete.
 //!
-//! Chaque test part d'une base neuve en memoire, semee comme au premier
-//! lancement, puis appelle les fonctions `*_sur` — celles-la memes que
-//! les commandes Tauri appellent une fois le verrou pris.
+//! Chaque test part d'une base neuve, amorcee comme au premier lancement,
+//! puis appelle les fonctions que le serveur appelle.
+//!
+//!   cargo test -p gescom-noyau --test multi_depot_base
+//!   GESCOM_PG=postgresql://…/gescom_test cargo test -p gescom-noyau --test multi_depot_base -- --test-threads=1
 
-use rusqlite::Connection;
+mod commun;
 
-use crate::commandes::ventes::ParamsLigneInput;
+use std::cell::RefCell;
+
+use gescom_noyau::argent::{self, ParamsLigneInput};
+use gescom_noyau::base::Base;
+use gescom_noyau::{achats, catalogue, depots, fournisseurs, parametres, pieces, retours, transferts};
 
 // =====================================================================
 //  Banc d'essai
 // =====================================================================
 
 struct Banc {
-    conn: Connection,
+    /// `RefCell` : un geste ecrit dans la base pendant qu'on lit le banc.
+    base: RefCell<Base>,
     /// Depot par defaut, cree par le seed.
     principal: String,
     /// Second depot, cree par le test.
@@ -34,20 +41,17 @@ struct Banc {
 impl Banc {
     /// Quantite en stock, en unites de base.
     fn stock(&self, depot: &str) -> f64 {
-        self.conn.query_row(
+        self.base.borrow_mut().lire_une(
             "SELECT COALESCE(quantite, 0) FROM stock_depot
-             WHERE article_id = ?1 AND depot_id = ?2",
-            rusqlite::params![self.article, depot],
-            |r| r.get(0),
-        ).unwrap_or(0.0)
+             WHERE article_id = ?1 AND depot_id = ?2", &parametres![&self.article, depot], |r| r.get(0)).unwrap().unwrap_or(0.0)
     }
 
     fn compte(&self, sql: &str) -> i64 {
-        self.conn.query_row(sql, [], |r| r.get(0)).unwrap_or(-1)
+        commun::compter(&mut self.base.borrow_mut(), sql, &[])
     }
 
     fn executer(&self, sql: &str) {
-        self.conn.execute(sql, []).unwrap();
+        self.base.borrow_mut().executer(sql, &[]).unwrap();
     }
 
     /// Ouvre une session de caisse — sans elle, tout encaissement est
@@ -73,87 +77,67 @@ impl Banc {
         if delta == 0.0 {
             return;
         }
-        self.conn.execute(
+        self.base.borrow_mut().executer(
             "INSERT INTO mouvement_stock
              (id, article_id, depot_id, type_mouvement, quantite_delta,
               motif, auteur_id, date_mouvement, cree_le, cree_par, origine)
              VALUES (?1,?2,?3,'ajustement',?4,'stock de depart','test',
-                     '2026-01-01','2026-01-01','test','test')",
-            rusqlite::params![
-                uuid::Uuid::new_v4().to_string(), self.article, depot, delta
-            ],
-        ).unwrap();
+                     '2026-01-01','2026-01-01','test','test')", &parametres![uuid::Uuid::new_v4().to_string(), &self.article, depot, delta]).unwrap();
     }
 
-    /// Lignes d'une vente, dans l'ordre d'insertion.
+    /// Lignes d'une vente, la plus petite quantite d'abord.
     fn lignes_vente(&self, vente_id: &str) -> Vec<(String, String, f64)> {
-        let mut st = self.conn.prepare(
+        self.base.borrow_mut().lire_plusieurs(
             "SELECT id, depot_source_id, quantite FROM ligne_vente
-             WHERE vente_id = ?1 ORDER BY rowid"
-        ).unwrap();
-        let v = st.query_map(rusqlite::params![vente_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        }).unwrap().filter_map(|r| r.ok()).collect();
-        v
+             WHERE vente_id = ?1 ORDER BY quantite",
+            &parametres![vente_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).unwrap()
     }
 }
 
 fn banc() -> Banc {
-    let conn = Connection::open_in_memory().unwrap();
-    conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
-    crate::persistance::initialiser_tables(&conn).unwrap();
-    gescom_noyau::seed::seeder(&conn).unwrap();
+    let mut base = commun::base_neuve();
 
     let now = "2026-01-01T08:00:00";
 
-    let principal: String = conn.query_row(
-        "SELECT id FROM depot WHERE est_defaut = 1", [], |r| r.get(0),
-    ).unwrap();
+    let principal: String = base.lire_une(
+        "SELECT id FROM depot WHERE est_defaut = 1", &[], |r| r.get(0)).unwrap().unwrap();
 
     let annexe = uuid::Uuid::new_v4().to_string();
-    conn.execute(
+    base.executer(
         "INSERT INTO depot (id, nom, est_defaut, actif, cree_le, modifie_le, origine)
-         VALUES (?1, 'Djelibougou', 0, 1, ?2, ?2, 'test')",
-        rusqlite::params![annexe, now],
-    ).unwrap();
+         VALUES (?1, 'Djelibougou', 0, 1, ?2, ?2, 'test')", &parametres![&annexe, now]).unwrap();
 
     let article = uuid::Uuid::new_v4().to_string();
-    conn.execute(
+    base.executer(
         "INSERT INTO article
          (id, nom, unite_base, gere_en_stock, attributs, actif,
           cree_le, modifie_le, cree_par, modifie_par, origine)
-         VALUES (?1, 'Ciment', 'kilo', 1, '{}', 1, ?2, ?2, 'test', 'test', 'test')",
-        rusqlite::params![article, now],
-    ).unwrap();
+         VALUES (?1, 'Ciment', 'kilo', 1, '{}', 1, ?2, ?2, 'test', 'test', 'test')", &parametres![&article, now]).unwrap();
 
     let unite = uuid::Uuid::new_v4().to_string();
-    conn.execute(
+    base.executer(
         "INSERT INTO unite_vente
          (id, article_id, libelle, facteur, prix_reference, actif,
           cree_le, modifie_le, cree_par, modifie_par, origine)
-         VALUES (?1, ?2, 'kilo', 1.0, 500, 1, ?3, ?3, 'test', 'test', 'test')",
-        rusqlite::params![unite, article, now],
-    ).unwrap();
+         VALUES (?1, ?2, 'kilo', 1.0, 500, 1, ?3, ?3, 'test', 'test', 'test')", &parametres![&unite, &article, now]).unwrap();
 
     let unite_sac = uuid::Uuid::new_v4().to_string();
-    conn.execute(
+    base.executer(
         "INSERT INTO unite_vente
          (id, article_id, libelle, facteur, prix_reference, actif,
           cree_le, modifie_le, cree_par, modifie_par, origine)
-         VALUES (?1, ?2, 'sac', 50.0, 24000, 1, ?3, ?3, 'test', 'test', 'test')",
-        rusqlite::params![unite_sac, article, now],
-    ).unwrap();
+         VALUES (?1, ?2, 'sac', 50.0, 24000, 1, ?3, ?3, 'test', 'test', 'test')", &parametres![&unite_sac, &article, now]).unwrap();
 
     let client = uuid::Uuid::new_v4().to_string();
-    conn.execute(
+    base.executer(
         "INSERT INTO client
          (id, code, nom, est_generique, actif,
           cree_le, modifie_le, cree_par, modifie_par, origine)
-         VALUES (?1, 'CLIENT00042', 'Amadou', 0, 1, ?2, ?2, 'test', 'test', 'test')",
-        rusqlite::params![client, now],
-    ).unwrap();
+         VALUES (?1, 'CLIENT00042', 'Amadou', 0, 1, ?2, ?2, 'test', 'test', 'test')", &parametres![&client, now]).unwrap();
 
-    Banc { conn, principal, annexe, article, unite, unite_sac, client }
+    Banc { base: RefCell::new(base), principal, annexe, article, unite, unite_sac, client }
 }
 
 fn ligne(
@@ -184,8 +168,8 @@ fn le_stock_lu_suit_le_depot_demande() {
     b.poser_stock(&b.annexe, 300.0);
 
     let lire = |depot: Option<String>| -> f64 {
-        let arts = crate::commandes::ventes::lire_articles_avec_unites_sur(
-            &b.conn, Some("patron".to_string()), depot,
+        let arts = catalogue::lire_articles_avec_unites_sur(
+            &mut b.base.borrow_mut(), true, depot,
         ).unwrap();
         arts.iter()
             .find(|a| a["id"] == serde_json::json!(b.article))
@@ -206,7 +190,7 @@ fn le_stock_lu_suit_le_depot_demande() {
 
 #[test]
 fn vente_repartie_puise_dans_chaque_depot() {
-    let mut b = banc();
+    let b = banc();
     b.poser_stock(&b.principal, 4.0);
     b.poser_stock(&b.annexe, 20.0);
     b.ouvrir_caisse();
@@ -220,7 +204,7 @@ fn vente_repartie_puise_dans_chaque_depot() {
         ligne(&b, &annexe, 6.0, false),
     ];
 
-    let r = crate::commandes::ventes::creer_vente_sur(&mut b.conn,
+    let r = argent::creer_vente_sur_base(&mut b.base.borrow_mut(),
         client, principal, "comptant".to_string(), lignes,
         Some("patron".to_string()), Some(5000), Some("especes".to_string()), None,
     ).unwrap();
@@ -236,7 +220,7 @@ fn vente_repartie_puise_dans_chaque_depot() {
 
 #[test]
 fn annulation_par_avoir_rend_a_chaque_depot_sa_part() {
-    let mut b = banc();
+    let b = banc();
     b.poser_stock(&b.principal, 4.0);
     b.poser_stock(&b.annexe, 20.0);
     b.ouvrir_caisse();
@@ -248,19 +232,19 @@ fn annulation_par_avoir_rend_a_chaque_depot_sa_part() {
         ligne(&b, &annexe, 6.0, false),
     ];
 
-    let vente = crate::commandes::ventes::creer_vente_sur(&mut b.conn,
+    let vente = argent::creer_vente_sur_base(&mut b.base.borrow_mut(),
         client.clone(), principal, "credit".to_string(), lignes,
         Some("patron".to_string()), None, None, None,
     ).unwrap();
     let vente_id = vente["vente_id"].as_str().unwrap().to_string();
 
-    let piece = crate::commandes::pieces_pos::creer_facture_depuis_vente_sur(
-        &b.conn, vente_id.clone(), client,
+    let piece = argent::creer_facture_depuis_vente_sur_base(
+        &mut b.base.borrow_mut(), vente_id.clone(), client,
         "credit".to_string(), Some("patron".to_string()),
     ).unwrap();
     let piece_id = piece["piece_id"].as_str().unwrap().to_string();
 
-    crate::commandes::pieces::annuler_facture_par_avoir_sur(&mut b.conn, piece_id, Some("avoir".to_string()), None,
+    pieces::annuler_facture_par_avoir_sur_base(&mut b.base.borrow_mut(), piece_id, Some("avoir".to_string()), None,
         Some("erreur de saisie".to_string()),
     ).unwrap();
 
@@ -275,14 +259,14 @@ fn annulation_par_avoir_rend_a_chaque_depot_sa_part() {
 
 #[test]
 fn retour_refuse_ne_laisse_ni_stock_remonte_ni_ligne() {
-    let mut b = banc();
+    let b = banc();
     b.poser_stock(&b.principal, 10.0);
     b.ouvrir_caisse();
 
     let (client, principal) = (b.client.clone(), b.principal.clone());
     let lignes = vec![ligne(&b, &principal, 2.0, false)];
 
-    let vente = crate::commandes::ventes::creer_vente_sur(&mut b.conn,
+    let vente = argent::creer_vente_sur_base(&mut b.base.borrow_mut(),
         client, principal, "comptant".to_string(), lignes,
         Some("patron".to_string()), Some(1000), Some("especes".to_string()), None,
     ).unwrap();
@@ -295,7 +279,7 @@ fn retour_refuse_ne_laisse_ni_stock_remonte_ni_ligne() {
     // La caisse ferme : le remboursement devient impossible.
     b.executer("UPDATE session_caisse SET statut = 'fermee'");
 
-    let erreur = crate::commandes::retours::enregistrer_retour_sur(&mut b.conn, vente_id.clone(), ligne_id.clone(), 2.0,
+    let erreur = retours::enregistrer_retour_sur_base(&mut b.base.borrow_mut(), vente_id.clone(), ligne_id.clone(), 2.0,
         "remboursement".to_string(), Some("especes".to_string()),
         None, None, None, None, None,
     );
@@ -308,7 +292,7 @@ fn retour_refuse_ne_laisse_ni_stock_remonte_ni_ligne() {
 
     // Caisse rouverte : la meme operation passe, une seule fois.
     b.executer("UPDATE session_caisse SET statut = 'ouverte'");
-    crate::commandes::retours::enregistrer_retour_sur(&mut b.conn, vente_id, ligne_id, 2.0,
+    retours::enregistrer_retour_sur_base(&mut b.base.borrow_mut(), vente_id, ligne_id, 2.0,
         "remboursement".to_string(), Some("especes".to_string()),
         None, None, None, None, None,
     ).unwrap();
@@ -323,7 +307,7 @@ fn retour_refuse_ne_laisse_ni_stock_remonte_ni_ligne() {
 
 #[test]
 fn retourner_une_ligne_ne_bloque_pas_sa_jumelle() {
-    let mut b = banc();
+    let b = banc();
     b.poser_stock(&b.principal, 4.0);
     b.poser_stock(&b.annexe, 20.0);
     b.ouvrir_caisse();
@@ -335,7 +319,7 @@ fn retourner_une_ligne_ne_bloque_pas_sa_jumelle() {
         ligne(&b, &annexe, 6.0, false),
     ];
 
-    let vente = crate::commandes::ventes::creer_vente_sur(&mut b.conn,
+    let vente = argent::creer_vente_sur_base(&mut b.base.borrow_mut(),
         client, principal, "comptant".to_string(), lignes_vendues,
         Some("patron".to_string()), Some(5000), Some("especes".to_string()), None,
     ).unwrap();
@@ -344,13 +328,13 @@ fn retourner_une_ligne_ne_bloque_pas_sa_jumelle() {
     assert_eq!(lignes.len(), 2);
 
     // Ligne du depot principal, retournee en entier.
-    crate::commandes::retours::enregistrer_retour_sur(&mut b.conn, vente_id.clone(), lignes[0].0.clone(), 4.0,
+    retours::enregistrer_retour_sur_base(&mut b.base.borrow_mut(), vente_id.clone(), lignes[0].0.clone(), 4.0,
         "remboursement".to_string(), Some("especes".to_string()),
         None, None, None, None, None,
     ).unwrap();
 
     // Ligne de l'annexe : le meme article, mais une AUTRE ligne.
-    crate::commandes::retours::enregistrer_retour_sur(&mut b.conn, vente_id.clone(), lignes[1].0.clone(), 6.0,
+    retours::enregistrer_retour_sur_base(&mut b.base.borrow_mut(), vente_id.clone(), lignes[1].0.clone(), 6.0,
         "remboursement".to_string(), Some("especes".to_string()),
         None, None, None, None, None,
     ).unwrap();
@@ -359,7 +343,7 @@ fn retourner_une_ligne_ne_bloque_pas_sa_jumelle() {
     assert_eq!(b.stock(&b.annexe), 20.0);
 
     // La garde tient toujours : au-dela du vendu, c'est non.
-    let trop = crate::commandes::retours::enregistrer_retour_sur(&mut b.conn, vente_id, lignes[1].0.clone(), 1.0,
+    let trop = retours::enregistrer_retour_sur_base(&mut b.base.borrow_mut(), vente_id, lignes[1].0.clone(), 1.0,
         "remboursement".to_string(), Some("especes".to_string()),
         None, None, None, None, None,
     );
@@ -372,8 +356,8 @@ fn retourner_une_ligne_ne_bloque_pas_sa_jumelle() {
 
 #[test]
 fn transfert_refuse_le_meme_article_scinde_en_deux_lignes() {
-    use crate::commandes::transferts::LigneTransfert;
-    let mut b = banc();
+    use transferts::LigneTransfert;
+    let b = banc();
     b.poser_stock(&b.principal, 15.0);
 
     let (principal, annexe, article, unite) = (
@@ -386,7 +370,7 @@ fn transfert_refuse_le_meme_article_scinde_en_deux_lignes() {
     };
 
     let deux_lignes = vec![une_ligne(10.0), une_ligne(10.0)];
-    let r = crate::commandes::transferts::enregistrer_transfert_sur(&mut b.conn,
+    let r = transferts::enregistrer_transfert_sur_base(&mut b.base.borrow_mut(),
         principal.clone(), annexe.clone(), deux_lignes,
         None, Some("patron".to_string()),
     );
@@ -396,7 +380,7 @@ fn transfert_refuse_le_meme_article_scinde_en_deux_lignes() {
 
     // Une quantite negative ne doit pas se faufiler sous le controle.
     let ligne_negative = vec![une_ligne(-5.0)];
-    let negatif = crate::commandes::transferts::enregistrer_transfert_sur(&mut b.conn,
+    let negatif = transferts::enregistrer_transfert_sur_base(&mut b.base.borrow_mut(),
         principal.clone(), annexe.clone(), ligne_negative,
         None, Some("patron".to_string()),
     );
@@ -405,7 +389,7 @@ fn transfert_refuse_le_meme_article_scinde_en_deux_lignes() {
 
     // Ce qui tient dans le stock passe.
     let ligne_tenable = vec![une_ligne(7.0)];
-    crate::commandes::transferts::enregistrer_transfert_sur(&mut b.conn,
+    transferts::enregistrer_transfert_sur_base(&mut b.base.borrow_mut(),
         principal, annexe, ligne_tenable,
         None, Some("patron".to_string()),
     ).unwrap();
@@ -419,14 +403,14 @@ fn transfert_refuse_le_meme_article_scinde_en_deux_lignes() {
 
 #[test]
 fn facture_validee_sort_du_depot_de_la_piece() {
-    use crate::commandes::pieces::LignePieceInput;
-    let mut b = banc();
+    use pieces::LignePieceInput;
+    let b = banc();
     b.poser_stock(&b.principal, 100.0);
     b.poser_stock(&b.annexe, 3.0);
     b.ouvrir_caisse();
 
-    let piece = crate::commandes::pieces::creer_piece_sur(
-        &b.conn, b.client.clone(), "facture".to_string(),
+    let piece = pieces::creer_piece_sur_base(
+        &mut b.base.borrow_mut(), b.client.clone(), "facture".to_string(),
         vec![LignePieceInput {
             article_id: b.article.clone(),
             unite_vente_id: b.unite.clone(),
@@ -441,7 +425,7 @@ fn facture_validee_sort_du_depot_de_la_piece() {
     // creer_piece renvoie la cle `id`, pas `piece_id` comme le POS.
     let piece_id = piece["id"].as_str().unwrap().to_string();
 
-    crate::commandes::pieces::valider_facture_sur(&mut b.conn, piece_id, "comptant".to_string(),
+    argent::valider_facture_sur_base(&mut b.base.borrow_mut(), piece_id, "comptant".to_string(),
         Some("especes".to_string()), None, Some("patron".to_string()),
     ).unwrap();
 
@@ -463,13 +447,13 @@ fn depot_ferme_sur_stock_puis_rouvert_retrouve_sa_marchandise() {
     let b = banc();
     b.poser_stock(&b.annexe, 12.0);
 
-    let refus = crate::commandes::depots::desactiver_depot_sur(
-        &b.conn, b.annexe.clone(), None,
+    let refus = depots::desactiver_depot_sur_base(
+        &mut b.base.borrow_mut(), b.annexe.clone(), None,
     );
     assert!(refus.is_err(), "sans force, le stock restant bloque la fermeture");
 
-    crate::commandes::depots::desactiver_depot_sur(
-        &b.conn, b.annexe.clone(), Some(true),
+    depots::desactiver_depot_sur_base(
+        &mut b.base.borrow_mut(), b.annexe.clone(), Some(true),
     ).unwrap();
 
     assert_eq!(
@@ -487,13 +471,13 @@ fn depot_ferme_sur_stock_puis_rouvert_retrouve_sa_marchandise() {
 
     // Le depot ferme ne s'offre plus comme source de vente.
     let visibles =
-        crate::commandes::depots::lire_stock_multi_depots_sur(&b.conn).unwrap();
+        depots::lire_stock_multi_depots_sur_base(&mut b.base.borrow_mut()).unwrap();
     assert!(
         !visibles.iter().any(|d| d["depot_id"] == serde_json::json!(b.annexe)),
         "un depot ferme ne doit plus apparaitre dans les sources"
     );
 
-    crate::commandes::depots::reactiver_depot_sur(&b.conn, b.annexe.clone()).unwrap();
+    depots::reactiver_depot_sur_base(&mut b.base.borrow_mut(), b.annexe.clone()).unwrap();
     assert_eq!(b.stock(&b.annexe), 12.0, "la marchandise revient intacte");
     assert_eq!(
         b.compte(&format!(
@@ -503,7 +487,7 @@ fn depot_ferme_sur_stock_puis_rouvert_retrouve_sa_marchandise() {
     );
 
     // Deux reactivations d'affilee : la seconde n'a plus rien a faire.
-    assert!(crate::commandes::depots::reactiver_depot_sur(&b.conn, b.annexe.clone()).is_err());
+    assert!(depots::reactiver_depot_sur_base(&mut b.base.borrow_mut(), b.annexe.clone()).is_err());
 }
 
 // =====================================================================
@@ -513,8 +497,8 @@ fn depot_ferme_sur_stock_puis_rouvert_retrouve_sa_marchandise() {
 #[test]
 fn le_depot_par_defaut_ne_se_ferme_pas_meme_de_force() {
     let b = banc();
-    let r = crate::commandes::depots::desactiver_depot_sur(
-        &b.conn, b.principal.clone(), Some(true),
+    let r = depots::desactiver_depot_sur_base(
+        &mut b.base.borrow_mut(), b.principal.clone(), Some(true),
     );
     assert!(r.is_err(), "fermer le depot par defaut couperait le POS");
 }
@@ -525,7 +509,7 @@ fn le_depot_par_defaut_ne_se_ferme_pas_meme_de_force() {
 
 #[test]
 fn vendre_un_sac_sort_cinquante_kilos_du_bon_depot() {
-    let mut b = banc();
+    let b = banc();
     b.poser_stock(&b.annexe, 120.0);
     b.ouvrir_caisse();
 
@@ -543,7 +527,7 @@ fn vendre_un_sac_sort_cinquante_kilos_du_bon_depot() {
             a_decouvert: Some(false),
     }];
 
-    crate::commandes::ventes::creer_vente_sur(&mut b.conn,
+    argent::creer_vente_sur_base(&mut b.base.borrow_mut(),
         client, principal, "comptant".to_string(), lignes,
         Some("patron".to_string()), Some(48000), Some("especes".to_string()), None,
     ).unwrap();
@@ -566,7 +550,7 @@ fn vendre_un_sac_sort_cinquante_kilos_du_bon_depot() {
 /// donc jamais regularise. C'est ce que ce test interdit.
 #[test]
 fn un_ecran_perime_ne_cache_pas_le_decouvert() {
-    let mut b = banc();
+    let b = banc();
     b.poser_stock(&b.principal, 1.0);
     b.ouvrir_caisse();
 
@@ -574,7 +558,7 @@ fn un_ecran_perime_ne_cache_pas_le_decouvert() {
     // L'ecran croit qu'il reste 3 : il annonce false.
     let lignes = vec![ligne(&b, &principal, 3.0, false)];
 
-    crate::commandes::ventes::creer_vente_sur(&mut b.conn,
+    argent::creer_vente_sur_base(&mut b.base.borrow_mut(),
         client, principal.clone(), "comptant".to_string(), lignes,
         Some("patron".to_string()), Some(1500), Some("especes".to_string()), None,
     ).unwrap();
@@ -596,14 +580,14 @@ fn un_ecran_perime_ne_cache_pas_le_decouvert() {
 /// cesse de la lire.
 #[test]
 fn une_vente_couverte_n_est_pas_signalee() {
-    let mut b = banc();
+    let b = banc();
     b.poser_stock(&b.principal, 10.0);
     b.ouvrir_caisse();
 
     let (client, principal) = (b.client.clone(), b.principal.clone());
     let lignes = vec![ligne(&b, &principal, 3.0, false)];
 
-    crate::commandes::ventes::creer_vente_sur(&mut b.conn,
+    argent::creer_vente_sur_base(&mut b.base.borrow_mut(),
         client, principal.clone(), "comptant".to_string(), lignes,
         Some("patron".to_string()), Some(1500), Some("especes".to_string()), None,
     ).unwrap();
@@ -628,41 +612,33 @@ fn facture_achat(b: &Banc, depot: &str, quantite: f64) -> (String, String) {
     let piece = uuid::Uuid::new_v4().to_string();
     let now = "2026-01-01T08:00:00.000";
 
-    b.conn.execute(
+    b.base.borrow_mut().executer(
         "INSERT INTO fournisseur
          (id, nom, actif, cree_le, modifie_le, origine)
-         VALUES (?1, 'Ets Diallo', 1, ?2, ?2, 'test')",
-        rusqlite::params![fournisseur, now],
-    ).unwrap();
+         VALUES (?1, 'Ets Diallo', 1, ?2, ?2, 'test')", &parametres![&fournisseur, now]).unwrap();
 
-    b.conn.execute(
+    b.base.borrow_mut().executer(
         "INSERT INTO piece_commerciale
          (id, type_piece, numero, statut, tiers_type, tiers_id, depot_id,
           auteur_id, date_piece, remise_globale, cree_le, modifie_le, origine)
          VALUES (?1, 'facture_fournisseur', 'FAF-TEST-1', 'emis',
-                 'fournisseur', ?2, ?3, 'test', ?4, 0.0, ?4, ?4, 'test')",
-        rusqlite::params![piece, fournisseur, depot, now],
-    ).unwrap();
+                 'fournisseur', ?2, ?3, 'test', ?4, 0.0, ?4, ?4, 'test')", &parametres![&piece, &fournisseur, depot, now]).unwrap();
 
-    b.conn.execute(
+    b.base.borrow_mut().executer(
         "INSERT INTO ligne_piece
          (id, piece_id, article_id, unite_vente_id, quantite,
           prix_unitaire, remise_pct, remise_montant,
           taux_tva, montant_tva, montant_ht, cree_le)
-         VALUES (?1, ?2, ?3, ?4, ?5, 4000, 0.0, 0, 0.0, 0, ?6, ?7)",
-        rusqlite::params![
-            uuid::Uuid::new_v4().to_string(), piece, b.article, b.unite,
-            quantite, (quantite * 4000.0) as i64, now
-        ],
-    ).unwrap();
+         VALUES (?1, ?2, ?3, ?4, ?5, 4000, 0.0, 0, 0.0, 0, ?6, ?7)", &parametres![uuid::Uuid::new_v4().to_string(), &piece, &b.article, &b.unite,
+            quantite, (quantite * 4000.0) as i64, now]).unwrap();
 
     (fournisseur, piece)
 }
 
 fn ligne_retour(b: &Banc, quantite: f64)
-    -> crate::commandes::achats::LigneRetourFournisseur
+    -> achats::LigneRetourFournisseur
 {
-    crate::commandes::achats::LigneRetourFournisseur {
+    achats::LigneRetourFournisseur {
         article_id: b.article.clone(),
         unite_vente_id: b.unite.clone(),
         quantite,
@@ -679,14 +655,14 @@ fn ligne_retour(b: &Banc, quantite: f64)
 /// aucun des deux ne le disait.
 #[test]
 fn un_retour_fournisseur_sort_du_depot_de_la_facture() {
-    let mut b = banc();
+    let b = banc();
     b.poser_stock(&b.annexe, 20.0);
     b.poser_stock(&b.principal, 50.0);
     let (fournisseur, piece) = facture_achat(&b, &b.annexe, 20.0);
     let lignes = vec![ligne_retour(&b, 5.0)];
 
-    crate::commandes::achats::enregistrer_retour_fournisseur_sur(
-        &mut b.conn,
+    achats::enregistrer_retour_fournisseur_sur_base(
+        &mut b.base.borrow_mut(),
         fournisseur,
         // Aucun depot precise — c'est ce que fait l'ecran.
         None,
@@ -709,13 +685,13 @@ fn un_retour_fournisseur_sort_du_depot_de_la_facture() {
 /// physiquement quitter la boutique.
 #[test]
 fn un_retour_fournisseur_refuse_le_decouvert() {
-    let mut b = banc();
+    let b = banc();
     b.poser_stock(&b.annexe, 3.0);
     let (fournisseur, piece) = facture_achat(&b, &b.annexe, 50.0);
     let lignes = vec![ligne_retour(&b, 50.0)];
 
-    let erreur = crate::commandes::achats::enregistrer_retour_fournisseur_sur(
-        &mut b.conn,
+    let erreur = achats::enregistrer_retour_fournisseur_sur_base(
+        &mut b.base.borrow_mut(),
         fournisseur,
         None,
         lignes,
@@ -750,13 +726,13 @@ fn un_retour_fournisseur_refuse_le_decouvert() {
 /// Ensemble, elles ne doivent pas.
 #[test]
 fn deux_lignes_du_meme_article_se_cumulent() {
-    let mut b = banc();
+    let b = banc();
     b.poser_stock(&b.annexe, 4.0);
     let (fournisseur, piece) = facture_achat(&b, &b.annexe, 10.0);
     let lignes = vec![ligne_retour(&b, 3.0), ligne_retour(&b, 3.0)];
 
-    let erreur = crate::commandes::achats::enregistrer_retour_fournisseur_sur(
-        &mut b.conn,
+    let erreur = achats::enregistrer_retour_fournisseur_sur_base(
+        &mut b.base.borrow_mut(),
         fournisseur,
         None,
         lignes,
@@ -777,13 +753,13 @@ fn deux_lignes_du_meme_article_se_cumulent() {
 /// on ne peut plus retourner le dernier sac d'une livraison entiere.
 #[test]
 fn un_retour_egal_au_stock_passe() {
-    let mut b = banc();
+    let b = banc();
     b.poser_stock(&b.annexe, 5.0);
     let (fournisseur, piece) = facture_achat(&b, &b.annexe, 5.0);
     let lignes = vec![ligne_retour(&b, 5.0)];
 
-    crate::commandes::achats::enregistrer_retour_fournisseur_sur(
-        &mut b.conn,
+    achats::enregistrer_retour_fournisseur_sur_base(
+        &mut b.base.borrow_mut(),
         fournisseur,
         None,
         lignes,
@@ -818,8 +794,8 @@ fn un_retour_sans_facture_ne_cree_ni_piece_ni_dette() {
     let b = banc();
     b.poser_stock(&b.annexe, 10.0);
 
-    crate::commandes::fournisseurs::enregistrer_retour_sans_facture_sur(
-        &b.conn,
+    fournisseurs::enregistrer_retour_sans_facture_sur_base(
+        &mut b.base.borrow_mut(),
         b.article.clone(),
         Some(b.annexe.clone()),
         4.0,
@@ -862,8 +838,8 @@ fn un_retour_sans_facture_refuse_le_decouvert() {
     let b = banc();
     b.poser_stock(&b.annexe, 3.0);
 
-    let erreur = crate::commandes::fournisseurs::enregistrer_retour_sans_facture_sur(
-        &b.conn,
+    let erreur = fournisseurs::enregistrer_retour_sans_facture_sur_base(
+        &mut b.base.borrow_mut(),
         b.article.clone(),
         Some(b.annexe.clone()),
         10.0,
@@ -882,8 +858,8 @@ fn un_retour_sans_facture_sort_du_depot_demande() {
     b.poser_stock(&b.principal, 8.0);
     b.poser_stock(&b.annexe, 8.0);
 
-    crate::commandes::fournisseurs::enregistrer_retour_sans_facture_sur(
-        &b.conn,
+    fournisseurs::enregistrer_retour_sans_facture_sur_base(
+        &mut b.base.borrow_mut(),
         b.article.clone(),
         Some(b.annexe.clone()),
         5.0,
@@ -903,8 +879,8 @@ fn une_quantite_nulle_est_refusee() {
     let b = banc();
     b.poser_stock(&b.annexe, 5.0);
     assert!(
-        crate::commandes::fournisseurs::enregistrer_retour_sans_facture_sur(
-            &b.conn, b.article.clone(), Some(b.annexe.clone()), 0.0,
+        fournisseurs::enregistrer_retour_sans_facture_sur_base(
+            &mut b.base.borrow_mut(), b.article.clone(), Some(b.annexe.clone()), 0.0,
             None, None, Some("patron".to_string()),
         ).is_err()
     );

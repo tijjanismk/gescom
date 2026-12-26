@@ -13,207 +13,8 @@
 use crate::utils::maintenant_iso;
 
 // =====================================================================
-//  Numérotation
-// =====================================================================
-
-pub(crate) use crate::argent::reserver_numero;
-pub(crate) use crate::argent::lire_lignes_raw;
-
-// =====================================================================
 //  Lire TOUTES les pièces client (page Pièces style Ciel)
 // =====================================================================
-
-pub fn lire_toutes_pieces_client(
-    conn: &rusqlite::Connection,
-    type_filtre: Option<String>,
-    statut: Option<String>,
-    recherche: Option<String>,
-    date_debut: Option<String>,
-    date_fin: Option<String>,
-    montant_min: Option<i64>,
-    montant_max: Option<i64>,
-    impaye_seulement: Option<bool>,
-    en_retard_seulement: Option<bool>,
-    client_id: Option<String>,
-) -> Result<Vec<serde_json::Value>, String> {
-
-    // Les filtres sont des parametres lies (?n), jamais du texte colle
-    // dans le SQL : `valeurs[i]` repond a `?i+1`.
-    let mut conditions = vec!["pc.tiers_type = 'client'".to_string()];
-    let mut valeurs: Vec<String> = Vec::new();
-    let mut lier = |conditions: &mut Vec<String>, gabarit: &str, v: String| {
-        valeurs.push(v);
-        conditions.push(gabarit.replace("?n", &format!("?{}", valeurs.len())));
-    };
-
-    if let Some(ref tf) = type_filtre {
-        if tf == "devis" {
-            conditions.push("pc.type_piece IN ('devis','proforma')".to_string());
-        } else {
-            lier(&mut conditions, "pc.type_piece = ?n", tf.clone());
-        }
-    }
-    if let Some(ref s) = statut {
-        lier(&mut conditions, "pc.statut = ?n", s.clone());
-    }
-    if let Some(ref r) = recherche {
-        // Lot D.10 : aussi le code fige (le PAS-… d'un passant rattache a
-        // un client, que son ticket porte toujours).
-        lier(&mut conditions,
-            "(pc.numero LIKE ?n OR c.nom LIKE ?n OR c.code LIKE ?n \
-              OR COALESCE(pc.tiers_code, '') LIKE ?n \
-              OR COALESCE(pc.reference, '') LIKE ?n)",
-            format!("%{r}%"));
-    }
-    if let Some(ref dd) = date_debut {
-        lier(&mut conditions, "pc.date_piece >= ?n", dd.clone());
-    }
-    if let Some(ref df) = date_fin {
-        lier(&mut conditions, "pc.date_piece <= ?n", df.clone());
-    }
-    if let Some(ref cid) = client_id {
-        lier(&mut conditions, "pc.tiers_id = ?n", cid.clone());
-    }
-    // Une facture dont la vente est irrecouvrable n'est plus un impaye
-    // qu'on attend : elle ne figure ni dans « impayes » ni dans « en
-    // retard ».
-    if impaye_seulement == Some(true) {
-        conditions.push(format!(
-            "pc.statut NOT IN ('paye','annule','transfere') AND NOT {IRRECOUVRABLE_SQL}"
-        ));
-    }
-    if en_retard_seulement == Some(true) {
-        conditions.push(format!(
-            "pc.date_echeance IS NOT NULL AND pc.date_echeance < date('now') \
-             AND pc.statut NOT IN ('paye','annule','transfere') AND NOT {IRRECOUVRABLE_SQL}"
-        ));
-    }
-
-    // Filtre montant appliqué après (HAVING ou sous-requête)
-    let where_clause = conditions.join(" AND ");
-
-    let sql = format!(
-        "SELECT pc.id, pc.type_piece, pc.numero, pc.statut,
-                pc.date_piece, pc.date_echeance, pc.remise_globale, pc.note,
-                c.id as tiers_id, c.nom as tiers_nom, c.code as tiers_code,
-                CAST(COALESCE(
-                  (SELECT SUM(lp.montant_ht)
-                   FROM ligne_piece lp WHERE lp.piece_id = pc.id), 0
-                ) AS INTEGER) as total_ht,
-                CAST(COALESCE(
-                  (SELECT SUM(lp.montant_tva)
-                   FROM ligne_piece lp WHERE lp.piece_id = pc.id), 0
-                ) AS INTEGER) as total_tva,
-                -- Encaisse : via la vente liee (client) ou via les
-                -- paiements imputes a la piece (fournisseur).
-                CAST(COALESCE(
-                  (SELECT SUM(pa.montant) FROM paiement pa
-                   JOIN vente ve ON ve.id = pa.vente_id
-                   WHERE ve.piece_id = pc.id)
-                  , 0) + COALESCE(
-                  (SELECT SUM(pf.montant) FROM paiement_fournisseur pf
-                   WHERE pf.piece_id = pc.id)
-                  , 0) AS INTEGER) as total_paye,
-                u.nom as auteur_nom,
-                pc.piece_origine_id,
-                -- Un AVC ne recoit jamais de paiement : son « reste »
-                -- est le credit encore ouvert, pas un impaye (bug #8).
-                CAST(COALESCE(
-                  (SELECT SUM(av.montant) FROM avoir av
-                   WHERE av.piece_id = pc.id AND av.statut = 'ouvert')
-                  , 0) AS INTEGER) as credit_ouvert,
-                -- Axe livraison, independant du paiement : c'est lui qui
-                -- rend representable le cas « paye non livre ».
-                COALESCE((SELECT SUM(lp.quantite_livree)
-                          FROM ligne_piece lp WHERE lp.piece_id = pc.id), 0),
-                COALESCE((SELECT SUM(lp.quantite)
-                          FROM ligne_piece lp WHERE lp.piece_id = pc.id), 0),
-                -- 19 : la reference du tiers (le numero du fournisseur sur
-                -- SA facture). Ajoutee EN DERNIER : les indices 0..18 que
-                -- les quatre lectures attendent ne bougent pas.
-                pc.reference,
-                -- 20 : la vente derriere la piece est-elle irrecouvrable ?
-                -- Un entier, pas un booleen : PostgreSQL rend un bool sur
-                -- EXISTS nu, SQLite un entier — CASE met les deux d'accord.
-                CASE WHEN EXISTS (SELECT 1 FROM vente v WHERE v.piece_id = pc.id AND v.statut = 'irrecouvrable') THEN 1 ELSE 0 END,
-                -- 21..24 : les retours (coeur::pieces::etat_retour) et
-                -- la dette qu'ils ont eteinte.
-                {}
-         FROM piece_commerciale pc
-         JOIN client c ON c.id = pc.tiers_id
-         LEFT JOIN utilisateur u ON u.id = pc.auteur_id
-         WHERE {}
-         ORDER BY pc.date_piece DESC, pc.cree_le DESC",
-        RETOURS_SQL, where_clause
-    );
-
-    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-
-    let remisees = lignes_remisees(conn, "client")?;
-    let rows: Vec<serde_json::Value> = stmt.query_map(rusqlite::params_from_iter(valeurs.iter()), |row| {
-        let total_ht: i64 = row.get(11)?;
-        let total_paye: i64 = row.get(13)?;
-        let remise_g: f64 = row.get(6).unwrap_or(0.0);
-        let TotauxListe { net: total_net, tva: total_tva, remise: remise_mt, ttc: total_ttc_calc } = totaux_de_liste(
-            total_ht, row.get(12)?, remisees.get(&row.get::<_, String>(0)?), remise_g, row.get(23).unwrap_or(0));
-        let type_piece: String = row.get(1)?;
-        // Le reste d'un AVC est le credit non consomme. `total_paye`
-        // y vaut zero pour toujours : ni `paiement` (aucune vente liee)
-        // ni `paiement_fournisseur` ne s'imputent a un avoir client.
-        let reste = if type_piece == "avoir_client" {
-            row.get::<_, i64>(16).unwrap_or(0)
-        } else {
-            crate::coeur::calcul::reste_exigible(total_ttc_calc, total_paye)
-        };
-        Ok(serde_json::json!({
-            "id":               row.get::<_,String>(0)?,
-            "type_piece":       type_piece.clone(),
-            "numero":           row.get::<_,String>(2)?,
-            "statut":           row.get::<_,String>(3)?,
-            "date_piece":       row.get::<_,String>(4)?,
-            "date_echeance":    row.get::<_,Option<String>>(5)?,
-            "remise_globale":   remise_g,
-            "note":             row.get::<_,Option<String>>(7)?,
-            "tiers_id":         row.get::<_,String>(8)?,
-            "tiers_nom":        row.get::<_,String>(9)?,
-            "tiers_code":       row.get::<_,String>(10)?,
-            "total_ht":         total_ht,
-            "total_tva":        total_tva,
-            "remise_montant":   remise_mt,
-            "total_net":        total_net,
-            "total_ttc":        total_ttc_calc,
-            "total_paye":       total_paye,
-            "reste":            reste,
-            // Index decales de 1 : total_paye s'est insere en 13.
-            "auteur_nom":       row.get::<_,Option<String>>(14)?,
-            "piece_origine_id": row.get::<_,Option<String>>(15)?,
-            // 16 = credit_ouvert, deja lu plus haut pour les AVC.
-            "etat_livraison":   crate::livraisons::etat(
-                                  row.get::<_,f64>(17).unwrap_or(0.0),
-                                  row.get::<_,f64>(18).unwrap_or(0.0)),
-            "reference":        row.get::<_,Option<String>>(19)?,
-            "irrecouvrable":    row.get::<_,i64>(20).unwrap_or(0) != 0,
-            "retour":           retours_de_liste(
-                                  row.get::<_,i64>(21).unwrap_or(0),
-                                  row.get::<_,i64>(22).unwrap_or(0),
-                                  row.get::<_,i64>(23).unwrap_or(0),
-                                  row.get::<_,i64>(24).unwrap_or(0),
-                                  row.get::<_,i64>(25).unwrap_or(0)),
-            "encaisse":         encaisse_de_liste(total_paye, row.get::<_,i64>(24).unwrap_or(0)),
-        }))
-    }).map_err(|e| e.to_string())?
-    .filter_map(|r| r.ok())
-    .filter(|p| {
-        // Filtre montant post-requête
-        let net = p["total_net"].as_i64().unwrap_or(0);
-        let ok_min = montant_min.map(|m| net >= m).unwrap_or(true);
-        let ok_max = montant_max.map(|m| net <= m).unwrap_or(true);
-        ok_min && ok_max
-    })
-    .collect();
-
-    Ok(rows)
-}
 
 use crate::coeur::pieces::{totaux, LigneDeTotal, TotauxPiece};
 
@@ -272,28 +73,6 @@ fn lignes_de_total(lignes: &[serde_json::Value]) -> Vec<LigneDeTotal> {
 
 type Remisees = std::collections::HashMap<String, Vec<LigneDeTotal>>;
 
-/// Les lignes des pieces qui ont une remise globale, cote fenetre.
-fn lignes_remisees(conn: &rusqlite::Connection, tiers_type: &str) -> Result<Remisees, String> {
-    let mut st = conn
-        .prepare(
-            "SELECT lp.piece_id, lp.montant_ht, lp.montant_tva, lp.taux_tva
-             FROM ligne_piece lp JOIN piece_commerciale pc ON pc.id = lp.piece_id
-             WHERE pc.remise_globale <> 0 AND pc.tiers_type = ?1",
-        )
-        .map_err(|e| e.to_string())?;
-    let mut par_piece = Remisees::new();
-    let lignes = st
-        .query_map(rusqlite::params![tiers_type], |r| {
-            Ok((r.get::<_, String>(0)?, LigneDeTotal { ht: r.get(1)?, tva: r.get(2)?, taux: r.get(3)? }))
-        })
-        .map_err(|e| e.to_string())?;
-    for l in lignes {
-        let (piece, ligne) = l.map_err(|e| e.to_string())?;
-        par_piece.entry(piece).or_default().push(ligne);
-    }
-    Ok(par_piece)
-}
-
 /// Les lignes des pieces du dossier qui ont une remise globale.
 fn lignes_remisees_sur(base: &mut Base, tiers_type: &str) -> Result<Remisees, String> {
     let dossier = base.dossier().to_string();
@@ -314,94 +93,8 @@ fn lignes_remisees_sur(base: &mut Base, tiers_type: &str) -> Result<Remisees, St
 }
 
 // =====================================================================
-//  Lire pièces d'un client spécifique (fiche client)
-// =====================================================================
-
-pub fn lire_pieces_client(
-    conn: &rusqlite::Connection,
-    client_id: String,
-    type_filtre: Option<String>,
-) -> Result<Vec<serde_json::Value>, String> {
-    lire_toutes_pieces_client(
-        conn, type_filtre, None, None,
-        None, None, None, None, None, None,
-        Some(client_id),
-    )
-}
-
-// =====================================================================
-//  Lire les lignes d'une pièce
-// =====================================================================
-
-pub fn lire_lignes_piece(
-    conn: &rusqlite::Connection,
-    piece_id: String,
-) -> Result<Vec<serde_json::Value>, String> {
-    // `tiers_type` sur chaque ligne (lot C.7) : c'est ce qui permet au
-    // serveur de masquer les prix d'une piece FOURNISSEUR a qui n'a pas
-    // le droit de les lire (`coeur::lecture`), sans toucher a ceux d'une
-    // piece client.
-    let mut stmt = conn.prepare(
-        "SELECT lp.id, lp.article_id, a.nom,
-                lp.unite_vente_id, uv.libelle, uv.facteur,
-                lp.quantite, lp.prix_unitaire,
-                lp.remise_pct, lp.remise_montant,
-                lp.taux_tva, lp.montant_tva, lp.montant_ht,
-                pc.tiers_type
-         FROM ligne_piece lp
-         JOIN piece_commerciale pc ON pc.id = lp.piece_id
-         JOIN article a ON a.id = lp.article_id
-         JOIN unite_vente uv ON uv.id = lp.unite_vente_id
-         WHERE lp.piece_id = ?1 ORDER BY lp.cree_le"
-    ).map_err(|e| e.to_string())?;
-
-    let x = stmt.query_map(rusqlite::params![piece_id], |row| {
-        Ok(serde_json::json!({
-            "id":             row.get::<_,String>(0)?,
-            "article_id":     row.get::<_,String>(1)?,
-            "article_nom":    row.get::<_,String>(2)?,
-            "unite_vente_id":       row.get::<_,String>(3)?,
-            "unite_libelle":  row.get::<_,String>(4)?,
-            "facteur":        row.get::<_,f64>(5)?,
-            "quantite":       row.get::<_,f64>(6)?,
-            "prix_unitaire":  row.get::<_,i64>(7)?,
-            "remise_pct":     row.get::<_,f64>(8)?,
-            "remise_montant": row.get::<_,i64>(9)?,
-            "taux_tva":       row.get::<_,f64>(10)?,
-            "montant_tva":    row.get::<_,i64>(11)?,
-            "montant_ht":     row.get::<_,i64>(12)?,
-            "tiers_type":     row.get::<_,String>(13)?,
-        }))
-    }).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
-    Ok(x)
-}
-
-// =====================================================================
 //  Créer une pièce
 // =====================================================================
-
-/// Depot a inscrire sur une piece : celui demande, sinon le defaut.
-///
-/// Une piece SANS depot fait retomber `valider_facture` sur le depot
-/// par defaut : une facture etablie a Djelibougou sortait la
-/// marchandise du magasin central. Toute piece porte donc desormais
-/// son depot des sa creation.
-pub fn depot_de_piece(
-    conn: &rusqlite::Connection,
-    demande: Option<String>,
-) -> Option<String> {
-    if let Some(d) = demande.filter(|d| !d.is_empty()) {
-        let existe: Option<String> = conn.query_row(
-            "SELECT id FROM depot WHERE id = ?1 AND actif = 1",
-            rusqlite::params![d], |r| r.get(0),
-        ).ok();
-        if existe.is_some() { return existe; }
-    }
-    conn.query_row(
-        "SELECT id FROM depot WHERE est_defaut = 1 AND actif = 1 LIMIT 1",
-        [], |r| r.get(0),
-    ).ok()
-}
 
 #[derive(serde::Deserialize)]
 pub struct LignePieceInput {
@@ -434,168 +127,38 @@ fn verifier_lignes_piece(lignes: &[LignePieceInput]) -> Result<(), String> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn creer_piece(
-    conn: &rusqlite::Connection,
-    client_id: String,
-    type_piece: String,
-    lignes: Vec<LignePieceInput>,
-    remise_globale: Option<f64>,
-    date_echeance: Option<String>,
-    note: Option<String>,
-    piece_origine_id: Option<String>,
-    // Depot ou la piece est etablie. Absent -> depot par defaut.
-    depot_id: Option<String>,
-    date_piece: Option<String>,
-) -> Result<serde_json::Value, String> {
-    creer_piece_sur(
-        &conn, client_id, type_piece, lignes, remise_globale, date_echeance, note, piece_origine_id, depot_id, date_piece,
-    )
-}
-
-/// Logique de `creer_piece`, sur une connexion quelconque.
-///
-/// Separee de la commande pour etre jouable sur une base de test :
-/// les scenarios de `tests_multi_depot` verifient ce que le SQL fait
-/// reellement a la base, ce qu'aucun test de formule ne montre.
-#[allow(clippy::too_many_arguments)]
-pub fn creer_piece_sur(
-    conn: &rusqlite::Connection,
-    client_id: String,
-    type_piece: String,
-    lignes: Vec<LignePieceInput>,
-    remise_globale: Option<f64>,
-    date_echeance: Option<String>,
-    note: Option<String>,
-    piece_origine_id: Option<String>,
-    depot_id: Option<String>,
-    date_piece: Option<String>,
-) -> Result<serde_json::Value, String> {
-    verifier_lignes_piece(&lignes)?;
-    verifier_tva_piece(crate::assistant::tva_boutique(conn), &type_piece, &lignes)?;
-    let auteur = crate::argent::id_utilisateur_courant_pub(&conn);
-    let depot = depot_de_piece(&conn, depot_id);
-    let now = maintenant_iso();
-    let (date_piece, _) = crate::argent::date_de_la_piece(&now, date_piece.as_deref())?;
-    let piece_id = uuid::Uuid::new_v4().to_string();
-    let numero = reserver_numero(&conn, &type_piece)?;
-    let remise_g = remise_globale.unwrap_or(0.0);
-
-    // Statut initial selon le type
-    let statut = match type_piece.as_str() {
-        "devis" | "proforma"   => "brouillon",
-        "commande_client"      => "brouillon",
-        // Un BL cree a la main se PREPARE : rien ne sort tant qu'il
-        // n'est pas emis (coeur::pieces::constate_le_stock).
-        "bon_livraison"        => "brouillon",
-        "facture"              => "brouillon", // toujours brouillon
-        "avoir_client"         => "emis",
-        _                      => "brouillon",
-    };
-
-    conn.execute(
-        "INSERT INTO piece_commerciale
-         (id, type_piece, numero, statut, tiers_type, tiers_id, depot_id,
-          piece_origine_id, auteur_id, date_piece, date_echeance,
-          remise_globale, note, cree_le, modifie_le, origine)
-         VALUES (?1,?2,?3,?4,'client',?5,?14,?6,?7,?8,?9,?10,?11,?12,?13,'app')",
-        rusqlite::params![
-            piece_id, type_piece, numero, statut,
-            client_id, piece_origine_id, auteur,
-            date_piece, date_echeance, remise_g, note, now, now, depot
-        ],
-    ).map_err(|e| e.to_string())?;
-
-    inserer_lignes(&conn, &piece_id, &lignes, &now)?;
-
-    // Un AVC cree a la main est un GESTE COMMERCIAL : remise accordee
-    // apres coup, erreur de facturation, dedommagement. Aucune
-    // marchandise n'est rendue, donc aucun retour ne passe par ici —
-    // c'etait pourtant le seul chemin qui creait du credit.
-    //
-    // Sans ces lignes, le client repartait avec un document de
-    // 50 000 F et rien a depenser : la piece existait, le credit non.
-    if type_piece == "avoir_client" {
-        let montant: i64 = conn.query_row(
-            "SELECT CAST(COALESCE(SUM(montant_ht + montant_tva), 0) AS INTEGER)
-             FROM ligne_piece WHERE piece_id = ?1",
-            rusqlite::params![piece_id], |r| r.get(0),
-        ).unwrap_or(0);
-
-        if montant > 0 {
-            conn.execute(
-                "INSERT INTO avoir
-                 (id, client_id, piece_id, montant, statut, cree_le, origine)
-                 VALUES (?1, ?2, ?3, ?4, 'ouvert', ?5, 'geste_commercial')",
-                rusqlite::params![
-                    uuid::Uuid::new_v4().to_string(), client_id, piece_id,
-                    montant, now
-                ],
-            ).map_err(|e| e.to_string())?;
-        }
-    }
-
-    Ok(serde_json::json!({
-        "id": piece_id, "numero": numero, "statut": statut,
-    }))
-}
-
-pub fn inserer_lignes(
-    conn: &rusqlite::Connection,
-    piece_id: &str,
-    lignes: &[LignePieceInput],
-    now: &str,
-) -> Result<(), String> {
-    for ligne in lignes {
-        let montant_brut = (ligne.prix_unitaire as f64 * ligne.quantite).round() as i64;
-        let remise_mt = (montant_brut as f64 * ligne.remise_pct / 100.0).round() as i64;
-        let montant_ht = montant_brut - remise_mt;
-        let montant_tva = (montant_ht as f64 * ligne.taux_tva).round() as i64;
-
-        conn.execute(
-            "INSERT INTO ligne_piece
-             (id, piece_id, article_id, unite_vente_id, quantite,
-              prix_unitaire, remise_pct, remise_montant,
-              taux_tva, montant_tva, montant_ht, cree_le)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-            rusqlite::params![
-                uuid::Uuid::new_v4().to_string(),
-                piece_id, ligne.article_id, ligne.unite_vente_id,
-                ligne.quantite, ligne.prix_unitaire,
-                ligne.remise_pct, remise_mt,
-                ligne.taux_tva, montant_tva, montant_ht, now
-            ],
-        ).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
 // =====================================================================
 //  Convertir une pièce → pièce suivante (1 seul transfert autorisé)
 // =====================================================================
 
-/// Numéro d'une pièce déjà issue de `piece_id`, s'il en existe une.
+/// La reference du TIERS sur une piece : le numero que le fournisseur
+/// porte sur sa propre facture.
 ///
-/// C'est le second verrou anti-doublon (voir `coeur::pieces::peut_transferer`) :
-/// il regarde ce qui existe réellement en base, pas seulement le statut
-/// que la source porte.
+/// Notre `numero` est a nous — il ne dit rien au fournisseur quand on
+/// l'appelle pour contester une ligne. La reference se pose a tout
+/// moment, y compris apres validation : le papier arrive souvent apres
+/// la marchandise.
 ///
-/// Deux exclusions volontaires :
-///   - les pièces annulées : une facture annulée doit laisser sa commande
-///     refacturable, sinon une erreur de saisie condamne la commande ;
-///   - les avoirs : un AVC/AVF pointe sur la pièce qu'il corrige, ce n'est
-///     pas un transfert. Les compter bloquerait une pièce sur sa propre
-///     correction.
-pub fn descendant_actif(conn: &rusqlite::Connection, piece_id: &str) -> Option<String> {
-    conn.query_row(
-        "SELECT numero FROM piece_commerciale
-         WHERE piece_origine_id = ?1
-           AND statut <> 'annule'
-           AND type_piece NOT IN ('avoir_client','avoir_fournisseur')
-         ORDER BY cree_le LIMIT 1",
-        rusqlite::params![piece_id],
-        |r| r.get::<_, String>(0),
-    ).ok()
+/// Vide = on retire la reference. On n'ecrit pas une chaine vide, qui
+/// se lirait comme « une reference existe, elle est vide ».
+pub fn definir_reference_piece_sur_base(
+    base: &mut crate::base::Base,
+    piece_id: String,
+    reference: Option<String>,
+) -> Result<(), String> {
+    let valeur = reference.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
+    let dossier = base.dossier().to_string();
+    let n = base
+        .executer(
+            "UPDATE piece_commerciale SET reference = CAST(?1 AS TEXT), modifie_le = ?2
+             WHERE id = ?3 AND dossier_id = ?4",
+            &crate::parametres![valeur, maintenant_iso(), piece_id, dossier],
+        )
+        .map_err(|e| e.0)?;
+    if n == 0 {
+        return Err("Pièce introuvable".to_string());
+    }
+    Ok(())
 }
 
 /// Le stock de cette piece est-il confie a un bon en amont ?
@@ -617,88 +180,6 @@ pub fn descendant_actif(conn: &rusqlite::Connection, piece_id: &str) -> Option<S
 /// On remonte `piece_origine_id`, avec un plafond : une base modifiee a
 /// la main pourrait contenir un cycle, et une boucle infinie ici
 /// bloquerait la caisse.
-pub fn stock_confie_a_un_bon(conn: &rusqlite::Connection, piece_id: &str) -> bool {
-    const BONS: [&str; 2] = ["bon_livraison", "bon_reception"];
-    let mut courant = piece_id.to_string();
-    for _ in 0..8 {
-        let parent: Option<(String, String)> = conn
-            .query_row(
-                "SELECT p.id, p.type_piece
-                 FROM piece_commerciale c
-                 JOIN piece_commerciale p ON p.id = c.piece_origine_id
-                 WHERE c.id = ?1",
-                rusqlite::params![courant],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .ok();
-        match parent {
-            Some((id, type_parent)) => {
-                if BONS.contains(&type_parent.as_str()) {
-                    return true;
-                }
-                courant = id;
-            }
-            None => return false,
-        }
-    }
-    false
-}
-
-/// Meme regle que `stock_confie_a_un_bon`, sur l'un ou l'autre moteur.
-///
-/// Pour `valider_facture_sur_base`. `piece_commerciale` est cloisonnee :
-/// le filtre de dossier compte ici comme ailleurs — remonter la chaine
-/// des pieces d'une autre societe rendrait un verdict sur des pieces
-/// qui n'existent pas pour ce dossier.
-/// La reference du TIERS sur une piece : le numero que le fournisseur
-/// porte sur sa propre facture.
-///
-/// Notre `numero` est a nous — il ne dit rien au fournisseur quand on
-/// l'appelle pour contester une ligne. La reference se pose a tout
-/// moment, y compris apres validation : le papier arrive souvent apres
-/// la marchandise.
-///
-/// Vide = on retire la reference. On n'ecrit pas une chaine vide, qui
-/// se lirait comme « une reference existe, elle est vide ».
-pub fn definir_reference_piece(
-    conn: &rusqlite::Connection,
-    piece_id: String,
-    reference: Option<String>,
-) -> Result<(), String> {
-    let valeur = reference.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
-    let n = conn
-        .execute(
-            "UPDATE piece_commerciale SET reference = ?1, modifie_le = ?2 WHERE id = ?3",
-            rusqlite::params![valeur, maintenant_iso(), piece_id],
-        )
-        .map_err(|e| e.to_string())?;
-    if n == 0 {
-        return Err("Pièce introuvable".to_string());
-    }
-    Ok(())
-}
-
-/// Meme geste, sur `Base`.
-pub fn definir_reference_piece_sur_base(
-    base: &mut crate::base::Base,
-    piece_id: String,
-    reference: Option<String>,
-) -> Result<(), String> {
-    let valeur = reference.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
-    let dossier = base.dossier().to_string();
-    let n = base
-        .executer(
-            "UPDATE piece_commerciale SET reference = CAST(?1 AS TEXT), modifie_le = ?2
-             WHERE id = ?3 AND dossier_id = ?4",
-            &crate::parametres![valeur, maintenant_iso(), piece_id, dossier],
-        )
-        .map_err(|e| e.0)?;
-    if n == 0 {
-        return Err("Pièce introuvable".to_string());
-    }
-    Ok(())
-}
-
 pub fn stock_confie_a_un_bon_sur(base: &mut impl crate::base::Acces, dossier: &str, piece_id: &str) -> bool {
     const BONS: [&str; 2] = ["bon_livraison", "bon_reception"];
     let mut courant = piece_id.to_string();
@@ -727,429 +208,6 @@ pub fn stock_confie_a_un_bon_sur(base: &mut impl crate::base::Acces, dossier: &s
     false
 }
 
-pub fn convertir_piece(
-    conn: &rusqlite::Connection,
-    piece_id: String,
-    nouveau_type: String,
-) -> Result<serde_json::Value, String> {
-
-    // Vérifier la pièce source
-    let (client_id, type_src, statut_src, remise_g, date_ech, note, depot_src):
-        (String, String, String, f64, Option<String>, Option<String>, Option<String>) =
-        conn.query_row(
-            "SELECT tiers_id, type_piece, statut, remise_globale, date_echeance,
-                    note, depot_id
-             FROM piece_commerciale WHERE id = ?1",
-            rusqlite::params![piece_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?,
-                    r.get(5)?, r.get(6)?)),
-        ).map_err(|_| "Pièce introuvable".to_string())?;
-
-    // Le depot suit la chaine : un devis etabli a Djelibougou donne une
-    // facture de Djelibougou, qui sortira le stock de la-bas.
-    let depot = depot_de_piece(&conn, depot_src);
-
-    // Un seul transfert par pièce — statut ET descendant réel.
-    let deja = descendant_actif(&conn, &piece_id);
-    crate::coeur::pieces::peut_transferer(&statut_src, deja.as_deref())?;
-    crate::coeur::pieces::peut_transferer_un_bon(&type_src, &statut_src)?;
-
-    // Transitions autorisées
-    let ok = match (type_src.as_str(), nouveau_type.as_str()) {
-        ("devis",           "commande_client") => true,
-        ("proforma",        "commande_client") => true,
-        ("devis",           "facture")         => true, // raccourci direct
-        ("proforma",        "facture")         => true,
-        ("commande_client", "bon_livraison")   => true,
-        ("commande_client", "facture")         => true,
-        ("bon_livraison",   "facture")         => true,
-
-        // Cote fournisseur, le miroir exact du cote client :
-        //   BCF -> BRF          comme devis -> commande, paperasse pure ;
-        //   BRF -> FAF          comme BL -> facture, et la FAF nait en
-        //                       BROUILLON.
-        //
-        // BRF -> FAF etait refusee jusqu'ici, et pour une bonne raison :
-        // une conversion generique creait une facture sans dette ni
-        // decaissement — dette fantome, risque de payer deux fois au
-        // reglement. Ce n'est plus le cas : la FAF nait en brouillon et
-        // ne produit ses effets qu'a `achats::valider_facture_fournisseur`,
-        // exactement comme une facture client a `valider_facture`.
-        ("bon_commande_fournisseur", "bon_reception")     => true,
-        ("bon_reception",            "facture_fournisseur") => true,
-
-        _ => false,
-    };
-
-    if !ok {
-        return Err(format!(
-            "Conversion {} → {} non autorisée", type_src, nouveau_type
-        ));
-    }
-
-    // Lire les lignes source
-    let lignes = lire_lignes_raw(&conn, &piece_id)?;
-
-    let now = maintenant_iso();
-    let auteur = crate::argent::id_utilisateur_courant_pub(&conn);
-
-    // Archiver la pièce source → statut 'transfere'
-    conn.execute(
-        "UPDATE piece_commerciale SET statut = 'transfere', modifie_le = ?1
-         WHERE id = ?2",
-        rusqlite::params![now, piece_id],
-    ).map_err(|e| e.to_string())?;
-
-    // Créer la nouvelle pièce
-    let nouvelle_id = uuid::Uuid::new_v4().to_string();
-    let numero = reserver_numero(&conn, &nouveau_type)?;
-
-    // La facture est toujours créée en brouillon
-    let statut_nouveau = match nouveau_type.as_str() {
-        "commande_client" => "brouillon",
-        "bon_livraison"   => "emis",
-        "facture"         => "brouillon", // jamais validee automatiquement
-        "avoir_client"    => "emis",
-        // BRF : les prix du BCF sont indicatifs, ceux factures par le
-        // fournisseur different presque toujours -> brouillon modifiable
-        // le temps de comparer commande vs recu, avant facturation.
-        "bon_reception"   => "brouillon",
-        // Jamais validee automatiquement, comme la facture client : la
-        // dette et le decaissement demandent un geste explicite.
-        "facture_fournisseur" => "brouillon",
-        "avoir_fournisseur"   => "emis",
-        _                 => "brouillon",
-    };
-
-    conn.execute(
-        "INSERT INTO piece_commerciale
-         (id, type_piece, numero, statut, tiers_type, tiers_id, depot_id,
-          piece_origine_id, auteur_id, date_piece, date_echeance,
-          remise_globale, note, cree_le, modifie_le, origine)
-         VALUES (?1,?2,?3,?4,
-         CASE WHEN ?2 IN ('bon_commande_fournisseur','bon_reception',
-                          'facture_fournisseur','avoir_fournisseur')
-              THEN 'fournisseur' ELSE 'client' END,
-         ?5,?14,?6,?7,?8,?9,?10,?11,?12,?13,'app')",
-        rusqlite::params![
-            nouvelle_id, nouveau_type, numero, statut_nouveau,
-            client_id, piece_id, auteur,
-            now, date_ech, remise_g, note, now, now, depot
-        ],
-    ).map_err(|e| e.to_string())?;
-
-    inserer_lignes_raw(&conn, &nouvelle_id, &lignes, &now)?;
-    recopier_colonnes(&conn, &piece_id, &nouvelle_id)?;
-
-    // Emettre un BL, c'est constater que la marchandise part : il nait
-    // donc entierement livre. Sans cela, creer un bon de livraison par
-    // ce chemin laissait la piece a « rien de livre », alors que
-    // l'action combinee (commande -> BL + facture) la marquait —  deux
-    // gestes voisins, deux resultats differents.
-    //
-    // Depuis que le bon deplace le stock, ce raccourci doit passer par
-    // le MEME chemin que la saisie ligne a ligne : sinon le bon se dit
-    // livre sans que rien ne sorte du magasin.
-    if nouveau_type == "bon_livraison" {
-        crate::livraisons::marquer_entierement_livre(&conn, &nouvelle_id)?;
-    }
-
-    // Facture issue d'un BL : elle herite de l'etat livre, sinon on
-    // facturerait une marchandise deja partie en affichant « rien de
-    // livre ». Report en bloc, et seulement si le BL source est
-    // entierement livre — c'est son cas normal. S'il a ete ramene a du
-    // partiel a la main, la facture nait a zero et se corrige au meme
-    // endroit, plutot que d'inventer un appariement ligne a ligne que
-    // l'ordre de lecture ne garantit pas.
-    if nouveau_type == "facture" && type_src == "bon_livraison" {
-        let (livree, commandee): (f64, f64) = conn.query_row(
-            "SELECT COALESCE(SUM(quantite_livree), 0), COALESCE(SUM(quantite), 0)
-             FROM ligne_piece WHERE piece_id = ?1",
-            rusqlite::params![piece_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        ).unwrap_or((0.0, 0.0));
-
-        if crate::livraisons::etat(livree, commandee) == "livre" {
-            conn.execute(
-                "UPDATE ligne_piece SET quantite_livree = quantite WHERE piece_id = ?1",
-                rusqlite::params![nouvelle_id],
-            ).ok();
-        }
-    }
-
-    // Journaliser
-    conn.execute(
-        "INSERT INTO journal
-         (id, type_evenement, entite_type, entite_id, auteur_id,
-          nouveau_valeur, origine, date_evenement)
-         VALUES (?1,'piece_convertie','piece_commerciale',?2,?3,?4,'app',?5)",
-        rusqlite::params![
-            uuid::Uuid::new_v4().to_string(),
-            nouvelle_id, auteur,
-            format!(r#"{{"source":"{}","destination":"{}","numero":"{}"}}"#,
-                piece_id, nouvelle_id, numero),
-            now
-        ],
-    ).ok();
-
-    Ok(serde_json::json!({
-        "id":         nouvelle_id,
-        "numero":     numero,
-        "statut":     statut_nouveau,
-        "type_piece": nouveau_type,
-    }))
-}
-
-// =====================================================================
-//  Commande → bon de livraison ET facture, en une fois
-// =====================================================================
-
-/// Produit les DEUX documents d'un coup depuis une commande client.
-///
-/// C'est le cas courant : la marchandise part avec sa facture. En
-/// passant par `convertir_piece`, il fallait choisir — la commande
-/// bascule en 'transfere' au premier transfert, donc l'autre document
-/// devenait inatteignable.
-///
-/// La chaîne est conservée : commande → BL → facture. Chaque pièce
-/// pointe sur celle dont elle découle, ce qui permet de remonter de la
-/// facture jusqu'à la commande d'origine.
-///
-/// Aucun effet sur le stock ni sur la caisse : le BL est un document,
-/// et la facture ne produit ses effets qu'à `valider_facture`.
-pub fn convertir_commande_en_livraison_et_facture(
-    conn: &mut rusqlite::Connection,
-    piece_id: String,
-) -> Result<serde_json::Value, String> {
-
-    let (client_id, type_src, statut_src, remise_g, date_ech, note, depot_src):
-        (String, String, String, f64, Option<String>, Option<String>, Option<String>) =
-        conn.query_row(
-            "SELECT tiers_id, type_piece, statut, remise_globale, date_echeance,
-                    note, depot_id
-             FROM piece_commerciale WHERE id = ?1",
-            rusqlite::params![piece_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?,
-                    r.get(5)?, r.get(6)?)),
-        ).map_err(|_| "Pièce introuvable".to_string())?;
-
-    // BL et facture heritent du depot de la commande.
-    let depot = depot_de_piece(&conn, depot_src);
-
-    if type_src != "commande_client" {
-        return Err(
-            "Seule une commande client produit un bon de livraison et une \
-             facture ensemble.".to_string()
-        );
-    }
-    let deja = descendant_actif(&conn, &piece_id);
-    crate::coeur::pieces::peut_transferer(&statut_src, deja.as_deref())?;
-
-    let lignes = lire_lignes_raw(&conn, &piece_id)?;
-    if lignes.is_empty() {
-        return Err("Cette commande n'a aucune ligne".to_string());
-    }
-
-    let now = maintenant_iso();
-    let auteur = crate::argent::id_utilisateur_courant_pub(&conn);
-
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
-
-    // Reserve DANS la transaction : si l'enregistrement echoue plus
-    // bas, le retour arriere annule aussi l'increment, et la serie
-    // n'a pas de trou.
-    // Deux series distinctes, BL et FAC : elles ne se marchent pas
-    // dessus, chacune a son compteur.
-    let numero_bl = reserver_numero(&tx, "bon_livraison")?;
-    let numero_fac = reserver_numero(&tx, "facture")?;
-
-    let bl_id = uuid::Uuid::new_v4().to_string();
-    let fac_id = uuid::Uuid::new_v4().to_string();
-
-    // ---- 1. Bon de livraison, issu de la commande ----
-    // Il naît 'transfere', pas 'emis' : la facture qui le suit est créée
-    // dans la même transaction, donc ce BL a déjà donné tout ce qu'il
-    // avait à donner. Le laisser 'emis' le rendait refacturable — un
-    // second « → Facture » sur ce BL facturait la marchandise deux fois.
-    // Ni l'impression ni la saisie des quantités livrées n'en dépendent.
-    tx.execute(
-        "INSERT INTO piece_commerciale
-         (id, type_piece, numero, statut, tiers_type, tiers_id, depot_id,
-          piece_origine_id, auteur_id, date_piece, date_echeance,
-          remise_globale, note, cree_le, modifie_le, origine)
-         VALUES (?1,'bon_livraison',?2,'transfere','client',?3,?12,?4,?5,?6,?7,?8,?9,?10,?11,'app')",
-        rusqlite::params![
-            bl_id, numero_bl, client_id, piece_id, auteur,
-            now, date_ech, remise_g, note, now, now, depot
-        ],
-    ).map_err(|e| e.to_string())?;
-    inserer_lignes_raw(&tx, &bl_id, &lignes, &now)?;
-    recopier_colonnes(&tx, &piece_id, &bl_id)?;
-
-    // ---- 2. Facture, issue du BL ----
-    // Brouillon : elle ne produit ses effets qu'à `valider_facture`, où
-    // le mode de règlement est choisi. La créer validée court-circuiterait
-    // le stock et la caisse.
-    tx.execute(
-        "INSERT INTO piece_commerciale
-         (id, type_piece, numero, statut, tiers_type, tiers_id, depot_id,
-          piece_origine_id, auteur_id, date_piece, date_echeance,
-          remise_globale, note, cree_le, modifie_le, origine)
-         VALUES (?1,'facture',?2,'brouillon','client',?3,?12,?4,?5,?6,?7,?8,?9,?10,?11,'app')",
-        rusqlite::params![
-            fac_id, numero_fac, client_id, bl_id, auteur,
-            now, date_ech, remise_g, note, now, now, depot
-        ],
-    ).map_err(|e| e.to_string())?;
-    inserer_lignes_raw(&tx, &fac_id, &lignes, &now)?;
-    recopier_colonnes(&tx, &piece_id, &fac_id)?;
-
-    // ---- 3. Axe livraison ----
-    // Emettre un BL, c'est declarer que la marchandise part. La facture
-    // nait donc entierement livree, sinon elle s'afficherait « rien de
-    // livre » alors qu'un bon de livraison vient d'etre imprime pour
-    // elle. Reste corrigeable a la main (ModalLivraison) si le depart
-    // se fait en plusieurs fois.
-    //
-    // Meme chemin que la saisie ligne a ligne : c'est lui qui sort la
-    // marchandise du magasin pour le BL. La facture, elle, ne fait
-    // qu'heriter de l'etat — elle ne constate aucun mouvement, donc
-    // `marquer_entierement_livre` n'ecrit rien pour elle.
-    for id in [&bl_id, &fac_id] {
-        crate::livraisons::marquer_entierement_livre(&tx, id)?;
-    }
-
-    // ---- 4. Fermer la commande ----
-    tx.execute(
-        "UPDATE piece_commerciale SET statut = 'transfere', modifie_le = ?1
-         WHERE id = ?2",
-        rusqlite::params![now, piece_id],
-    ).map_err(|e| e.to_string())?;
-
-    tx.execute(
-        "INSERT INTO journal
-         (id, type_evenement, entite_type, entite_id, auteur_id,
-          nouveau_valeur, origine, date_evenement)
-         VALUES (?1,'commande_livree_facturee','piece_commerciale',?2,?3,?4,'app',?5)",
-        rusqlite::params![
-            uuid::Uuid::new_v4().to_string(), piece_id, auteur,
-            format!(r#"{{"bon_livraison":"{}","facture":"{}"}}"#,
-                numero_bl, numero_fac),
-            now
-        ],
-    ).ok();
-
-    tx.commit().map_err(|e| e.to_string())?;
-
-    Ok(serde_json::json!({
-        "bon_livraison": { "id": bl_id,  "numero": numero_bl },
-        "facture":       { "id": fac_id, "numero": numero_fac },
-    }))
-}
-
-// Helpers lignes raw pour la conversion
-
-/// D58 : une piece nee d'une autre (conversion, duplicata, avoir
-/// d'annulation) garde les colonnes de sa source — NULL reste NULL, elle
-/// suit alors son genre. Recopie seulement : tous les genres a lignes
-/// ont le meme catalogue.
-fn recopier_colonnes(conn: &rusqlite::Connection, source: &str, cible: &str) -> Result<(), String> {
-    conn.execute(
-        "UPDATE piece_commerciale
-         SET colonnes = (SELECT colonnes FROM piece_commerciale WHERE id = ?1)
-         WHERE id = ?2",
-        rusqlite::params![source, cible],
-    )
-    .map(|_| ())
-    .map_err(|e| e.to_string())
-}
-
-pub fn inserer_lignes_raw(
-    conn: &rusqlite::Connection,
-    piece_id: &str,
-    lignes: &[(String, String, f64, i64, f64, f64)],
-    now: &str,
-) -> Result<(), String> {
-    for (art_id, uv_id, qte, prix, remise_pct, taux_tva) in lignes {
-        let montant_brut = (*prix as f64 * qte).round() as i64;
-        let remise_mt = (montant_brut as f64 * remise_pct / 100.0).round() as i64;
-        let montant_ht = montant_brut - remise_mt;
-        let montant_tva = (montant_ht as f64 * taux_tva).round() as i64;
-
-        conn.execute(
-            "INSERT INTO ligne_piece
-             (id, piece_id, article_id, unite_vente_id, quantite,
-              prix_unitaire, remise_pct, remise_montant,
-              taux_tva, montant_tva, montant_ht, cree_le)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-            rusqlite::params![
-                uuid::Uuid::new_v4().to_string(),
-                piece_id, art_id, uv_id, qte, prix,
-                remise_pct, remise_mt, taux_tva, montant_tva, montant_ht, now
-            ],
-        ).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-// =====================================================================
-//  Valider une facture → crée la vente (stock + caisse)
-// =====================================================================
-
-pub fn valider_facture(
-    conn: &mut rusqlite::Connection,
-    piece_id: String,
-    mode_reglement: String,     // comptant | credit
-    mode_paiement: Option<String>, // especes | orange_money | moov_money
-    acompte: Option<i64>,
-    utilisateur_role: Option<String>,
-) -> Result<serde_json::Value, String> {
-    valider_facture_sur(conn, piece_id, mode_reglement,
-                        mode_paiement, acompte, utilisateur_role)
-}
-
-/// Logique de `valider_facture`, sur une connexion quelconque.
-///
-/// Separee de la commande pour etre jouable sur une base de test :
-/// les scenarios de `tests_multi_depot` verifient ce que le SQL fait
-/// reellement a la base, ce qu'aucun test de formule ne montre.
-/// Conserve pour `tests_multi_depot`. Le corps a demenage dans
-/// `noyau::argent`.
-pub(crate) use crate::argent::valider_facture_sur;
-
-// =====================================================================
-//  Changer le statut d'une pièce
-// =====================================================================
-
-pub fn changer_statut_piece(
-    conn: &rusqlite::Connection,
-    piece_id: String,
-    nouveau_statut: String,
-) -> Result<(), String> {
-    let (type_piece, statut): (String, String) = conn
-        .query_row(
-            "SELECT type_piece, statut FROM piece_commerciale WHERE id = ?1",
-            rusqlite::params![piece_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(|_| "Pièce introuvable".to_string())?;
-    // Emettre un bon, c'est constater que la marchandise bouge : il
-    // nait entierement livre, dans la MEME transaction que le statut.
-    let emet_un_bon = crate::coeur::pieces::changement_de_statut(&type_piece, &statut, &nouveau_statut)?;
-
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    tx.execute(
-        "UPDATE piece_commerciale SET statut = ?1, modifie_le = ?2
-         WHERE id = ?3",
-        rusqlite::params![nouveau_statut, maintenant_iso(), piece_id],
-    ).map_err(|e| e.to_string())?;
-    if emet_un_bon {
-        crate::livraisons::marquer_entierement_livre(&tx, &piece_id)?;
-    }
-    tx.commit().map_err(|e| e.to_string())?;
-    Ok(())
-}
-
 // =====================================================================
 //  Données complètes d'une pièce (pour impression)
 // =====================================================================
@@ -1176,1181 +234,30 @@ fn ligne_d_avoir_accorde(montant: i64, note: Option<&str>) -> serde_json::Value 
     })
 }
 
-pub fn lire_donnees_piece(
-    conn: &rusqlite::Connection,
-    piece_id: String,
-) -> Result<serde_json::Value, String> {
-
-    // La pièce peut être côté client OU fournisseur (BCF/BRF/FAF/AVF) —
-    // `JOIN client c ON c.id = pc.tiers_id` renvoyait ZERO ligne pour un
-    // tiers fournisseur (l'id n'existe pas dans `client`), d'où l'erreur
-    // "Query returned no rows" à l'impression de toute pièce fournisseur.
-    // On lit d'abord la pièce seule, puis le tiers dans la bonne table.
-    let (
-        pc_id, type_piece, numero, statut, date_piece, date_echeance,
-        remise_globale, note, tiers_type, tiers_id, auteur_nom,
-    ): (String, String, String, String, String, Option<String>,
-        f64, Option<String>, String, String, Option<String>) = conn.query_row(
-        "SELECT pc.id, pc.type_piece, pc.numero, pc.statut,
-                pc.date_piece, pc.date_echeance, pc.remise_globale, pc.note,
-                pc.tiers_type, pc.tiers_id, u.nom
-         FROM piece_commerciale pc
-         LEFT JOIN utilisateur u ON u.id = pc.auteur_id
-         WHERE pc.id = ?1",
-        rusqlite::params![piece_id],
-        |row| Ok((
-            row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?,
-            row.get(4)?, row.get(5)?, row.get::<_,f64>(6).unwrap_or(0.0),
-            row.get(7)?, row.get(8)?, row.get(9)?, row.get(10)?,
-        )),
-    ).map_err(|_| "Pièce introuvable".to_string())?;
-
-    // Tiers : `client` et `fournisseur` portent tous deux nom/telephone/
-    // adresse/nif — seul `code` n'existe que côté client.
-    let (tiers_nom, tiers_code, tiers_telephone, tiers_adresse, tiers_nif):
-        (String, Option<String>, Option<String>, Option<String>, Option<String>) =
-        if tiers_type == "client" {
-            conn.query_row(
-                // D35 : le nom (et le code, lot D.10) ecrits a l'emission,
-                // s'ils ont ete figes.
-                "SELECT COALESCE((SELECT tiers_nom FROM piece_commerciale WHERE id = ?2), nom),
-                        COALESCE((SELECT tiers_code FROM piece_commerciale WHERE id = ?2), code),
-                        telephone, adresse, nif FROM client WHERE id = ?1",
-                rusqlite::params![tiers_id, piece_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            ).map_err(|_| "Client introuvable".to_string())?
-        } else {
-            conn.query_row(
-                // Lot D.9 : le nom du fournisseur ecrit a l'emission.
-                "SELECT COALESCE((SELECT tiers_nom FROM piece_commerciale WHERE id = ?2), nom),
-                        NULL, telephone, adresse, nif FROM fournisseur WHERE id = ?1",
-                rusqlite::params![tiers_id, piece_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            ).map_err(|_| "Fournisseur introuvable".to_string())?
-        };
-    // Une piece emise a un passant n'imprime ni telephone, ni adresse, ni
-    // NIF : il n'en avait pas laisse (lot D.10 — la fiche a pu etre
-    // promue ou rattachee depuis).
-    let tiers_telephone = crate::passage::coordonnee_a_imprimer(&tiers_nom, tiers_telephone);
-    let tiers_adresse = crate::passage::coordonnee_a_imprimer(&tiers_nom, tiers_adresse);
-    let tiers_nif = crate::passage::coordonnee_a_imprimer(&tiers_nom, tiers_nif);
-
-    // Clés conservées `client_*` pour ne pas casser le générateur HTML
-    // frontend (genererPieceHTML/genererTicketThermique), qui ne
-    // distingue pas encore client/fournisseur dans son template.
-    // La reference du tiers, lue a part : ajouter une 12e colonne au
-    // tuple ci-dessus obligerait a retoucher toutes ses lectures.
-    let reference: Option<String> = conn
-        .query_row(
-            "SELECT reference FROM piece_commerciale WHERE id = ?1",
-            rusqlite::params![piece_id],
-            |r| r.get(0),
-        )
-        .ok()
-        .flatten();
-
-    // D35 : ni « Client de passage » sur le papier, mais le code.
-    let (tiers_nom, tiers_code) = crate::passage::tiers_a_imprimer(tiers_nom, tiers_code);
-    let piece = serde_json::json!({
-        "id":             pc_id,
-        "type_piece":     type_piece,
-        "numero":         numero,
-        "reference":      reference,
-        "statut":         statut,
-        "date_piece":     date_piece,
-        "date_echeance":  date_echeance,
-        "remise_globale": remise_globale,
-        "note":           note,
-        "tiers_type":     tiers_type,
-        "client_id":      tiers_id,
-        "client_nom":     tiers_nom,
-        "client_code":    tiers_code,
-        "client_telephone": tiers_telephone,
-        "client_adresse": tiers_adresse,
-        "client_nif":     tiers_nif,
-        "auteur_nom":     auteur_nom,
-        // D58 : les colonnes gardees avec la piece, ou null (son genre).
-        "colonnes":       crate::coeur::documents::colonnes_gardees(
-            conn.query_row("SELECT colonnes FROM piece_commerciale WHERE id = ?1",
-                rusqlite::params![piece_id], |r| r.get::<_, Option<String>>(0))
-                .ok().flatten().as_deref()),
-    });
-
-    let mut stmt = conn.prepare(
-        "SELECT a.nom, uv.libelle, lp.quantite, lp.prix_unitaire,
-                lp.remise_pct, lp.remise_montant,
-                lp.taux_tva, lp.montant_tva, lp.montant_ht, a.code_barre
-         FROM ligne_piece lp
-         JOIN article a ON a.id = lp.article_id
-         JOIN unite_vente uv ON uv.id = lp.unite_vente_id
-         WHERE lp.piece_id = ?1 ORDER BY lp.cree_le"
-    ).map_err(|e| e.to_string())?;
-
-    let mut lignes: Vec<serde_json::Value> = stmt.query_map(
-        rusqlite::params![piece_id], |row| {
-            let taux_tva: f64 = row.get(6)?;
-            let montant_ht: i64 = row.get(8)?;
-            // Recalculer montant_tva depuis taux si montant_tva = 0
-            let montant_tva_raw: i64 = row.get(7)?;
-            let montant_tva = if montant_tva_raw == 0 && taux_tva > 0.0 {
-                // Filet de securite : TVA ajoutee au HT.
-                (montant_ht as f64 * taux_tva).round() as i64
-            } else {
-                montant_tva_raw
-            };
-            Ok(serde_json::json!({
-                "article_nom":    row.get::<_,String>(0)?,
-                "unite_libelle":  row.get::<_,String>(1)?,
-                "quantite":       row.get::<_,f64>(2)?,
-                "prix_unitaire":  row.get::<_,i64>(3)?,
-                "remise_pct":     row.get::<_,f64>(4)?,
-                "remise_montant": row.get::<_,i64>(5)?,
-                "taux_tva":       taux_tva,
-                "montant_tva":    montant_tva,
-                "montant_ht":     montant_ht,
-                // A-2 : la « référence de l'article » que le réglage du
-                // document peut afficher.
-                "article_reference": row.get::<_,Option<String>>(9)?,
-            }))
-        }
-    ).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
-    if lignes.is_empty() && piece["type_piece"] == "avoir_client" {
-        let montant: i64 = conn
-            .query_row(
-                "SELECT montant FROM avoir WHERE piece_id = ?1",
-                rusqlite::params![piece_id],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-        lignes.push(ligne_d_avoir_accorde(montant, piece["note"].as_str()));
-    }
-
-    // Les totaux du papier, de la liste et de la creance ont UNE
-    // definition : `coeur::pieces::totaux` (I2, H1).
-    let remise_g = piece["remise_globale"].as_f64().unwrap_or(0.0);
-    let t = totaux(&lignes_de_total(&lignes), remise_g);
-    let vendu: i64 = conn.query_row(
-        "SELECT CAST(COALESCE(SUM(lv.prix_pratique * lv.quantite), 0) AS INTEGER)
-         FROM ligne_vente lv JOIN vente v ON v.id = lv.vente_id WHERE v.piece_id = ?1",
-        rusqlite::params![piece_id], |r| r.get(0),
-    ).map_err(|e| e.to_string())?;
-    let total_ttc = total_du(t.ttc(), vendu);
-
-    // Acompte : cherche via la vente liee (POS) OU via un paiement
-    // direct sur la piece (valider_facture avec acompte) — cote CLIENT.
-    // Cote FOURNISSEUR, le paiement est imputé directement sur la pièce
-    // via paiement_fournisseur.piece_id (enregistrer_achat, D36/D38) —
-    // jamais via `vente`, qui n'existe pas pour un achat.
-    //
-    // Tous les modes, avoir compris : la part reglee par un avoir ne se
-    // doit plus. L'exclure imprimait cette part comme due.
-    let total_paye: i64 = if tiers_type == "client" {
-        conn.query_row(
-            "SELECT CAST(COALESCE(SUM(p.montant), 0) AS INTEGER)
-             FROM paiement p
-             JOIN vente v ON v.id = p.vente_id
-             WHERE v.piece_id = ?1",
-            rusqlite::params![piece_id], |r| r.get(0),
-        ).unwrap_or(0)
-    } else {
-        conn.query_row(
-            "SELECT CAST(COALESCE(SUM(montant), 0) AS INTEGER)
-             FROM paiement_fournisseur WHERE piece_id = ?1",
-            rusqlite::params![piece_id], |r| r.get(0),
-        ).unwrap_or(0)
-    };
-    let reste_du = crate::coeur::calcul::reste_exigible(total_ttc, total_paye);
-    // La part de `total_paye` qu'un retour a eteinte (paiement `mode =
-    // 'retour'`) : elle fait le reste du, mais ce n'est pas un acompte —
-    // le papier l'imprime sur sa propre ligne. Zero cote fournisseur.
-    let eteint_par_retour: i64 = if tiers_type == "client" {
-        conn.query_row(
-            "SELECT CAST(COALESCE(SUM(p.montant), 0) AS INTEGER)
-             FROM paiement p
-             JOIN vente v ON v.id = p.vente_id
-             WHERE v.piece_id = ?1 AND p.mode = 'retour'",
-            rusqlite::params![piece_id], |r| r.get(0),
-        ).unwrap_or(0)
-    } else {
-        0
-    };
-    // La part reglee par un avoir : payee, mais pas un acompte verse.
-    let regle_par_avoir: i64 = if tiers_type == "client" {
-        conn.query_row(
-            "SELECT CAST(COALESCE(SUM(p.montant), 0) AS INTEGER)
-             FROM paiement p
-             JOIN vente v ON v.id = p.vente_id
-             WHERE v.piece_id = ?1 AND p.mode = 'avoir'",
-            rusqlite::params![piece_id], |r| r.get(0),
-        ).unwrap_or(0)
-    } else {
-        0
-    };
-
-    let societe = conn.query_row(
-        "SELECT nom, adresse, telephone, telephone2, email, nif, rccm,
-                pied_facture, devise, site_web
-         FROM parametres_societe WHERE id = 1",
-        [], |row| Ok(serde_json::json!({
-            "nom":        row.get::<_,String>(0)?,
-            "adresse":    row.get::<_,Option<String>>(1)?,
-            "telephone":  row.get::<_,Option<String>>(2)?,
-            "telephone2": row.get::<_,Option<String>>(3)?,
-            "email":      row.get::<_,Option<String>>(4)?,
-            "nif":        row.get::<_,Option<String>>(5)?,
-            "rccm":       row.get::<_,Option<String>>(6)?,
-            "pied_facture": row.get::<_,Option<String>>(7)?,
-            "devise":     row.get::<_,String>(8).unwrap_or("FCFA".to_string()),
-            "site_web":   row.get::<_,Option<String>>(9)?,
-        }))
-    ).unwrap_or(serde_json::json!({"nom":"Ma Société","devise":"FCFA"}));
-
-    Ok(serde_json::json!({
-        "piece":   piece,
-        "lignes":  lignes,
-        "societe": societe,
-        "totaux": {
-            "total_ht":       t.ht,
-            "total_tva":      t.tva,
-            "remise_globale": remise_g,
-            "remise_montant": t.remise,
-            "total_net":      t.net,
-            "total_ttc":      total_ttc,
-            "par_taux":       recap_par_taux(&t),
-            "total_paye":     total_paye,
-            // « Acompte recu » = l'argent verse ; la dette eteinte par un
-            // retour et la part reglee par avoir ont chacune leur ligne.
-            "encaisse":       crate::coeur::calcul::acompte_verse(total_paye, eteint_par_retour, regle_par_avoir),
-            "eteint_par_retour": eteint_par_retour,
-            "regle_par_avoir": regle_par_avoir,
-            "reste_du":       reste_du,
-        }
-    }))
-}
-
 // =====================================================================
-//  Fiche client — résumé complet
-// =====================================================================
-
-pub fn lire_fiche_client(
-    conn: &rusqlite::Connection,
-    client_id: String,
-) -> Result<serde_json::Value, String> {
-
-    let client = conn.query_row(
-        // `statut` (PLAN-EQUIPE H-2, D34) : meme forme que la version
-        // serveur — une commande, deux versions, la meme reponse.
-        // D50 (10-13) : l'etape du prospect, le depart du client.
-        "SELECT id, code, nom, telephone, adresse, nif, email, cree_le, statut,
-                etape_prospect, raison_sortie, parti_le
-         FROM client WHERE id = ?1",
-        rusqlite::params![client_id],
-        |row| Ok(serde_json::json!({
-            "id":        row.get::<_,String>(0)?,
-            "code":      row.get::<_,String>(1)?,
-            "nom":       row.get::<_,String>(2)?,
-            "telephone": row.get::<_,Option<String>>(3)?,
-            "adresse":   row.get::<_,Option<String>>(4)?,
-            "nif":       row.get::<_,Option<String>>(5)?,
-            "email":     row.get::<_,Option<String>>(6)?,
-            "cree_le":   row.get::<_,String>(7)?,
-            "statut":    row.get::<_,String>(8)?,
-            "etape_prospect": row.get::<_,Option<String>>(9)?,
-            "raison_sortie":  row.get::<_,Option<String>>(10)?,
-            "parti_le":       row.get::<_,Option<String>>(11)?,
-        }))
-    ).map_err(|e| e.to_string())?;
-
-    let (ca_total, nb_ventes): (i64, i64) = conn.query_row(
-        "SELECT
-            CAST(COALESCE(SUM(
-              (SELECT COALESCE(SUM(prix_pratique * quantite), 0)
-               FROM ligne_vente WHERE vente_id = v.id)
-            ), 0) AS INTEGER),
-            COUNT(*)
-         FROM vente v WHERE v.client_id = ?1 AND v.statut != 'annulee'",
-        rusqlite::params![client_id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    ).unwrap_or((0, 0));
-    // Net de ce que le client a rendu (coeur::calcul::ca_net) : sans
-    // cela, un client qui rapporte tout passait pour un gros client.
-    let retours: i64 = conn.query_row(
-        "SELECT CAST(COALESCE(SUM(rt.montant_credit), 0) AS INTEGER)
-         FROM retour rt JOIN vente v ON v.id = rt.vente_id
-         WHERE v.client_id = ?1 AND v.statut != 'annulee'
-           AND rt.mode_resolution <> ?2",
-        rusqlite::params![client_id, crate::coeur::calcul::RETOUR_HORS_CA],
-        |r| r.get(0),
-    ).unwrap_or(0);
-    let ca_total = crate::coeur::calcul::ca_net(ca_total, retours);
-
-    // Ce qu'il doit : les creances que tous les ecrans lisent (I4).
-    let encours = crate::creances::par_client(&crate::creances::ouvertes(conn)?).get(client_id.as_str()).copied().unwrap_or(0);
-
-    let avoirs_total: i64 = conn.query_row(
-        "SELECT CAST(COALESCE(SUM(montant), 0) AS INTEGER)
-         FROM avoir WHERE client_id = ?1 AND statut = 'ouvert'",
-        rusqlite::params![client_id],
-        |r| r.get(0),
-    ).unwrap_or(0);
-
-    let nb_pieces: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM piece_commerciale
-         WHERE tiers_id = ?1 AND tiers_type = 'client'",
-        rusqlite::params![client_id],
-        |r| r.get(0),
-    ).unwrap_or(0);
-
-    let derniere_vente: Option<String> = conn.query_row(
-        "SELECT date_vente FROM vente
-         WHERE client_id = ?1 ORDER BY date_vente DESC LIMIT 1",
-        rusqlite::params![client_id],
-        |r| r.get(0),
-    ).ok();
-
-    Ok(serde_json::json!({
-        "client": client,
-        "stats": {
-            "ca_total":       ca_total,
-            "nb_ventes":      nb_ventes,
-            "encours":        encours,
-            "avoirs_total":   avoirs_total,
-            "nb_pieces":      nb_pieces,
-            "derniere_vente": derniere_vente,
-        }
-    }))
-}
-
-// =====================================================================
-//  Proxy impression
-// =====================================================================
-
-
-// =====================================================================
-//  Lire TOUTES les pièces fournisseur (page Pièces)
-// =====================================================================
-
-pub fn lire_toutes_pieces_fournisseur(
-    conn: &rusqlite::Connection,
-    type_filtre: Option<String>,
-    statut: Option<String>,
-    recherche: Option<String>,
-    fournisseur_id: Option<String>,
-    date_debut: Option<String>,
-    date_fin: Option<String>,
-) -> Result<Vec<serde_json::Value>, String> {
-
-    let mut conditions = vec!["pc.tiers_type = 'fournisseur'".to_string()];
-    let mut valeurs: Vec<String> = Vec::new();
-    let mut lier = |conditions: &mut Vec<String>, gabarit: &str, v: String| {
-        valeurs.push(v);
-        conditions.push(gabarit.replace("?n", &format!("?{}", valeurs.len())));
-    };
-    // Les bornes de date, comme cote client : la liste fournisseur ne
-    // les avait pas, et « les receptions de la semaine » se cherchaient
-    // a l'oeil.
-    if let Some(dd) = date_debut.as_ref().filter(|d| !d.is_empty()) {
-        lier(&mut conditions, "pc.date_piece >= ?n", dd.clone());
-    }
-    if let Some(df) = date_fin.as_ref().filter(|d| !d.is_empty()) {
-        lier(&mut conditions, "pc.date_piece <= ?n", df.clone());
-    }
-
-    if let Some(ref tf) = type_filtre {
-        lier(&mut conditions, "pc.type_piece = ?n", tf.clone());
-    }
-    if let Some(ref s) = statut {
-        lier(&mut conditions, "pc.statut = ?n", s.clone());
-    }
-    if let Some(ref r) = recherche {
-        // Lot D.9 : le nom d'aujourd'hui comme celui ecrit sur la piece.
-        lier(&mut conditions,
-            "(pc.numero LIKE ?n OR f.nom LIKE ?n \
-              OR COALESCE(pc.tiers_nom, '') LIKE ?n \
-              OR COALESCE(pc.reference, '') LIKE ?n)",
-            format!("%{r}%"));
-    }
-    if let Some(ref fid) = fournisseur_id {
-        lier(&mut conditions, "pc.tiers_id = ?n", fid.clone());
-    }
-
-    let where_clause = conditions.join(" AND ");
-
-    let sql = format!(
-        "SELECT pc.id, pc.type_piece, pc.numero, pc.statut,
-                pc.date_piece, pc.date_echeance, pc.remise_globale, pc.note,
-                -- Lot D.9 : une piece emise garde le nom du fournisseur
-                -- ecrit a son emission (fige au renommage).
-                f.id as tiers_id, COALESCE(pc.tiers_nom, f.nom) as tiers_nom,
-                COALESCE(f.telephone, '') as tiers_code,
-                CAST(COALESCE(
-                  (SELECT SUM(lp.montant_ht) FROM ligne_piece lp WHERE lp.piece_id = pc.id), 0
-                ) AS INTEGER) as total_ht,
-                CAST(COALESCE(
-                  (SELECT SUM(lp.montant_tva) FROM ligne_piece lp WHERE lp.piece_id = pc.id), 0
-                ) AS INTEGER) as total_tva,
-                -- Encaisse : via la vente liee (client) ou via les
-                -- paiements imputes a la piece (fournisseur).
-                CAST(COALESCE(
-                  (SELECT SUM(pa.montant) FROM paiement pa
-                   JOIN vente ve ON ve.id = pa.vente_id
-                   WHERE ve.piece_id = pc.id)
-                  , 0) + COALESCE(
-                  (SELECT SUM(pf.montant) FROM paiement_fournisseur pf
-                   WHERE pf.piece_id = pc.id)
-                  , 0) AS INTEGER) as total_paye,
-                u.nom as auteur_nom,
-                pc.piece_origine_id,
-                -- Axe livraison. Cote fournisseur il dit ce qui est
-                -- deja RECU sur une commande, meme lecture.
-                COALESCE((SELECT SUM(lp.quantite_livree)
-                          FROM ligne_piece lp WHERE lp.piece_id = pc.id), 0),
-                COALESCE((SELECT SUM(lp.quantite)
-                          FROM ligne_piece lp WHERE lp.piece_id = pc.id), 0),
-                -- 19 : la reference du tiers (le numero du fournisseur sur
-                -- SA facture). Ajoutee EN DERNIER : les indices 0..18 que
-                -- les quatre lectures attendent ne bougent pas.
-                pc.reference
-         FROM piece_commerciale pc
-         JOIN fournisseur f ON f.id = pc.tiers_id
-         LEFT JOIN utilisateur u ON u.id = pc.auteur_id
-         WHERE {}
-         ORDER BY pc.date_piece DESC, pc.cree_le DESC",
-        where_clause
-    );
-
-    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-
-    let remisees = lignes_remisees(conn, "fournisseur")?;
-    let x = stmt.query_map(rusqlite::params_from_iter(valeurs.iter()), |row| {
-        let total_ht: i64 = row.get(11)?;
-        let total_paye: i64 = row.get(13)?;
-        let remise_g: f64 = row.get(6).unwrap_or(0.0);
-        let TotauxListe { net: total_net, tva: total_tva, remise: remise_mt, ttc: total_ttc_calc } =
-            totaux_de_liste(total_ht, row.get(12)?, remisees.get(&row.get::<_, String>(0)?), remise_g, 0);
-        let type_piece: String = row.get(1)?;
-        let statut: String = row.get(3)?;
-        // Un AVF n'est jamais un impaye : c'est un credit, ou rien s'il
-        // a ete rembourse en especes (coeur).
-        let reste = if type_piece == "avoir_fournisseur" {
-            crate::coeur::calcul::credit_avoir_fournisseur(&statut, total_ttc_calc)
-        } else {
-            crate::coeur::calcul::reste_exigible(total_ttc_calc, total_paye)
-        };
-        Ok(serde_json::json!({
-            "id":               row.get::<_,String>(0)?,
-            "type_piece":       type_piece,
-            "numero":           row.get::<_,String>(2)?,
-            "statut":           statut,
-            "date_piece":       row.get::<_,String>(4)?,
-            "date_echeance":    row.get::<_,Option<String>>(5)?,
-            "remise_globale":   remise_g,
-            "note":             row.get::<_,Option<String>>(7)?,
-            "tiers_id":         row.get::<_,String>(8)?,
-            "tiers_nom":        row.get::<_,String>(9)?,
-            "tiers_code":       row.get::<_,String>(10)?,
-            "total_ht":         total_ht,
-            "total_tva":        total_tva,
-            "remise_montant":   remise_mt,
-            "total_net":        total_net,
-            "total_ttc":        total_ttc_calc,
-            "total_paye":       total_paye,
-            "reste":            reste,
-            // Index decales de 1 : total_paye s'est insere en 13.
-            "auteur_nom":       row.get::<_,Option<String>>(14)?,
-            "piece_origine_id": row.get::<_,Option<String>>(15)?,
-            // Pas de credit_ouvert ici : les index ne sont pas ceux de
-            // la requete client, ou il occupe le 16.
-            "etat_livraison":   crate::livraisons::etat(
-                                  row.get::<_,f64>(16).unwrap_or(0.0),
-                                  row.get::<_,f64>(17).unwrap_or(0.0)),
-            // 18 ici, 19 cote client : pas de credit_ouvert dans cette
-            // requete. Voir le commentaire juste au-dessus.
-            "reference":        row.get::<_,Option<String>>(18)?,
-        }))
-    }).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
-    Ok(x)
-}
-
-// =====================================================================
-//  Créer une pièce fournisseur
-// =====================================================================
-
-#[allow(clippy::too_many_arguments)]
-pub fn creer_piece_fournisseur(
-    conn: &rusqlite::Connection,
-    fournisseur_id: String,
-    type_piece: String,
-    lignes: Vec<LignePieceInput>,
-    remise_globale: Option<f64>,
-    date_echeance: Option<String>,
-    note: Option<String>,
-    piece_origine_id: Option<String>,
-    date_piece: Option<String>,
-) -> Result<serde_json::Value, String> {
-    verifier_lignes_piece(&lignes)?;
-    // Le « Fournisseur divers » n'a que les FAF payees de ses achats :
-    // une piece a la main (BCF, BRF, FAF a credit) rouvrirait la dette
-    // envers personne.
-    crate::coeur::tiers::refuser_si_fournisseur_divers(
-        crate::achats::est_fournisseur_divers(conn, &fournisseur_id),
-        "une pièce saisie à la main",
-    )?;
-    let auteur = crate::argent::id_utilisateur_courant_pub(&conn);
-    let now = crate::utils::maintenant_iso();
-    let (date_piece, _) = crate::argent::date_de_la_piece(&now, date_piece.as_deref())?;
-    let piece_id = uuid::Uuid::new_v4().to_string();
-    let numero = reserver_numero(&conn, &type_piece)?;
-    let remise_g = remise_globale.unwrap_or(0.0);
-
-    let statut = match type_piece.as_str() {
-        // BRF et FAF naissent en BROUILLON : les prix du bon de commande
-        // sont indicatifs, ceux facturés par le fournisseur different
-        // presque toujours. Le brouillon permet de les corriger avant
-        // que la piece ne soit figee (coeur::pieces).
-        "bon_commande_fournisseur" => "emis",
-        "bon_reception"            => "brouillon",
-        "facture_fournisseur"      => "brouillon",
-        "avoir_fournisseur"        => "emis",
-        _                          => "brouillon",
-    };
-
-    conn.execute(
-        "INSERT INTO piece_commerciale
-         (id, type_piece, numero, statut, tiers_type, tiers_id,
-          piece_origine_id, auteur_id, date_piece, date_echeance,
-          remise_globale, note, cree_le, modifie_le, origine)
-         VALUES (?1,?2,?3,?4,'fournisseur',?5,?6,?7,?8,?9,?10,?11,?12,?13,'app')",
-        rusqlite::params![
-            piece_id, type_piece, numero, statut,
-            fournisseur_id, piece_origine_id, auteur,
-            date_piece, date_echeance, remise_g, note, now, now
-        ],
-    ).map_err(|e| e.to_string())?;
-
-    inserer_lignes(&conn, &piece_id, &lignes, &now)?;
-
-    Ok(serde_json::json!({
-        "id": piece_id, "numero": numero, "statut": statut,
-    }))
-}
-// Patch à ajouter à la fin de pieces.rs
-
-// =====================================================================
-//  Modifier une pièce (seulement si statut != validee/transfere/annule)
-// =====================================================================
-
-/// `date_piece` : la date de l'AFFAIRE, pas celle de la saisie.
-///
-/// Une boutique note sur papier et saisit le soir, parfois le samedi
-/// pour la semaine — une coupure de courant suffit. Imposer la date du
-/// jour ferait tomber la vente dans le mauvais mois, et le rapport ne
-/// vaudrait plus rien. `None` garde la date en place.
-///
-/// Ce qui ne bouge PAS avec elle : le mouvement de caisse. L'argent est
-/// entre dans le tiroir quand il y est entre, et c'est ce que le
-/// comptage du soir verifie.
-pub fn modifier_piece(
-    conn: &rusqlite::Connection,
-    piece_id: String,
-    note: Option<String>,
-    date_echeance: Option<String>,
-    remise_globale: Option<f64>,
-    lignes: Option<Vec<LignePieceInput>>,
-    date_piece: Option<String>,
-) -> Result<(), String> {
-    if let Some(ls) = lignes.as_deref() { verifier_lignes_piece(ls)?; }
-
-    // Immuabilite : voir coeur::pieces. Une piece engageante (facture,
-    // avoir) est figee des son emission, pas seulement une fois validee.
-    let (statut, type_piece): (String, String) = conn.query_row(
-        "SELECT statut, type_piece FROM piece_commerciale WHERE id = ?1",
-        rusqlite::params![piece_id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    ).map_err(|_| "Pièce introuvable".to_string())?;
-
-    crate::coeur::pieces::peut_modifier(&type_piece, &statut)?;
-
-    // Une date saisie passe par la regle pure : pas de futur, pas de
-    // recul au-dela de la fenetre. QUI a le droit d'antidater est une
-    // permission, verifiee par le serveur — pas ici.
-    let date_piece = date_piece.filter(|d| !d.trim().is_empty());
-    if let Some(d) = date_piece.as_deref() {
-        crate::coeur::dates::verifier_date_saisie_maintenant(d)?;
-    }
-
-    let now = maintenant_iso();
-
-    // Mettre à jour les champs
-    conn.execute(
-        "UPDATE piece_commerciale
-         SET note = ?1, date_echeance = ?2,
-             remise_globale = COALESCE(?3, remise_globale),
-             date_piece = COALESCE(?6, date_piece),
-             modifie_le = ?4
-         WHERE id = ?5",
-        rusqlite::params![note, date_echeance, remise_globale, now, piece_id, date_piece],
-    ).map_err(|e| e.to_string())?;
-
-    // Si nouvelles lignes fournies → remplacer
-    if let Some(nouvelles_lignes) = lignes {
-        conn.execute(
-            "DELETE FROM ligne_piece WHERE piece_id = ?1",
-            rusqlite::params![piece_id],
-        ).map_err(|e| e.to_string())?;
-        inserer_lignes(&conn, &piece_id, &nouvelles_lignes, &now)?;
-    }
-
-    Ok(())
-}
-
-// =====================================================================
-//  Annuler une pièce
-// =====================================================================
-
-/// La piece annulee venait d'une autre, qui n'a plus de descendant : elle
-/// redevient « emise », facturable et annulable (B3). Voir
-/// `coeur::pieces::source_a_rouvrir`.
-fn rouvrir_la_source(conn: &rusqlite::Connection, piece_id: &str, now: &str) -> Result<(), String> {
-    use rusqlite::OptionalExtension;
-    let source: Option<(String, String)> = conn.query_row(
-        "SELECT s.id, s.statut FROM piece_commerciale p
-         JOIN piece_commerciale s ON s.id = p.piece_origine_id WHERE p.id = ?1",
-        rusqlite::params![piece_id], |r| Ok((r.get(0)?, r.get(1)?)),
-    ).optional().map_err(|e| e.to_string())?;
-    let Some((source_id, statut)) = source else { return Ok(()) };
-    let autre: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM piece_commerciale
-         WHERE piece_origine_id = ?1 AND statut <> 'annule'
-           AND type_piece NOT IN ('avoir_client','avoir_fournisseur')",
-        rusqlite::params![source_id], |r| r.get(0),
-    ).map_err(|e| e.to_string())?;
-    if crate::coeur::pieces::source_a_rouvrir(&statut, autre > 0) {
-        conn.execute(
-            "UPDATE piece_commerciale SET statut = 'emis', modifie_le = ?1 WHERE id = ?2",
-            rusqlite::params![now, source_id],
-        ).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-pub fn annuler_piece(
-    conn: &rusqlite::Connection,
-    piece_id: String,
-    motif: Option<String>,
-) -> Result<(), String> {
-
-    let (statut, type_piece): (String, String) = conn.query_row(
-        "SELECT statut, type_piece FROM piece_commerciale WHERE id = ?1",
-        rusqlite::params![piece_id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    ).map_err(|_| "Pièce introuvable".to_string())?;
-
-    // Une piece qui a produit des ecritures ne s'annule pas : la
-    // correction passe par un avoir, sinon on laisse des paiements ou
-    // des mouvements de stock orphelins.
-    let a_produit_effets: bool = conn.query_row(
-        "SELECT EXISTS(
-             SELECT 1 FROM vente WHERE piece_id = ?1
-             UNION ALL
-             SELECT 1 FROM paiement_fournisseur WHERE piece_id = ?1
-             UNION ALL
-             SELECT 1 FROM piece_commerciale WHERE piece_origine_id = ?1
-                AND statut <> 'annule'
-         )",
-        rusqlite::params![piece_id],
-        |r| r.get::<_, i64>(0),
-    ).unwrap_or(0) != 0;
-
-    crate::coeur::pieces::peut_annuler(&type_piece, &statut, a_produit_effets)?;
-    let stock_bouge = conn.query_row(
-        "SELECT COUNT(*) FROM mouvement_stock WHERE operation_id = ?1",
-        rusqlite::params![piece_id], |r| r.get::<_, i64>(0),
-    ).map_err(|e| e.to_string())? > 0;
-    crate::coeur::pieces::refuser_si_stock_bouge(&type_piece, stock_bouge)?;
-
-    // Un AVC porte un CREDIT dans la table `avoir` (D44), qui n'est ni
-    // une vente, ni un paiement, ni une piece derivee : le controle
-    // ci-dessus ne le voyait pas. Annuler la piece laissait donc le
-    // credit ouvert — le client gardait son avoir alors que le document
-    // qui le justifie venait d'etre annule.
-    //
-    // On refuse plutot que de fermer le credit d'office : effacer en
-    // silence de l'argent du client est pire que le lui laisser.
-    let credit_ouvert: i64 = conn.query_row(
-        "SELECT CAST(COALESCE(SUM(montant), 0) AS INTEGER) FROM avoir
-         WHERE piece_id = ?1 AND statut = 'ouvert'",
-        rusqlite::params![piece_id], |r| r.get(0),
-    ).unwrap_or(0);
-
-    if credit_ouvert > 0 {
-        return Err(format!(
-            "Cet avoir porte encore {} F de crédit non consommé. \
-             Le rembourser au client, ou attendre qu'il l'utilise, \
-             avant d'annuler la pièce.",
-            credit_ouvert
-        ));
-    }
-
-    let now = maintenant_iso();
-    let auteur = crate::argent::id_utilisateur_courant_pub(&conn);
-
-    // Acompte deja encaisse -> sortie de caisse pour equilibre du tiroir.
-    let acompte: i64 = conn.query_row(
-        "SELECT CAST(COALESCE(SUM(p.montant),0) AS INTEGER)
-         FROM paiement p
-         JOIN vente v ON v.id = p.vente_id
-         WHERE v.piece_id = ?1 AND p.mode <> 'avoir'",
-        rusqlite::params![piece_id], |r| r.get(0),
-    ).unwrap_or(0);
-    if acompte > 0 {
-        // Acompte rendu au client : sortie reelle du tiroir.
-        let sid = crate::utils::exiger_session_caisse(&conn)?;
-        {
-            conn.execute(
-                "INSERT INTO mouvement_caisse
-                 (id, session_id, sens, moyen, montant, motif, libelle,
-                  date_mouvement, cree_le, cree_par, origine)
-                 VALUES (?1,?2,'sortie','especes',?3,'remboursement',
-                         'Annulation — acompte rendu',?4,?5,?6,'app')",
-                rusqlite::params![
-                    uuid::Uuid::new_v4().to_string(), sid, acompte, now, now, auteur
-                ],
-            ).ok();
-        }
-    }
-
-    // Un bon emis avait fait bouger le stock : l'annuler le ramene.
-    // Sinon la marchandise resterait sortie au nom d'un document qui
-    // n'existe plus.
-    if crate::coeur::pieces::constate_le_stock(&type_piece) {
-        crate::livraisons::marquer_rien_livre(conn, &piece_id)?;
-    }
-
-    conn.execute(
-        "UPDATE piece_commerciale
-         SET statut = 'annule', note = COALESCE(?1, note), modifie_le = ?2
-         WHERE id = ?3",
-        rusqlite::params![motif, now, piece_id],
-    ).map_err(|e| e.to_string())?;
-    rouvrir_la_source(conn, &piece_id, &now)?;
-
-    // Journaliser
-    conn.execute(
-        "INSERT INTO journal
-         (id, type_evenement, entite_type, entite_id, auteur_id,
-          nouveau_valeur, origine, date_evenement)
-         VALUES (?1,'piece_annulee','piece_commerciale',?2,?3,?4,'app',?5)",
-        rusqlite::params![
-            uuid::Uuid::new_v4().to_string(),
-            piece_id, auteur,
-            format!(r#"{{"type":"{}","motif":"{}"}}"#,
-                type_piece,
-                motif.as_deref().unwrap_or("")),
-            now
-        ],
-    ).ok();
-
-    Ok(())
-}
-
-// =====================================================================
-//  Dupliquer une pièce (créer une copie en brouillon)
-// =====================================================================
-
-pub fn dupliquer_piece(
-    conn: &rusqlite::Connection,
-    piece_id: String,
-) -> Result<serde_json::Value, String> {
-
-    let (client_id, type_piece, remise_g, date_ech, note, depot_src): 
-        (String, String, f64, Option<String>, Option<String>, Option<String>) =
-        conn.query_row(
-            "SELECT tiers_id, type_piece, remise_globale, date_echeance, note,
-                    depot_id
-             FROM piece_commerciale WHERE id = ?1",
-            rusqlite::params![piece_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?,
-                    r.get(5)?)),
-        ).map_err(|_| "Pièce introuvable".to_string())?;
-
-    // La copie est etablie dans le meme magasin que l'originale.
-    let depot = depot_de_piece(&conn, depot_src);
-
-    let lignes = lire_lignes_raw(&conn, &piece_id)?;
-    let now = maintenant_iso();
-    let auteur = crate::argent::id_utilisateur_courant_pub(&conn);
-    let nouvelle_id = uuid::Uuid::new_v4().to_string();
-    let numero = reserver_numero(&conn, &type_piece)?;
-
-    // `piece_origine_id` reste NULL : une copie n'est pas une pièce
-    // ISSUE de l'originale, c'est une seconde pièce indépendante. La
-    // renseigner faisait passer la copie pour un transfert — le garde-fou
-    // anti-doublon aurait alors bloqué la conversion de l'original, et la
-    // liste affichait la flèche « issue de » sur un simple duplicata. Le
-    // lien reste tracé dans le journal, qui est fait pour ça (invariant 11).
-    conn.execute(
-        "INSERT INTO piece_commerciale
-         (id, type_piece, numero, statut, tiers_type, tiers_id, depot_id,
-          auteur_id, date_piece, date_echeance,
-          remise_globale, note, cree_le, modifie_le, origine)
-         VALUES (?1,?2,?3,'brouillon',
-         CASE WHEN ?2 IN ('bon_commande_fournisseur','bon_reception',
-                          'facture_fournisseur','avoir_fournisseur')
-              THEN 'fournisseur' ELSE 'client' END,
-         ?4,?12,?5,?6,?7,?8,?9,?10,?11,'app')",
-        rusqlite::params![
-            nouvelle_id, type_piece, numero,
-            client_id, auteur,
-            now, date_ech, remise_g,
-            note.map(|n| format!("[Copie] {}", n)).or(Some("[Copie]".to_string())),
-            now, now, depot
-        ],
-    ).map_err(|e| e.to_string())?;
-
-    inserer_lignes_raw(&conn, &nouvelle_id, &lignes, &now)?;
-    recopier_colonnes(&conn, &piece_id, &nouvelle_id)?;
-
-    conn.execute(
-        "INSERT INTO journal
-         (id, type_evenement, entite_type, entite_id, auteur_id,
-          nouveau_valeur, origine, date_evenement)
-         VALUES (?1,'piece_dupliquee','piece_commerciale',?2,?3,?4,'app',?5)",
-        rusqlite::params![
-            uuid::Uuid::new_v4().to_string(),
-            nouvelle_id, auteur,
-            format!(r#"{{"copie_de":"{}","numero":"{}"}}"#, piece_id, numero),
-            now
-        ],
-    ).ok();
-
-    Ok(serde_json::json!({
-        "id": nouvelle_id, "numero": numero, "statut": "brouillon"
-    }))
-}
-
-/// Retourne l'id de la piece commerciale liee a une vente.
-///
-/// Permet a l'impression POS de lire la MEME source que l'ecran Pieces
-/// (lire_donnees_piece), au lieu de lire_donnees_facture. Un seul jeu de
-/// donnees, donc un seul generateur HTML a maintenir.
-pub fn lire_piece_de_vente(
-    conn: &rusqlite::Connection,
-    vente_id: String,
-) -> Result<Option<String>, String> {
-    let piece_id: Option<String> = conn.query_row(
-        "SELECT piece_id FROM vente WHERE id = ?1",
-        rusqlite::params![vente_id],
-        |r| r.get(0),
-    ).map_err(|_| "Vente introuvable".to_string())?;
-    Ok(piece_id)
-}
-
-/// Annule une facture client PAR AVOIR — la seule annulation possible
-/// une fois que la facture a produit ses effets.
-///
-/// Pourquoi pas une suppression : la facture porte un numero dans une
-/// serie sequentielle et a genere une vente, une sortie de stock et
-/// parfois un encaissement. L'effacer laisserait un trou dans la serie
-/// et des ecritures orphelines. La contrepartie est un avoir AVC, qui
-/// documente l'annulation au lieu de la masquer.
-///
-/// Ce que la commande defait reellement :
-///   - le stock est reintegre (mouvement 'retour')
-///   - la vente passe en 'annulee' et sort des creances
-///   - l'acompte deja encaisse est SOIT rembourse en caisse,
-///     SOIT transforme en avoir client utilisable plus tard
-///   - un AVC est cree, lie a la facture d'origine
-pub fn annuler_facture_par_avoir(
-    conn: &mut rusqlite::Connection,
-    piece_id: String,
-    // "especes" -> remboursement immediat | "avoir" -> credit client
-    mode_remboursement: Option<String>,
-    // Moyen si remboursement : especes | orange_money | moov_money
-    moyen: Option<String>,
-    motif: Option<String>,
-) -> Result<serde_json::Value, String> {
-    annuler_facture_par_avoir_sur(conn, piece_id, mode_remboursement,
-                                  moyen, motif)
-}
-
-/// Logique de `annuler_facture_par_avoir`, sur une connexion quelconque.
-///
-/// Separee de la commande pour etre jouable sur une base de test :
-/// les scenarios de `tests_multi_depot` verifient ce que le SQL fait
-/// reellement a la base, ce qu'aucun test de formule ne montre.
-pub fn annuler_facture_par_avoir_sur(
-    conn: &mut rusqlite::Connection,
-    piece_id: String,
-    mode_remboursement: Option<String>,
-    moyen: Option<String>,
-    motif: Option<String>,
-) -> Result<serde_json::Value, String> {
-    let (type_piece, statut, client_id, numero_src): (String, String, String, String) =
-        conn.query_row(
-            "SELECT type_piece, statut, tiers_id, numero
-             FROM piece_commerciale WHERE id = ?1",
-            rusqlite::params![piece_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        ).map_err(|_| "Pièce introuvable".to_string())?;
-
-    if type_piece != "facture" {
-        return Err("Seule une facture client s'annule par avoir".to_string());
-    }
-    if statut == "annule" {
-        return Err("Facture déjà annulée".to_string());
-    }
-
-    // Vente liee — c'est elle qui porte les effets.
-    let vente: Option<(String, String)> = conn.query_row(
-        "SELECT id, depot_id FROM vente WHERE piece_id = ?1",
-        rusqlite::params![piece_id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    ).ok();
-
-    let now = maintenant_iso();
-    let auteur = crate::argent::id_utilisateur_courant_pub(&conn);
-    let rembourse = mode_remboursement.as_deref() != Some("avoir");
-
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
-
-    // Reserve DANS la transaction : si l'enregistrement echoue plus
-    // bas, le retour arriere annule aussi l'increment, et la serie
-    // n'a pas de trou.
-    let numero_avoir = reserver_numero(&tx, "avoir_client")?;
-    let avoir_piece_id = uuid::Uuid::new_v4().to_string();
-    let mut total_avoir: i64 = 0;
-    // Ce qui revient au client, en argent et en avoir.
-    let (mut en_argent, mut en_avoir): (i64, i64) = (0, 0);
-
-    // ---- 1. Piece AVC, copie des lignes de la facture ----
-    tx.execute(
-        "INSERT INTO piece_commerciale
-         (id, type_piece, numero, statut, tiers_type, tiers_id,
-          piece_origine_id, auteur_id, date_piece, remise_globale, note,
-          cree_le, modifie_le, origine)
-         VALUES (?1,'avoir_client',?2,?3,'client',?4,?5,?6,?7,0.0,?8,?9,?10,'annulation')",
-        rusqlite::params![
-            avoir_piece_id, numero_avoir,
-            // Toujours 'paye' : une AVC d'annulation est close des son
-            // emission. Elle vaut le total de la FACTURE, alors que le
-            // credit eventuel ne porte que sur l'acompte — les lier
-            // afficherait un « reste » qui ne veut rien dire. Le credit
-            // vit dans `avoir`, sans `piece_id` (bug #8).
-            // 'emis' la rendait aussi modifiable, ce qu'un document
-            // d'annulation ne doit jamais etre (invariant 4).
-            "paye",
-            client_id, piece_id, auteur, now,
-            motif.clone().unwrap_or_else(|| format!("Annulation de {}", numero_src)),
-            now, now
-        ],
-    ).map_err(|e| e.to_string())?;
-
-    let lignes = lire_lignes_raw(&tx, &piece_id)?;
-    inserer_lignes_raw(&tx, &avoir_piece_id, &lignes, &now)?;
-    recopier_colonnes(&tx, &piece_id, &avoir_piece_id)?;
-
-    // ---- 2. Defaire les effets de la vente ----
-    if let Some((vente_id, depot_id)) = vente {
-        total_avoir = tx.query_row(
-            "SELECT CAST(COALESCE(SUM(prix_pratique * quantite), 0) AS INTEGER)
-             FROM ligne_vente WHERE vente_id = ?1",
-            rusqlite::params![vente_id], |r| r.get(0),
-        ).unwrap_or(0);
-
-        // Lu AVANT de remettre le stock : ce qui revient vaut ce que les
-        // retours n'ont pas deja ramene, et ne se rend qu'une fois (B11).
-        let argent = crate::retours::versements(&tx, &vente_id)?;
-        let mut credit: i64 = 0;
-
-        // Reintegration du stock, ligne par ligne.
-        //
-        // Le depot est celui de la LIGNE, pas l'en-tete de la vente :
-        // une vente repartie sortait la marchandise de deux magasins et
-        // la rendait entierement au premier — deux stocks faux d'un
-        // coup. `depot_source_id` est non nul, le COALESCE ne couvre
-        // que les bases anciennes.
-        let mut st = tx.prepare(
-            "SELECT lv.id, lv.article_id, lv.quantite, COALESCE(u.facteur, 1.0),
-                    COALESCE(lv.depot_source_id, ?2), lv.prix_pratique
-             FROM ligne_vente lv
-             LEFT JOIN unite_vente u ON u.id = lv.unite_vente_id
-             WHERE lv.vente_id = ?1"
-        ).map_err(|e| e.to_string())?;
-        let l: Vec<(String, String, f64, f64, String, i64)> = st.query_map(
-            rusqlite::params![vente_id, depot_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
-        ).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
-        drop(st);
-
-        for (ligne_id, art, qte, facteur, depot_ligne, prix) in l {
-            // Ce qui est deja revenu par un retour ne revient pas une
-            // seconde fois : sans cela, annuler une facture dont une
-            // ligne avait ete retournee creditait le stock deux fois.
-            let deja: f64 = tx.query_row(
-                "SELECT COALESCE(SUM(quantite), 0) FROM retour
-                 WHERE vente_id = ?1
-                   AND (ligne_vente_id = ?2
-                        OR (ligne_vente_id IS NULL AND article_id = ?3))",
-                rusqlite::params![vente_id, ligne_id, art], |r| r.get(0),
-            ).unwrap_or(0.0);
-
-            credit += (prix as f64 * (qte - deja).max(0.0)).round() as i64;
-            let base = (qte - deja).max(0.0) * facteur;
-            if base <= 0.0 { continue; }
-
-            // Le stock suit desormais son mouvement : le declencheur
-            // `stock_suit_les_mouvements` met le compteur a jour dans la meme
-            // transaction. L'ecrire ici le compterait deux fois.
-
-            tx.execute(
-                "INSERT INTO mouvement_stock
-                 (id, article_id, depot_id, type_mouvement, quantite_delta,
-                  operation_id, auteur_id, date_mouvement, cree_le, cree_par, origine)
-                 VALUES (?1,?2,?3,'retour',?4,?5,?6,?7,?8,?9,'annulation')",
-                rusqlite::params![
-                    uuid::Uuid::new_v4().to_string(), art, depot_ligne, base,
-                    avoir_piece_id, auteur, now, now, auteur
-                ],
-            ).map_err(|e| e.to_string())?;
-        }
-
-        tx.execute(
-            "UPDATE vente SET statut = 'annulee', modifie_le = ?1 WHERE id = ?2",
-            rusqlite::params![now, vente_id],
-        ).map_err(|e| e.to_string())?;
-
-        // ---- 3. Ce que le client a verse lui revient : l'argent en
-        // argent (ou en avoir s'il prefere), l'avoir en avoir (D15).
-        let (especes, avoir) = argent.rendre(credit);
-        (en_argent, en_avoir) = if rembourse { (especes, avoir) } else { (0, especes + avoir) };
-        {
-            if en_argent > 0 {
-                let m = moyen.as_deref().unwrap_or("especes");
-                let session: Option<String> = tx.query_row(
-                    "SELECT id FROM session_caisse WHERE statut = 'ouverte' LIMIT 1",
-                    [], |r| r.get(0),
-                ).ok();
-                if let Some(sid) = session {
-                    tx.execute(
-                        "INSERT INTO mouvement_caisse
-                         (id, session_id, sens, moyen, montant, motif, libelle,
-                          operation_id, date_mouvement, cree_le, cree_par, origine)
-                         VALUES (?1,?2,'sortie',?3,?4,'remboursement',?5,?6,?7,?8,?9,'app')",
-                        rusqlite::params![
-                            uuid::Uuid::new_v4().to_string(), sid, m, en_argent,
-                            format!("Annulation {}", numero_src),
-                            avoir_piece_id, now, now, auteur
-                        ],
-                    ).map_err(|e| e.to_string())?;
-                } else {
-                    return Err(
-                        "Aucune session de caisse ouverte — impossible de                          rembourser l'acompte. Ouvrir la caisse, ou choisir                          un avoir client.".to_string()
-                    );
-                }
-            }
-            if en_avoir > 0 {
-                // Credit conserve : le client l'utilisera sur une prochaine vente.
-                tx.execute(
-                    "INSERT INTO avoir
-                     (id, client_id, montant, statut, cree_le, origine)
-                     VALUES (?1,?2,?3,'ouvert',?4,'annulation')",
-                    rusqlite::params![
-                        uuid::Uuid::new_v4().to_string(), client_id, en_avoir, now
-                    ],
-                ).map_err(|e| e.to_string())?;
-            }
-        }
-    }
-
-    let acompte = en_argent + en_avoir;
-
-    // ---- 4. Marquer la facture ----
-    tx.execute(
-        "UPDATE piece_commerciale
-         SET statut = 'annule',
-             note = ?1,
-             modifie_le = ?2
-         WHERE id = ?3",
-        rusqlite::params![
-            format!("Annulée par avoir {}", numero_avoir), now, piece_id
-        ],
-    ).map_err(|e| e.to_string())?;
-
-    tx.execute(
-        "INSERT INTO journal
-         (id, type_evenement, entite_type, entite_id, auteur_id,
-          nouveau_valeur, origine, date_evenement)
-         VALUES (?1,'facture_annulee_par_avoir','piece_commerciale',?2,?3,?4,'app',?5)",
-        rusqlite::params![
-            uuid::Uuid::new_v4().to_string(), piece_id, auteur,
-            format!(r#"{{"avoir":"{}","acompte":{},"rembourse":{}}}"#,
-                    numero_avoir, acompte, rembourse),
-            now
-        ],
-    ).ok();
-
-    tx.commit().map_err(|e| e.to_string())?;
-
-    Ok(serde_json::json!({
-        "numero_avoir": numero_avoir,
-        "piece_id":     avoir_piece_id,
-        "total":        total_avoir,
-        "acompte":      acompte,
-        "rembourse":    rembourse,
-    }))
-}
-
-/// Vente liee a une piece — inverse de lire_piece_de_vente.
-///
-/// Permet d'encaisser directement depuis l'ecran Pieces : la creance
-/// est portee par la vente, pas par la piece.
-pub fn lire_vente_de_piece(
-    conn: &rusqlite::Connection,
-    piece_id: String,
-) -> Result<Option<String>, String> {
-    let vente_id: Option<String> = conn.query_row(
-        "SELECT id FROM vente WHERE piece_id = ?1 LIMIT 1",
-        rusqlite::params![piece_id],
-        |r| r.get(0),
-    ).ok();
-    Ok(vente_id)
-}
-// =====================================================================
-//  LES PIECES, SUR L'UN OU L'AUTRE MOTEUR
+//  LES PIECES
 // =====================================================================
 //
-// Les vingt-et-une commandes de ce module, portees sur `Base`. Le texte
-// suit les versions `Connection` pas a pas — memes refus, memes
-// messages, meme ordre d'ecriture — avec les ecarts systematiques du
-// portage :
-//
-// - chaque table cloisonnee porte son `dossier_id`, lu une fois avant
-//   la transaction ;
-// - les listes filtrent par PARAMETRES LIES, plus par interpolation :
-//   `format!("pc.statut = '{}'")` avec un `replace('\'', "''")` tient
-//   tant que personne n'invente un autre caractere a echapper. Un
-//   parametre lie n'a rien a echapper ;
+// - chaque table cloisonnee porte son `dossier_id`, lu une fois avant la
+//   transaction ;
+// - les listes filtrent par PARAMETRES LIES, jamais par interpolation :
+//   un parametre lie n'a rien a echapper ;
 // - `LOWER(x) LIKE LOWER('%' || ?n || '%')` : LIKE ignore la casse sur
 //   SQLite, pas sur PostgreSQL. Ecrit une fois pour les deux ;
-// - `date('now')` devient un parametre calcule ici ;
 // - les sommes sont enveloppees dans `CAST(... AS BIGINT)` ;
-// - ce qui ecrit plusieurs lignes le fait DANS une transaction, meme la
-//   ou la version SQLite ne le faisait pas (`creer_piece`,
-//   `modifier_piece`, `dupliquer_piece`) : une piece sans ses lignes,
-//   ou un avoir sans sa piece, sont exactement les demi-ecritures
-//   qu'une transaction existe pour interdire.
+// - ce qui ecrit plusieurs lignes le fait DANS une transaction : une piece
+//   sans ses lignes, ou un avoir sans sa piece, sont exactement les
+//   demi-ecritures qu'une transaction existe pour interdire.
 //
-// Les aides — depot, descendant, lignes — prennent un `impl Acces` :
-// elles servent aussi bien hors transaction que dedans, sans copie.
+// Les aides — depot, descendant, lignes — prennent un `impl Acces` : elles
+// servent aussi bien hors transaction que dedans, sans copie.
 
 use crate::argent::{id_utilisateur_courant_sur, lire_lignes_raw_sur, reserver_numero_sur};
 use crate::base::{Acces, Base};
 use crate::parametres;
 
 /// Statut de naissance d'une piece, selon son type. Un seul endroit
-/// pour les deux chemins (creation, conversion) : la version SQLite en
-/// avait deux tables qui pouvaient diverger.
+/// pour les deux chemins (creation, conversion).
 fn statut_initial(type_piece: &str, par_conversion: bool) -> &'static str {
     match type_piece {
         "avoir_client" | "avoir_fournisseur" => "emis",
@@ -2373,8 +280,14 @@ fn tiers_type_de(type_piece: &str) -> &'static str {
     }
 }
 
-/// Depot a inscrire sur une piece : celui demande s'il est actif, sinon
-/// le defaut du dossier. `depot` est cloisonnee.
+/// Depot a inscrire sur une piece : celui demande, sinon le defaut.
+///
+/// Une piece SANS depot fait retomber `valider_facture` sur le depot
+/// par defaut : une facture etablie a Djelibougou sortait la
+/// marchandise du magasin central. Toute piece porte donc desormais
+/// son depot des sa creation.
+///
+/// Un depot ferme n'est pas retenu. `depot` est cloisonnee.
 pub fn depot_de_piece_sur(acces: &mut impl Acces, demande: Option<String>) -> Option<String> {
     let dossier = acces.dossier().to_string();
     if let Some(d) = demande.filter(|d| !d.is_empty()) {
@@ -2400,8 +313,18 @@ pub fn depot_de_piece_sur(acces: &mut impl Acces, demande: Option<String>) -> Op
         .flatten()
 }
 
-/// Numero d'une piece deja issue de `piece_id` — le second verrou
-/// anti-doublon (voir `descendant_actif`).
+/// Numéro d'une pièce déjà issue de `piece_id`, s'il en existe une.
+///
+/// C'est le second verrou anti-doublon (voir `coeur::pieces::peut_transferer`) :
+/// il regarde ce qui existe réellement en base, pas seulement le statut
+/// que la source porte.
+///
+/// Deux exclusions volontaires :
+///   - les pièces annulées : une facture annulée doit laisser sa commande
+///     refacturable, sinon une erreur de saisie condamne la commande ;
+///   - les avoirs : un AVC/AVF pointe sur la pièce qu'il corrige, ce n'est
+///     pas un transfert. Les compter bloquerait une pièce sur sa propre
+///     correction.
 pub fn descendant_actif_sur(acces: &mut impl Acces, piece_id: &str) -> Option<String> {
     let dossier = acces.dossier().to_string();
     acces
@@ -2639,8 +562,7 @@ const COLONNES_CALCULEES: &str = "
     pc.reference,
     CASE WHEN EXISTS (SELECT 1 FROM vente v WHERE v.piece_id = pc.id AND v.statut = 'irrecouvrable') THEN 1 ELSE 0 END";
 
-/// Suit `COLONNES_CALCULEES` dans les deux listes (base) et la liste
-/// client de la fenetre. Ce que lisent `coeur::pieces::etat_retour` et
+/// Suit `COLONNES_CALCULEES` dans les deux listes. Ce que lisent `coeur::pieces::etat_retour` et
 /// `ventiler_retour` :
 ///   21 credit des retours ;
 ///   22 argent sorti du tiroir pour eux — remboursement, reliquat
@@ -2701,11 +623,6 @@ fn retours_de_liste(retourne: i64, argent: i64, vendu: i64, dette: i64, avoir: i
         "echange":   v.echange,
     })
 }
-
-/// La vente derriere la piece est irrecouvrable. Un entier et pas un
-/// booleen : PostgreSQL rend un bool sur EXISTS nu, SQLite un entier.
-const IRRECOUVRABLE_SQL: &str =
-    "EXISTS (SELECT 1 FROM vente v WHERE v.piece_id = pc.id AND v.statut = 'irrecouvrable')";
 
 #[allow(clippy::too_many_arguments)]
 pub fn lire_toutes_pieces_client_sur_base(
@@ -2781,8 +698,7 @@ pub fn lire_toutes_pieces_client_sur_base(
         )
         .map_err(|e| e.0)?;
 
-    // Filtre montant apres coup, comme la version SQLite : il porte sur
-    // le net, qui se calcule apres la remise globale.
+    // Filtre montant apres coup : il porte sur le net, qui se calcule apres la remise globale.
     Ok(lignes
         .into_iter()
         .filter(|p| {
@@ -2862,7 +778,10 @@ pub fn lire_lignes_piece_sur_base(
     piece_id: String,
 ) -> Result<Vec<serde_json::Value>, String> {
     let dossier = base.dossier().to_string();
-    // `tiers_type` : voir la version `Connection` (lot C.7).
+    // `tiers_type` sur chaque ligne (lot C.7) : c'est ce qui permet au
+    // serveur de masquer les prix d'une piece FOURNISSEUR a qui n'a pas
+    // le droit de les lire (`coeur::lecture`), sans toucher a ceux d'une
+    // piece client.
     base.lire_plusieurs(
         "SELECT lp.id, lp.article_id, a.nom,
                 lp.unite_vente_id, uv.libelle, uv.facteur,
@@ -3252,6 +1171,19 @@ pub fn convertir_piece_sur_base(
     }))
 }
 
+/// Produit les DEUX documents d'un coup depuis une commande client.
+///
+/// C'est le cas courant : la marchandise part avec sa facture. En
+/// passant par `convertir_piece`, il fallait choisir — la commande
+/// bascule en 'transfere' au premier transfert, donc l'autre document
+/// devenait inatteignable.
+///
+/// La chaîne est conservée : commande → BL → facture. Chaque pièce
+/// pointe sur celle dont elle découle, ce qui permet de remonter de la
+/// facture jusqu'à la commande d'origine.
+///
+/// Aucun effet sur le stock ni sur la caisse : le BL est un document,
+/// et la facture ne produit ses effets qu'à `valider_facture`.
 pub fn convertir_commande_en_livraison_et_facture_sur_base(
     base: &mut Base,
     piece_id: String,
@@ -3404,8 +1336,16 @@ pub fn changer_statut_piece_sur_base(
     tx.valider().map_err(|e| e.0)
 }
 
-/// Meme geste, sur `Base`. Voir `modifier_piece` pour la regle des
-/// deux dates : celle de l'affaire bouge, celle du tiroir non.
+/// `date_piece` : la date de l'AFFAIRE, pas celle de la saisie.
+///
+/// Une boutique note sur papier et saisit le soir, parfois le samedi
+/// pour la semaine — une coupure de courant suffit. Imposer la date du
+/// jour ferait tomber la vente dans le mauvais mois, et le rapport ne
+/// vaudrait plus rien. `None` garde la date en place.
+///
+/// Ce qui ne bouge PAS avec elle : le mouvement de caisse. L'argent est
+/// entre dans le tiroir quand il y est entre, et c'est ce que le
+/// comptage du soir verifie.
 pub fn modifier_piece_sur_base(
     base: &mut Base,
     piece_id: String,
@@ -3440,8 +1380,8 @@ pub fn modifier_piece_colonnes_sur_base(
     // Immuabilite : une piece engageante est figee des son emission.
     crate::coeur::pieces::peut_modifier(&en_tete.type_piece, &en_tete.statut)?;
 
-    // Meme regle pure que cote fenetre : pas de futur, pas de recul
-    // au-dela de la fenetre. La permission, elle, est au serveur.
+    // `coeur::dates` : pas de futur, pas de recul au-dela du delai
+    // permis. La permission, elle, est au serveur.
     let date_piece = date_piece.filter(|d| !d.trim().is_empty());
     if let Some(d) = date_piece.as_deref() {
         crate::coeur::dates::verifier_date_saisie_maintenant(d)?;
@@ -3477,7 +1417,9 @@ pub fn modifier_piece_colonnes_sur_base(
     tx.valider().map_err(|e| e.0)
 }
 
-/// Voir `rouvrir_la_source`.
+/// La piece annulee venait d'une autre, qui n'a plus de descendant : elle
+/// redevient « emise », facturable et annulable (B3). Voir
+/// `coeur::pieces::source_a_rouvrir`.
 fn rouvrir_la_source_sur(acces: &mut impl Acces, piece_id: &str, now: &str) -> Result<(), String> {
     let dossier = acces.dossier().to_string();
     let source: Option<(String, String)> = acces
@@ -3790,7 +1732,8 @@ pub fn lire_donnees_piece_sur_base(
     let tiers_adresse = crate::passage::coordonnee_a_imprimer(&tiers_nom, tiers_adresse);
     let tiers_nif = crate::passage::coordonnee_a_imprimer(&tiers_nom, tiers_nif);
 
-    // La reference du tiers, lue a part — meme raison que cote fenetre.
+    // La reference du tiers, lue a part : une colonne de plus au tuple
+    // ci-dessus obligerait a retoucher toutes ses lectures.
     let reference: Option<String> = base
         .lire_une(
             "SELECT reference FROM piece_commerciale WHERE id = ?1 AND dossier_id = ?2",
@@ -4102,6 +2045,11 @@ pub fn lire_fiche_client_sur_base(
     }))
 }
 
+/// Retourne l'id de la piece commerciale liee a une vente.
+///
+/// Permet a l'impression POS de lire la MEME source que l'ecran Pieces
+/// (lire_donnees_piece), au lieu de lire_donnees_facture. Un seul jeu de
+/// donnees, donc un seul generateur HTML a maintenir.
 pub fn lire_piece_de_vente_sur_base(
     base: &mut Base,
     vente_id: String,
@@ -4116,6 +2064,10 @@ pub fn lire_piece_de_vente_sur_base(
     .ok_or_else(|| "Vente introuvable".to_string())
 }
 
+/// Vente liee a une piece — inverse de lire_piece_de_vente.
+///
+/// Permet d'encaisser directement depuis l'ecran Pieces : la creance
+/// est portee par la vente, pas par la piece.
 pub fn lire_vente_de_piece_sur_base(
     base: &mut Base,
     piece_id: String,
@@ -4133,6 +2085,21 @@ pub fn lire_vente_de_piece_sur_base(
 //  Annuler une facture par avoir
 // ---------------------------------------------------------------------
 
+/// Annule une facture client PAR AVOIR — la seule annulation possible
+/// une fois que la facture a produit ses effets.
+///
+/// Pourquoi pas une suppression : la facture porte un numero dans une
+/// serie sequentielle et a genere une vente, une sortie de stock et
+/// parfois un encaissement. L'effacer laisserait un trou dans la serie
+/// et des ecritures orphelines. La contrepartie est un avoir AVC, qui
+/// documente l'annulation au lieu de la masquer.
+///
+/// Ce que la commande defait reellement :
+///   - le stock est reintegre (mouvement 'retour')
+///   - la vente passe en 'annulee' et sort des creances
+///   - l'acompte deja encaisse est SOIT rembourse en caisse,
+///     SOIT transforme en avoir client utilisable plus tard
+///   - un AVC est cree, lie a la facture d'origine
 pub fn annuler_facture_par_avoir_sur_base(
     base: &mut Base,
     piece_id: String,

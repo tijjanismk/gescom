@@ -155,16 +155,12 @@ fn l_ecran_sait_combien_d_articles_portent_un_autre_taux() {
 }
 
 #[test]
-fn la_fenetre_suit_la_meme_regle() {
-    if std::env::var("GESCOM_PG").is_ok() {
-        return;
-    }
+fn sans_tva_tous_les_articles_se_servent_a_leur_prix() {
     let mut base = boutique(Some(0));
     let sucre = article_unite(&mut base, "Sucre");
-    let conn = base.sqlite_mut().unwrap();
-    let v = catalogue::lire_articles_avec_unites(conn, true, None).unwrap();
+    let v = catalogue::lire_articles_avec_unites_sur(&mut base, true, None).unwrap();
     assert!(v.iter().all(|a| a["taux_tva_defaut"] == 0.0));
-    assert_eq!(unites::lire(conn, &sucre.0, &sucre.1).unwrap().reference_ttc, sucre.3);
+    assert_eq!(unites::lire_sur(&mut base, &sucre.0, &sucre.1).unwrap().reference_ttc, sucre.3);
 }
 
 #[test]

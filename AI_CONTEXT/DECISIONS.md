@@ -2789,3 +2789,42 @@ articles : le comptoir suivait toujours l'article.
 **À vérifier à la mise à jour** : une boutique qui taxe par article et
 dont la réponse est « Non » (l'écran Société l'écrivait en silence)
 cessera de facturer la TVA. Répondre « Oui, 18 % » avant de vendre.
+
+## D69 — Une commande n'a qu'une version (25/12/2026)
+
+Le lot 9, dernier de la revue générale. Demande du propriétaire :
+« continue avec le lot 9 ».
+
+La fenêtre n'ouvre plus aucune base depuis le 27/10 : tout passe par le
+serveur. Il restait 262 fonctions sur `rusqlite::Connection` et leurs
+façades Tauri, que rien n'appelait plus, sauf des tests. Chaque
+correction des lots 2 à 8 a donc été écrite et vérifiée deux fois.
+
+1. **Le noyau n'a plus qu'une version de chaque commande**, sur `Base`,
+   pour SQLite et PostgreSQL. L'explication écrite sur l'ancienne est
+   passée à celle qui reste. Le suffixe `_sur_base` / `_sur` demeure :
+   renommer aurait touché tout le serveur sans rien changer.
+2. **La fenêtre n'a plus que ses huit commandes** (imprimer, ouvrir un
+   fichier, le rôle du poste) : `impression.rs`, `reseau.rs`, `garde.rs`.
+3. **Ce qui garde une `Connection`** est propre au fichier SQLite :
+   l'ouvrir et mettre à jour une base ancienne (`persistance`), l'amorcer
+   (`seed`), la copier (`sauvegarde`), reprendre celle d'un poste
+   (`reprise`), et le démarrage du serveur (`postes`, `sessions`).
+4. **Un contrôle ne vivait que dans l'ancien code** : « compteurs de
+   numérotation en retard sur les pièces émises » (un numéro déjà pris
+   ressortirait, et la vente serait refusée devant le client). Il est
+   dans `parametres::anomalies_metier_sur_base`, donc le diagnostic de
+   Paramètres le dit de nouveau, sur les deux moteurs.
+5. **Les tests** : un test qui juge une règle est réécrit sur `Base` ;
+   seul celui dont la règle est déjà jugée ailleurs est retiré. La liste
+   est dans le JOURNAL.
+
+**Trouvé, pas corrigé** :
+- `idx_caisse_ouverte_par_utilisateur` (pas deux caisses ouvertes au même
+  nom) n'est posé que par `persistance/v2.rs` : une base PostgreSQL ne l'a
+  pas. Sans effet aujourd'hui, l'ouverture refuse déjà une seconde caisse
+  dans le dossier. L'ajouter touche au schéma : au propriétaire.
+- `src-tauri/Cargo.toml` garde quatre bibliothèques dont la fenêtre ne se
+  sert plus (`rusqlite`, `bcrypt`, `base64`, `dirs`).
+- `outils/generer_socle.py`, qui fabriquait le serveur à partir des
+  façades, est parti avec elles.

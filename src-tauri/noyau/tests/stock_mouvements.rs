@@ -11,56 +11,64 @@
 //! compteur suit, il ne peut plus diverger, et la reprise d'une base
 //! existante ne change rien à ce que le commerçant voit.
 
-use rusqlite::Connection;
+mod commun;
 
-use gescom_noyau::persistance;
+use commun::base_nue;
+use gescom_noyau::base::Base;
+use gescom_noyau::parametres::anomalies_metier_sur_base;
+use gescom_noyau::{parametres, persistance};
 
-fn base() -> Connection {
-    let conn = Connection::open_in_memory().expect("base en mémoire");
-    persistance::initialiser_tables(&conn).expect("schéma");
-    conn.execute(
-        "INSERT INTO depot (id, nom, est_defaut, actif, cree_le, modifie_le, origine)
-         VALUES ('d1', 'Principal', 1, 1, '2026-01-01', '2026-01-01', 'test')",
-        [],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO article (id, nom, unite_base, actif, cree_le, modifie_le, origine)
-         VALUES ('a1', 'Ciment', 'sac', 1, '2026-01-01', '2026-01-01', 'test')",
-        [],
-    )
-    .unwrap();
-    conn
+/// Une base ouverte par le chemin des bases anciennes (`persistance`),
+/// celui que le serveur suit a l'ouverture d'un fichier SQLite.
+fn base_du_fichier() -> Base {
+    let mut base = Base::ouvrir(":memory:").expect("base en mémoire");
+    persistance::initialiser_tables(base.sqlite_mut().unwrap()).expect("schéma");
+    base
 }
 
-fn mouvement(conn: &Connection, delta: f64, type_mouvement: &str) {
-    conn.execute(
+/// La migration des bases anciennes : SQLite seulement, comme elle.
+fn migrer(base: &mut Base) {
+    persistance::v2::migrer(base.sqlite().unwrap()).unwrap();
+}
+
+fn base() -> Base {
+    avec_du_ciment(base_nue())
+}
+
+fn avec_du_ciment(mut base: Base) -> Base {
+    base.executer(
+        "INSERT INTO depot (id, nom, est_defaut, actif, cree_le, modifie_le, origine)
+         VALUES ('d1', 'Principal', 1, 1, '2026-01-01', '2026-01-01', 'test')", &[])
+    .unwrap();
+    base.executer(
+        "INSERT INTO article (id, nom, unite_base, actif, cree_le, modifie_le, origine)
+         VALUES ('a1', 'Ciment', 'sac', 1, '2026-01-01', '2026-01-01', 'test')", &[])
+    .unwrap();
+    base
+}
+
+fn mouvement(base: &mut Base, delta: f64, type_mouvement: &str) {
+    base.executer(
         "INSERT INTO mouvement_stock
          (id, article_id, depot_id, type_mouvement, quantite_delta,
           auteur_id, date_mouvement, cree_le, cree_par, origine)
-         VALUES (?1, 'a1', 'd1', ?2, ?3, 't', '2026-01-01', '2026-01-01', 't', 'test')",
-        rusqlite::params![uuid::Uuid::new_v4().to_string(), type_mouvement, delta],
-    )
+         VALUES (?1, 'a1', 'd1', ?2, ?3, 't', '2026-01-01', '2026-01-01', 't', 'test')", &parametres![uuid::Uuid::new_v4().to_string(), type_mouvement, delta])
     .unwrap();
 }
 
-fn compteur(conn: &Connection) -> f64 {
-    conn.query_row(
+fn compteur(base: &mut Base) -> f64 {
+    base.lire_une(
         "SELECT COALESCE(quantite, 0) FROM stock_depot
-         WHERE article_id = 'a1' AND depot_id = 'd1'",
-        [],
-        |r| r.get(0),
-    )
+         WHERE article_id = 'a1' AND depot_id = 'd1'", &[], |r| r.get(0))
+    .unwrap()
     .unwrap_or(0.0)
 }
 
-fn somme(conn: &Connection) -> f64 {
-    conn.query_row(
+fn somme(base: &mut Base) -> f64 {
+    base.lire_une(
         "SELECT COALESCE(SUM(quantite_delta), 0) FROM mouvement_stock
-         WHERE article_id = 'a1' AND depot_id = 'd1'",
-        [],
-        |r| r.get(0),
-    )
+         WHERE article_id = 'a1' AND depot_id = 'd1'", &[], |r| r.get(0))
+    .unwrap()
     .unwrap_or(0.0)
 }
 
@@ -68,20 +76,20 @@ fn somme(conn: &Connection) -> f64 {
 fn le_compteur_suit_le_premier_mouvement() {
     // La ligne de stock n'existe pas encore : le declencheur doit la
     // creer, pas echouer en silence.
-    let conn = base();
-    assert_eq!(compteur(&conn), 0.0);
-    mouvement(&conn, 50.0, "entree");
-    assert_eq!(compteur(&conn), 50.0);
+    let mut base = base();
+    assert_eq!(compteur(&mut base), 0.0);
+    mouvement(&mut base, 50.0, "entree");
+    assert_eq!(compteur(&mut base), 50.0);
 }
 
 #[test]
 fn le_compteur_suit_les_mouvements_suivants() {
-    let conn = base();
-    mouvement(&conn, 50.0, "entree");
-    mouvement(&conn, -12.0, "vente");
-    mouvement(&conn, 3.0, "retour");
-    assert_eq!(compteur(&conn), 41.0);
-    assert_eq!(compteur(&conn), somme(&conn), "le cache vaut la somme");
+    let mut base = base();
+    mouvement(&mut base, 50.0, "entree");
+    mouvement(&mut base, -12.0, "vente");
+    mouvement(&mut base, 3.0, "retour");
+    assert_eq!(compteur(&mut base), 41.0);
+    assert_eq!(compteur(&mut base), somme(&mut base), "le cache vaut la somme");
 }
 
 #[test]
@@ -90,49 +98,43 @@ fn le_compteur_descend_sous_zero_comme_avant() {
     // comptoir, c'est le stock informatique qui a du retard. Le
     // declencheur ne doit pas transformer cette regle metier en refus
     // technique.
-    let conn = base();
-    mouvement(&conn, 3.0, "entree");
-    mouvement(&conn, -10.0, "vente");
-    assert_eq!(compteur(&conn), -7.0);
+    let mut base = base();
+    mouvement(&mut base, 3.0, "entree");
+    mouvement(&mut base, -10.0, "vente");
+    assert_eq!(compteur(&mut base), -7.0);
 }
 
 #[test]
 fn le_stock_de_deux_depots_ne_se_melange_pas() {
-    let conn = base();
-    conn.execute(
+    let mut base = base();
+    base.executer(
         "INSERT INTO depot (id, nom, est_defaut, actif, cree_le, modifie_le, origine)
-         VALUES ('d2', 'Annexe', 0, 1, '2026-01-01', '2026-01-01', 'test')",
-        [],
-    )
+         VALUES ('d2', 'Annexe', 0, 1, '2026-01-01', '2026-01-01', 'test')", &[])
     .unwrap();
-    mouvement(&conn, 50.0, "entree");
-    conn.execute(
+    mouvement(&mut base, 50.0, "entree");
+    base.executer(
         "INSERT INTO mouvement_stock
          (id, article_id, depot_id, type_mouvement, quantite_delta,
           auteur_id, date_mouvement, cree_le, cree_par, origine)
          VALUES ('m-annexe', 'a1', 'd2', 'entree', 8.0, 't',
-                 '2026-01-01', '2026-01-01', 't', 'test')",
-        [],
-    )
+                 '2026-01-01', '2026-01-01', 't', 'test')", &[])
     .unwrap();
 
-    assert_eq!(compteur(&conn), 50.0, "le principal ne bouge pas");
-    let annexe: f64 = conn
-        .query_row(
-            "SELECT quantite FROM stock_depot WHERE depot_id = 'd2'",
-            [],
-            |r| r.get(0),
-        )
+    assert_eq!(compteur(&mut base), 50.0, "le principal ne bouge pas");
+    let annexe: f64 = base
+        .lire_une(
+            "SELECT quantite FROM stock_depot WHERE depot_id = 'd2'", &[], |r| r.get(0))
+        .unwrap()
         .unwrap();
     assert_eq!(annexe, 8.0);
 }
 
 #[test]
 fn une_base_coherente_ne_signale_aucune_anomalie() {
-    let conn = base();
-    mouvement(&conn, 50.0, "entree");
-    mouvement(&conn, -12.0, "vente");
-    let anomalies = persistance::anomalies_metier(&conn);
+    let mut base = base();
+    mouvement(&mut base, 50.0, "entree");
+    mouvement(&mut base, -12.0, "vente");
+    let anomalies = anomalies_metier_sur_base(&mut base);
     assert!(
         !anomalies.iter().any(|(l, _)| l.contains("correspondent pas")),
         "{anomalies:?}"
@@ -143,15 +145,13 @@ fn une_base_coherente_ne_signale_aucune_anomalie() {
 fn une_ecriture_directe_du_compteur_est_signalee() {
     // C'est la contrepartie du changement : avant, un stock faux
     // n'avait rien derriere lui a comparer. Maintenant si.
-    let conn = base();
-    mouvement(&conn, 50.0, "entree");
-    conn.execute(
-        "UPDATE stock_depot SET quantite = 999 WHERE article_id = 'a1'",
-        [],
-    )
+    let mut base = base();
+    mouvement(&mut base, 50.0, "entree");
+    base.executer(
+        "UPDATE stock_depot SET quantite = 999 WHERE article_id = 'a1'", &[])
     .unwrap();
 
-    let anomalies = persistance::anomalies_metier(&conn);
+    let anomalies = anomalies_metier_sur_base(&mut base);
     let ecart = anomalies
         .iter()
         .find(|(l, _)| l.contains("correspondent pas"));
@@ -171,73 +171,64 @@ fn une_ecriture_directe_du_compteur_est_signalee() {
 /// matin de la mise à jour.
 #[test]
 fn la_reprise_conserve_ce_que_le_commercant_voit() {
-    let conn = Connection::open_in_memory().unwrap();
+    let mut base = Base::ouvrir(":memory:").unwrap();
     // Schema seul, sans les migrations v2 : on simule une base v1.
-    conn.execute_batch(include_str!("../src/persistance/schema.sql"))
-        .unwrap();
-    conn.execute(
+    base.sqlite_mut().unwrap().execute_batch(include_str!("../src/persistance/schema.sql")).unwrap();
+    base.executer(
         "INSERT INTO depot (id, nom, est_defaut, actif, cree_le, modifie_le, origine)
-         VALUES ('d1', 'Principal', 1, 1, '2026-01-01', '2026-01-01', 'test')",
-        [],
-    )
+         VALUES ('d1', 'Principal', 1, 1, '2026-01-01', '2026-01-01', 'test')", &[])
     .unwrap();
-    conn.execute(
+    base.executer(
         "INSERT INTO article (id, nom, unite_base, actif, cree_le, modifie_le, origine)
-         VALUES ('a1', 'Ciment', 'sac', 1, '2026-01-01', '2026-01-01', 'test')",
-        [],
-    )
+         VALUES ('a1', 'Ciment', 'sac', 1, '2026-01-01', '2026-01-01', 'test')", &[])
     .unwrap();
 
     // Le compteur dit 40, l'historique n'en explique que 30 : c'est
     // exactement ce que produisait un import CSV.
-    conn.execute(
+    base.executer(
         "INSERT INTO stock_depot (id, article_id, depot_id, quantite)
-         VALUES ('s1', 'a1', 'd1', 40)",
-        [],
-    )
+         VALUES ('s1', 'a1', 'd1', 40)", &[])
     .unwrap();
-    conn.execute(
+    base.executer(
         "INSERT INTO mouvement_stock
          (id, article_id, depot_id, type_mouvement, quantite_delta,
           auteur_id, date_mouvement, cree_le, cree_par, origine)
          VALUES ('m1', 'a1', 'd1', 'entree', 30, 't',
-                 '2026-01-01', '2026-01-01', 't', 'test')",
-        [],
-    )
+                 '2026-01-01', '2026-01-01', 't', 'test')", &[])
     .unwrap();
 
-    persistance::v2::migrer(&conn).unwrap();
+    migrer(&mut base);
 
-    assert_eq!(compteur(&conn), 40.0, "le stock affiche ne bouge pas");
-    assert_eq!(somme(&conn), 40.0, "l'historique explique enfin les 40");
+    assert_eq!(compteur(&mut base), 40.0, "le stock affiche ne bouge pas");
+    assert_eq!(somme(&mut base), 40.0, "l'historique explique enfin les 40");
 
     // Et l'ecart devient une ligne visible, pas un mystere.
-    let repris: i64 = conn
-        .query_row(
+    let repris: i64 = base
+        .lire_une(
             "SELECT COUNT(*) FROM mouvement_stock
-             WHERE origine = 'migration' AND quantite_delta = 10",
-            [],
-            |r| r.get(0),
-        )
+             WHERE origine = 'migration' AND quantite_delta = 10", &[], |r| r.get(0))
+        .unwrap()
         .unwrap();
     assert_eq!(repris, 1);
 }
 
 #[test]
 fn la_reprise_ne_se_joue_qu_une_fois() {
-    let conn = base();
-    mouvement(&conn, 50.0, "entree");
-    let avant: i64 = conn
-        .query_row("SELECT COUNT(*) FROM mouvement_stock", [], |r| r.get(0))
+    let mut base = avec_du_ciment(base_du_fichier());
+    mouvement(&mut base, 50.0, "entree");
+    let avant: i64 = base
+        .lire_une("SELECT COUNT(*) FROM mouvement_stock", &[], |r| r.get(0))
+        .unwrap()
         .unwrap();
 
     // Rejouer les migrations, comme a chaque demarrage.
-    persistance::v2::migrer(&conn).unwrap();
-    persistance::v2::migrer(&conn).unwrap();
+    migrer(&mut base);
+    migrer(&mut base);
 
-    let apres: i64 = conn
-        .query_row("SELECT COUNT(*) FROM mouvement_stock", [], |r| r.get(0))
+    let apres: i64 = base
+        .lire_une("SELECT COUNT(*) FROM mouvement_stock", &[], |r| r.get(0))
+        .unwrap()
         .unwrap();
     assert_eq!(avant, apres, "aucun ajustement en double");
-    assert_eq!(compteur(&conn), 50.0);
+    assert_eq!(compteur(&mut base), 50.0);
 }

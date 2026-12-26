@@ -6,8 +6,7 @@
 //! qui n'a pas pu s'ecrire ne laisse pas de ligne, et une ligne qui n'a
 //! pas pu s'ecrire defait le geste.
 //!
-//! Pas de version `Connection` : seul le serveur se reconfigure, et il
-//! sert tout par `Base` (D22).
+//! Seul le serveur se reconfigure.
 
 use crate::base::Acces;
 use crate::coeur::reseau_serveur::Reglage;

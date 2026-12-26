@@ -11,14 +11,17 @@
 //! fois, ou qu'aucun des deux n'arrive parce que chacun croit que
 //! l'autre s'en charge.
 
-use rusqlite::Connection;
+mod commun;
 
-use gescom_noyau::{achats, livraisons, persistance, pieces};
+use commun::base_nue;
 
-fn base() -> Connection {
-    let conn = Connection::open_in_memory().expect("base en mémoire");
-    persistance::initialiser_tables(&conn).expect("schéma");
-    conn.execute_batch(
+use gescom_noyau::base::Base;
+use gescom_noyau::parametres;
+use gescom_noyau::{achats, livraisons, pieces};
+
+fn base() -> Base {
+    let mut base = base_nue();
+    base.executer_lot(
         "INSERT INTO depot (id, nom, est_defaut, actif, cree_le, modifie_le, origine)
            VALUES ('d1', 'Principal', 1, 1, '2026-01-01', '2026-01-01', 'test');
          INSERT INTO article (id, nom, unite_base, actif, cree_le, modifie_le, origine)
@@ -36,28 +39,24 @@ fn base() -> Connection {
            VALUES ('p1', 'Patron', 'patron', 1, '2026-01-01', '2026-01-01', 'test');",
     )
     .expect("jeu d'essai");
-    conn
+    base
 }
 
-fn stock(conn: &Connection) -> f64 {
-    conn.query_row(
+fn stock(base: &mut Base) -> f64 {
+    base.lire_une(
         "SELECT COALESCE(SUM(quantite_delta), 0) FROM mouvement_stock
-         WHERE article_id = 'a1'",
-        [],
-        |r| r.get(0),
-    )
+         WHERE article_id = 'a1'", &[], |r| r.get(0))
+    .unwrap()
     .unwrap_or(0.0)
 }
 
 /// Ce que le fournisseur a reellement encaisse, tous paiements
 /// confondus. C'est le chiffre qui doit rester juste : un double
 /// decaissement se voit ici et nulle part ailleurs.
-fn regle(conn: &Connection) -> i64 {
-    conn.query_row(
-        "SELECT COALESCE(SUM(montant), 0) FROM paiement_fournisseur",
-        [],
-        |r| r.get(0),
-    )
+fn regle(base: &mut Base) -> i64 {
+    base.lire_une(
+        "SELECT CAST(COALESCE(SUM(montant), 0) AS BIGINT) FROM paiement_fournisseur", &[], |r| r.get(0))
+    .unwrap()
     .unwrap_or(0)
 }
 
@@ -72,9 +71,9 @@ fn ligne(quantite: f64, prix: i64) -> pieces::LignePieceInput {
     }
 }
 
-fn creer_fournisseur(conn: &Connection, type_piece: &str, quantite: f64) -> String {
-    let v = pieces::creer_piece_fournisseur(
-        conn,
+fn creer_fournisseur(base: &mut Base, type_piece: &str, quantite: f64) -> String {
+    let v = pieces::creer_piece_fournisseur_sur_base(
+        base,
         "f1".to_string(),
         type_piece.to_string(),
         vec![ligne(quantite, 4000)],
@@ -88,26 +87,22 @@ fn creer_fournisseur(conn: &Connection, type_piece: &str, quantite: f64) -> Stri
     v["id"].as_str().unwrap().to_string()
 }
 
-fn ouvrir_caisse(conn: &Connection) {
-    conn.execute(
+fn ouvrir_caisse(base: &mut Base) {
+    base.executer(
         "INSERT INTO session_caisse
            (id, statut, fond_ouverture, cree_le, modifie_le, origine)
-         VALUES ('s1', 'ouverte', 0, '2026-01-01', '2026-01-01', 'test')",
-        [],
-    )
+         VALUES ('s1', 'ouverte', 0, '2026-01-01', '2026-01-01', 'test')", &[])
     .expect("caisse ouverte");
 }
 
-fn recevoir(conn: &mut Connection, piece_id: &str, quantite: f64) {
-    let ligne_id: String = conn
-        .query_row(
-            "SELECT id FROM ligne_piece WHERE piece_id = ?1",
-            rusqlite::params![piece_id],
-            |r| r.get(0),
-        )
+fn recevoir(base: &mut Base, piece_id: &str, quantite: f64) {
+    let ligne_id: String = base
+        .lire_une(
+            "SELECT id FROM ligne_piece WHERE piece_id = ?1", &parametres![piece_id], |r| r.get(0))
+        .unwrap()
         .unwrap();
-    livraisons::enregistrer_livraison(
-        conn,
+    livraisons::enregistrer_livraison_sur_base(
+        base,
         piece_id.to_string(),
         vec![livraisons::LigneLivraison {
             ligne_id,
@@ -126,17 +121,17 @@ fn la_chaine_fournisseur_va_maintenant_jusqu_a_la_facture() {
     // C'etait un bouton mort : l'ecran proposait « → Facture fourn. »
     // sur un bon de reception, et le noyau repondait « conversion non
     // autorisée ».
-    let conn = base();
-    let bcf = creer_fournisseur(&conn, "bon_commande_fournisseur", 10.0);
+    let mut base = base();
+    let bcf = creer_fournisseur(&mut base, "bon_commande_fournisseur", 10.0);
 
-    let brf = pieces::convertir_piece(&conn, bcf, "bon_reception".to_string())
+    let brf = pieces::convertir_piece_sur_base(&mut base, bcf, "bon_reception".to_string())
         .expect("BCF -> BRF");
     let brf = brf["id"].as_str().unwrap().to_string();
     // Le bon de reception nait en brouillon (les prix se corrigent) ;
     // il s'emet — la marchandise entre — avant de se facturer.
-    pieces::changer_statut_piece(&conn, brf.clone(), "emis".to_string()).expect("émettre");
+    pieces::changer_statut_piece_sur_base(&mut base, brf.clone(), "emis".to_string()).expect("émettre");
 
-    let faf = pieces::convertir_piece(&conn, brf, "facture_fournisseur".to_string())
+    let faf = pieces::convertir_piece_sur_base(&mut base, brf, "facture_fournisseur".to_string())
         .expect("BRF -> FAF");
 
     assert!(faf["numero"].as_str().unwrap().starts_with("FAF-"));
@@ -150,20 +145,20 @@ fn la_chaine_fournisseur_va_maintenant_jusqu_a_la_facture() {
 fn une_facture_issue_d_un_bon_de_reception_ne_fait_pas_entrer_deux_fois() {
     // L'erreur a ne pas commettre : la marchandise entre a la
     // reception, puis une seconde fois a la facturation.
-    let mut conn = base();
-    let brf = creer_fournisseur(&conn, "bon_reception", 10.0);
+    let mut base = base();
+    let brf = creer_fournisseur(&mut base, "bon_reception", 10.0);
     // C'est l'emission qui fait entrer ; resaisir la meme quantite
     // ensuite ne fait rien entrer de plus.
-    pieces::changer_statut_piece(&conn, brf.clone(), "emis".to_string()).expect("émettre");
-    recevoir(&mut conn, &brf, 10.0);
-    assert_eq!(stock(&conn), 10.0);
+    pieces::changer_statut_piece_sur_base(&mut base, brf.clone(), "emis".to_string()).expect("émettre");
+    recevoir(&mut base, &brf, 10.0);
+    assert_eq!(stock(&mut base), 10.0);
 
-    let faf = pieces::convertir_piece(&conn, brf, "facture_fournisseur".to_string())
+    let faf = pieces::convertir_piece_sur_base(&mut base, brf, "facture_fournisseur".to_string())
         .expect("BRF -> FAF");
     let faf = faf["id"].as_str().unwrap().to_string();
 
-    let r = achats::valider_facture_fournisseur(
-        &mut conn,
+    let r = achats::valider_facture_fournisseur_sur_base(
+        &mut base,
         faf,
         "credit".to_string(),
         None,
@@ -173,7 +168,7 @@ fn une_facture_issue_d_un_bon_de_reception_ne_fait_pas_entrer_deux_fois() {
     .expect("FAF validée");
 
     assert_eq!(r["stock_entre"], false, "le bon l'a déjà fait entrer");
-    assert_eq!(stock(&conn), 10.0, "dix sacs, pas vingt");
+    assert_eq!(stock(&mut base), 10.0, "dix sacs, pas vingt");
     assert_eq!(r["total"], 40_000);
     assert_eq!(r["statut"], "emis", "à crédit : la dette reste");
 }
@@ -181,11 +176,11 @@ fn une_facture_issue_d_un_bon_de_reception_ne_fait_pas_entrer_deux_fois() {
 #[test]
 fn une_facture_sans_bon_fait_entrer_la_marchandise_elle_meme() {
     // L'autre erreur : que plus personne ne fasse entrer le stock.
-    let mut conn = base();
-    let faf = creer_fournisseur(&conn, "facture_fournisseur", 10.0);
+    let mut base = base();
+    let faf = creer_fournisseur(&mut base, "facture_fournisseur", 10.0);
 
-    let r = achats::valider_facture_fournisseur(
-        &mut conn,
+    let r = achats::valider_facture_fournisseur_sur_base(
+        &mut base,
         faf,
         "credit".to_string(),
         None,
@@ -195,7 +190,7 @@ fn une_facture_sans_bon_fait_entrer_la_marchandise_elle_meme() {
     .expect("FAF validée");
 
     assert_eq!(r["stock_entre"], true);
-    assert_eq!(stock(&conn), 10.0);
+    assert_eq!(stock(&mut base), 10.0);
 }
 
 // =====================================================================
@@ -204,12 +199,12 @@ fn une_facture_sans_bon_fait_entrer_la_marchandise_elle_meme() {
 
 #[test]
 fn une_facture_comptant_sort_l_argent_une_seule_fois() {
-    let mut conn = base();
-    ouvrir_caisse(&conn);
-    let faf = creer_fournisseur(&conn, "facture_fournisseur", 10.0);
+    let mut base = base();
+    ouvrir_caisse(&mut base);
+    let faf = creer_fournisseur(&mut base, "facture_fournisseur", 10.0);
 
-    let r = achats::valider_facture_fournisseur(
-        &mut conn,
+    let r = achats::valider_facture_fournisseur_sur_base(
+        &mut base,
         faf,
         "comptant".to_string(),
         Some("especes".to_string()),
@@ -219,27 +214,25 @@ fn une_facture_comptant_sort_l_argent_une_seule_fois() {
     .expect("FAF validée");
 
     assert_eq!(r["statut"], "paye");
-    assert_eq!(regle(&conn), 40_000);
+    assert_eq!(regle(&mut base), 40_000);
 
-    let sorties: i64 = conn
-        .query_row(
-            "SELECT COALESCE(SUM(montant), 0) FROM mouvement_caisse
-             WHERE sens = 'sortie'",
-            [],
-            |r| r.get(0),
-        )
+    let sorties: i64 = base
+        .lire_une(
+            "SELECT CAST(COALESCE(SUM(montant), 0) AS BIGINT) FROM mouvement_caisse
+             WHERE sens = 'sortie'", &[], |r| r.get(0))
+        .unwrap()
         .unwrap();
     assert_eq!(sorties, 40_000, "le tiroir sort exactement le montant payé");
 }
 
 #[test]
 fn un_acompte_ne_sort_que_l_acompte() {
-    let mut conn = base();
-    ouvrir_caisse(&conn);
-    let faf = creer_fournisseur(&conn, "facture_fournisseur", 10.0);
+    let mut base = base();
+    ouvrir_caisse(&mut base);
+    let faf = creer_fournisseur(&mut base, "facture_fournisseur", 10.0);
 
-    let r = achats::valider_facture_fournisseur(
-        &mut conn,
+    let r = achats::valider_facture_fournisseur_sur_base(
+        &mut base,
         faf,
         "credit".to_string(),
         Some("especes".to_string()),
@@ -249,7 +242,7 @@ fn un_acompte_ne_sort_que_l_acompte() {
     .expect("FAF validée");
 
     assert_eq!(r["statut"], "emis", "il reste une dette");
-    assert_eq!(regle(&conn), 15_000);
+    assert_eq!(regle(&mut base), 15_000);
 }
 
 #[test]
@@ -257,11 +250,11 @@ fn caisse_fermee_la_facture_comptant_est_refusee() {
     // D46 : refuser, plutot qu'ecrire la dette sans sa sortie de
     // caisse. Sinon le comptage du soir tombe faux d'exactement ce
     // montant, sans rien pour l'expliquer.
-    let mut conn = base();
-    let faf = creer_fournisseur(&conn, "facture_fournisseur", 10.0);
+    let mut base = base();
+    let faf = creer_fournisseur(&mut base, "facture_fournisseur", 10.0);
 
-    let refus = achats::valider_facture_fournisseur(
-        &mut conn,
+    let refus = achats::valider_facture_fournisseur_sur_base(
+        &mut base,
         faf,
         "comptant".to_string(),
         Some("especes".to_string()),
@@ -269,18 +262,18 @@ fn caisse_fermee_la_facture_comptant_est_refusee() {
         Some("patron".to_string()),
     );
     assert!(refus.is_err(), "{refus:?}");
-    assert_eq!(regle(&conn), 0, "rien n'a été écrit");
-    assert_eq!(stock(&conn), 0.0);
+    assert_eq!(regle(&mut base), 0, "rien n'a été écrit");
+    assert_eq!(stock(&mut base), 0.0);
 }
 
 #[test]
 fn une_facture_deja_validee_ne_se_valide_pas_deux_fois() {
     // Deux clics sur « valider » doubleraient la dette.
-    let mut conn = base();
-    let faf = creer_fournisseur(&conn, "facture_fournisseur", 10.0);
+    let mut base = base();
+    let faf = creer_fournisseur(&mut base, "facture_fournisseur", 10.0);
 
-    achats::valider_facture_fournisseur(
-        &mut conn,
+    achats::valider_facture_fournisseur_sur_base(
+        &mut base,
         faf.clone(),
         "credit".to_string(),
         None,
@@ -289,8 +282,8 @@ fn une_facture_deja_validee_ne_se_valide_pas_deux_fois() {
     )
     .expect("première validation");
 
-    let refus = achats::valider_facture_fournisseur(
-        &mut conn,
+    let refus = achats::valider_facture_fournisseur_sur_base(
+        &mut base,
         faf,
         "credit".to_string(),
         None,
@@ -298,7 +291,7 @@ fn une_facture_deja_validee_ne_se_valide_pas_deux_fois() {
         Some("patron".to_string()),
     );
     assert!(refus.is_err(), "{refus:?}");
-    assert_eq!(stock(&conn), 10.0, "la marchandise n'entre pas deux fois");
+    assert_eq!(stock(&mut base), 10.0, "la marchandise n'entre pas deux fois");
 }
 
 // =====================================================================
@@ -307,10 +300,10 @@ fn une_facture_deja_validee_ne_se_valide_pas_deux_fois() {
 
 #[test]
 fn une_facture_fournisseur_se_convertit_en_avoir() {
-    let mut conn = base();
-    let faf = creer_fournisseur(&conn, "facture_fournisseur", 10.0);
-    achats::valider_facture_fournisseur(
-        &mut conn,
+    let mut base = base();
+    let faf = creer_fournisseur(&mut base, "facture_fournisseur", 10.0);
+    achats::valider_facture_fournisseur_sur_base(
+        &mut base,
         faf.clone(),
         "credit".to_string(),
         None,
@@ -318,10 +311,10 @@ fn une_facture_fournisseur_se_convertit_en_avoir() {
         Some("patron".to_string()),
     )
     .expect("FAF validée");
-    assert_eq!(stock(&conn), 10.0);
+    assert_eq!(stock(&mut base), 10.0);
 
-    achats::annuler_facture_fournisseur_par_avoir(
-        &mut conn,
+    achats::annuler_facture_fournisseur_par_avoir_sur_base(
+        &mut base,
         faf.clone(),
         None,
         None,
@@ -330,24 +323,20 @@ fn une_facture_fournisseur_se_convertit_en_avoir() {
     )
     .expect("annulation par avoir");
 
-    assert_eq!(stock(&conn), 0.0, "la marchandise repart");
+    assert_eq!(stock(&mut base), 0.0, "la marchandise repart");
 
-    let statut: String = conn
-        .query_row(
-            "SELECT statut FROM piece_commerciale WHERE id = ?1",
-            rusqlite::params![faf],
-            |r| r.get(0),
-        )
+    let statut: String = base
+        .lire_une(
+            "SELECT statut FROM piece_commerciale WHERE id = ?1", &parametres![faf], |r| r.get(0))
+        .unwrap()
         .unwrap();
     assert_eq!(statut, "annule");
 
-    let avf: i64 = conn
-        .query_row(
+    let avf: i64 = base
+        .lire_une(
             "SELECT COUNT(*) FROM piece_commerciale
-             WHERE type_piece = 'avoir_fournisseur'",
-            [],
-            |r| r.get(0),
-        )
+             WHERE type_piece = 'avoir_fournisseur'", &[], |r| r.get(0))
+        .unwrap()
         .unwrap();
     assert_eq!(avf, 1, "un avoir fournisseur, et un seul");
 }
@@ -357,11 +346,11 @@ fn un_brouillon_ne_s_annule_pas_par_avoir() {
     // Un brouillon n'a produit NI dette NI stock : lui fabriquer un
     // avoir inventerait un credit chez un fournisseur a qui l'on ne
     // doit rien (D42, meme raisonnement que le retour sans facture).
-    let mut conn = base();
-    let faf = creer_fournisseur(&conn, "facture_fournisseur", 10.0);
+    let mut base = base();
+    let faf = creer_fournisseur(&mut base, "facture_fournisseur", 10.0);
 
-    let refus = achats::annuler_facture_fournisseur_par_avoir(
-        &mut conn,
+    let refus = achats::annuler_facture_fournisseur_par_avoir_sur_base(
+        &mut base,
         faf,
         None,
         None,
@@ -369,30 +358,26 @@ fn un_brouillon_ne_s_annule_pas_par_avoir() {
         Some("patron".to_string()),
     );
     assert!(refus.is_err(), "{refus:?}");
-    let avf: i64 = conn
-        .query_row(
+    let avf: i64 = base
+        .lire_une(
             "SELECT COUNT(*) FROM piece_commerciale
-             WHERE type_piece = 'avoir_fournisseur'",
-            [],
-            |r| r.get(0),
-        )
+             WHERE type_piece = 'avoir_fournisseur'", &[], |r| r.get(0))
+        .unwrap()
         .unwrap();
     assert_eq!(avf, 0);
 }
 
 #[test]
 fn une_facture_client_ne_se_valide_pas_par_le_chemin_fournisseur() {
-    let mut conn = base();
-    conn.execute(
+    let mut base = base();
+    base.executer(
         "INSERT INTO client
            (id, code, nom, est_generique, actif, cree_le, modifie_le, origine)
          VALUES ('c1', 'CLIENT00001', 'Awa', 0, 1,
-                 '2026-01-01', '2026-01-01', 'test')",
-        [],
-    )
+                 '2026-01-01', '2026-01-01', 'test')", &[])
     .unwrap();
-    let facture = pieces::creer_piece(
-        &conn,
+    let facture = pieces::creer_piece_sur_base(
+        &mut base,
         "c1".to_string(),
         "facture".to_string(),
         vec![ligne(1.0, 1000)],
@@ -405,8 +390,8 @@ fn une_facture_client_ne_se_valide_pas_par_le_chemin_fournisseur() {
     )
     .unwrap();
 
-    let refus = achats::valider_facture_fournisseur(
-        &mut conn,
+    let refus = achats::valider_facture_fournisseur_sur_base(
+        &mut base,
         facture["id"].as_str().unwrap().to_string(),
         "credit".to_string(),
         None,

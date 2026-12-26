@@ -7,8 +7,7 @@
 //! base, elle survit au redemarrage du serveur — c'est justement apres
 //! une coupure que l'horloge repart en arriere.
 //!
-//! Pas de version `Connection` : le serveur sert tout par `Base` (D22),
-//! et c'est lui seul qui juge l'heure d'une ecriture (`api::rpc`).
+//! C'est le serveur seul qui juge l'heure d'une ecriture (`api::rpc`).
 
 use serde_json::{json, Value};
 

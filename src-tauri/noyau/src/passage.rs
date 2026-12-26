@@ -78,10 +78,6 @@ mod tests_impression {
     }
 }
 
-// =====================================================================
-//  Sur `Base` (le serveur, les deux moteurs)
-// =====================================================================
-
 /// Ce client est-il LE « Comptant » de ce dossier (pas une fiche de
 /// passage) ? C'est lui, et lui seul, que l'on remplace.
 pub fn est_le_comptant_sur(acces: &mut impl Acces, client_id: &str) -> bool {
@@ -437,54 +433,4 @@ pub fn rattacher_sur(base: &mut Base, passage_id: String, client_id: String) -> 
         "client_nom": nom_client,
         "deplaces": deplaces,
     }))
-}
-
-// =====================================================================
-//  Sur `rusqlite` (les facades `Connection`, un seul dossier)
-// =====================================================================
-
-/// Voir `est_le_comptant_sur`.
-pub fn est_le_comptant(conn: &rusqlite::Connection, client_id: &str) -> bool {
-    conn.query_row(
-        "SELECT 1 FROM client WHERE id = ?1 AND est_generique = 1 AND statut <> ?2",
-        rusqlite::params![client_id, STATUT],
-        |r| r.get::<_, i64>(0),
-    )
-    .is_ok()
-}
-
-/// Voir `creer_fiche_sur` — dans la transaction de la vente.
-pub fn creer_fiche(conn: &rusqlite::Connection, maintenant: &str, auteur: &str) -> Result<(String, String), String> {
-    let rang = crate::argent::suivant(conn, "PAS")?;
-    let code = format!("PAS-{rang:06}");
-    let id = uuid::Uuid::new_v4().to_string();
-    conn.execute(
-        "INSERT INTO client
-           (id, code, nom, est_generique, actif, cree_le, modifie_le,
-            cree_par, modifie_par, origine, statut)
-         VALUES (?1, ?2, ?3, 1, 1, ?4, ?4, ?5, ?5, 'app', ?6)",
-        rusqlite::params![id, code, NOM, maintenant, auteur, STATUT],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok((id, code))
-}
-
-/// Voir `figer_noms_sur`.
-pub fn figer_noms(conn: &rusqlite::Connection, client_id: &str) -> Result<(), String> {
-    conn.execute(
-        "UPDATE piece_commerciale
-         SET tiers_nom = (SELECT c.nom FROM client c WHERE c.id = ?1)
-         WHERE tiers_type = 'client' AND tiers_id = ?1
-           AND tiers_nom IS NULL AND statut <> 'brouillon'",
-        rusqlite::params![client_id],
-    )
-    .map_err(|e| e.to_string())?;
-    conn.execute(
-        "UPDATE vente
-         SET client_nom = (SELECT c.nom FROM client c WHERE c.id = ?1)
-         WHERE client_id = ?1 AND client_nom IS NULL",
-        rusqlite::params![client_id],
-    )
-    .map(|_| ())
-    .map_err(|e| e.to_string())
 }

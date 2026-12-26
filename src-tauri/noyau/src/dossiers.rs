@@ -1524,9 +1524,7 @@ pub fn dossier_ouvert_sur(base: &mut Base, dossier_id: &str) -> Result<Dossier, 
 ///
 /// Ses dates de travail sont DONNEES (D21), proposees a l'annee
 /// civile : c'est son premier exercice. Sur SQLite comme sur
-/// PostgreSQL (D22) — le serveur sert tout par `Base` (D-2). La fenetre
-/// monoposte, elle, n'a pas de commande pour creer un dossier : elle
-/// reste a un seul.
+/// PostgreSQL (D22) — le serveur sert tout par `Base` (D-2).
 pub fn creer_dossier_sur(
     base: &mut Base,
     code: String,
@@ -1738,8 +1736,7 @@ const DATES_ECRITES: &[(&str, &str)] = &[
 /// ancienne ecriture. Rend ce qu'elle a fait (`None` : deja faite).
 ///
 /// Appelee par `amorcage::amorcer` (PostgreSQL, base neuve) et par le
-/// serveur au demarrage sur un fichier SQLite ; la fenetre monoposte
-/// n'en a pas besoin (un dossier, pas de garde-fou de dates).
+/// serveur au demarrage sur un fichier SQLite.
 pub fn migrer_dossier_d_origine_sur(base: &mut Base) -> Result<Option<serde_json::Value>, String> {
     let deja = base
         .lire_une(

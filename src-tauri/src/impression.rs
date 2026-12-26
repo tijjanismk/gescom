@@ -12,8 +12,6 @@
 //! Une webview Tauri n'ajoute rien. On garde toute la mise en page HTML
 //! et on obtient un document propre.
 
-#![allow(unused_imports)]
-
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 /// Le titre que le document se donne quand la boîte d'impression se
@@ -110,6 +108,17 @@ pub async fn imprimer_facture(
         }
     }
     Err(format!("Impossible d'ouvrir la fenêtre d'impression : {derniere_erreur}"))
+}
+
+/// L'impression d'une piece (devis, facture, bon) : le meme chemin, sous
+/// le nom que les ecrans Pieces et Fiche client appellent.
+#[tauri::command]
+pub async fn imprimer_piece(
+    app: tauri::AppHandle,
+    html: String,
+    nom_fichier: Option<String>,
+) -> Result<String, String> {
+    imprimer_facture(app, html, nom_fichier).await
 }
 
 /// Les documents de plus d'un jour : le dossier temporaire ne doit pas

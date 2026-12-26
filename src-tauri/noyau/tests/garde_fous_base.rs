@@ -187,13 +187,6 @@ fn la_caisse_par_utilisateur_est_refusee_et_une_base_qui_l_avait_garde_un_tiroir
         .lire_une("SELECT valeur FROM config_app WHERE cle = 'caisse_par_utilisateur'", &[], |r| r.get::<String>(0))
         .unwrap();
     assert_eq!(v.as_deref(), Some("0"));
-
-    // La version `Connection` (fenetre monoposte), meme regle.
-    if let Some(conn) = base.sqlite() {
-        assert!(caisses::definir_par_utilisateur(conn, true).unwrap_err().starts_with("MODE_CAISSE_INDISPONIBLE"));
-        assert!(!caisses::par_utilisateur(conn));
-        assert_eq!(caisses::exiger(conn, Some("x")).unwrap(), sid);
-    }
 }
 
 // =====================================================================
@@ -219,11 +212,11 @@ fn les_lignes_d_une_piece_disent_leur_tiers_et_le_serveur_en_masque_les_prix() {
     .unwrap();
     let devis_id = devis["id"].as_str().unwrap().to_string();
 
-    let lignes_f = pieces::lire_lignes_piece_sur_base(&mut base, bcf_id.clone()).unwrap();
+    let lignes_f = pieces::lire_lignes_piece_sur_base(&mut base, bcf_id).unwrap();
     assert_eq!(lignes_f.len(), 1);
     assert_eq!(lignes_f[0]["tiers_type"], "fournisseur");
     assert_eq!(lignes_f[0]["prix_unitaire"], sucre.3);
-    let lignes_c = pieces::lire_lignes_piece_sur_base(&mut base, devis_id.clone()).unwrap();
+    let lignes_c = pieces::lire_lignes_piece_sur_base(&mut base, devis_id).unwrap();
     assert_eq!(lignes_c[0]["tiers_type"], "client");
 
     // Ce que le serveur rend a qui n'a ni `achats:lire_prix` ni
@@ -236,14 +229,6 @@ fn les_lignes_d_une_piece_disent_leur_tiers_et_le_serveur_en_masque_les_prix() {
     let mut c = serde_json::Value::Array(lignes_c.clone());
     lecture::filtrer("lire_lignes_piece", sans, "u", &mut c);
     assert_eq!(c[0]["prix_unitaire"], sucre.3, "le devis client garde ses prix");
-
-    // La version `Connection` dit le tiers aussi.
-    if let Some(conn) = base.sqlite() {
-        let l = pieces::lire_lignes_piece(conn, bcf_id).unwrap();
-        assert_eq!(l[0]["tiers_type"], "fournisseur");
-        let l = pieces::lire_lignes_piece(conn, devis_id).unwrap();
-        assert_eq!(l[0]["tiers_type"], "client");
-    }
 }
 
 // =====================================================================
@@ -260,16 +245,11 @@ fn un_article_non_suivi_reste_achetable_et_la_lecture_des_achats_le_dit() {
     base.executer("UPDATE article SET gere_en_stock = 0 WHERE id = ?1", &parametres![sucre.0.clone()]).unwrap();
 
     // La lecture des ecrans d'achat (Achats, nouvelle piece) porte le
-    // drapeau, dans ses deux versions.
+    // drapeau.
     let articles = catalogue::lire_articles_avec_unites_sur(&mut base, false, None).unwrap();
     let drapeau = |id: &str| articles.iter().find(|a| a["id"] == id).map(|a| a["gere_en_stock"].clone());
     assert_eq!(drapeau(&sucre.0), Some(serde_json::json!(false)));
     assert_eq!(drapeau(&riz.0), Some(serde_json::json!(true)));
-    if let Some(conn) = base.sqlite() {
-        let articles = catalogue::lire_articles_avec_unites(conn, false, None).unwrap();
-        let a = articles.iter().find(|a| a["id"] == sucre.0.as_str()).unwrap();
-        assert_eq!(a["gere_en_stock"], false);
-    }
 
     // Il reste achetable : une piece fournisseur le prend.
     let f = fournisseur(&mut base, "Grossiste");

@@ -23,6 +23,16 @@ pub fn base_neuve() -> Base {
     preparer(false)
 }
 
+/// Une base prete, sans magasin, client, role ni compte : le scenario pose
+/// les siens, avec ses propres identifiants (`d1`, `a1`…).
+pub fn base_nue() -> Base {
+    let mut base = preparer(false);
+    for table in ["utilisateur_auth", "utilisateur", "role", "client", "depot"] {
+        base.executer(&format!("DELETE FROM {table}"), &[]).unwrap();
+    }
+    base
+}
+
 fn preparer(demo: bool) -> Base {
     let mut base = match std::env::var("GESCOM_PG") {
         Ok(url) => {

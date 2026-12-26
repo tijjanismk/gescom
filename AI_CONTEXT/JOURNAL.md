@@ -3699,3 +3699,47 @@ relecture). Chacun lit le chiffre par tous les écrans qui le donnent,
 sur les deux moteurs et dans les deux versions. Un test AJOUTÉ à `routes.rs`
 pour la clé (`une_vente_renvoyee_avec_sa_cle_revient_sans_se_dedoubler`).
 Aucun test existant modifié.
+
+## 25/12/2026 — Lot 9 de la revue : une seule version
+
+262 fonctions `Connection` et 27 fichiers de façades retirés, environ
+18 000 lignes de moins (D69). Fait à la machine, en suivant les appels
+depuis le serveur, puis jugé par le compilateur ; hors commentaires, le
+noyau ne gagne que le contrôle des compteurs.
+
+**Tests réécrits sur `Base`, mêmes noms, mêmes vérifications** :
+`caisse_solde`, `catalogue`, `livraison_stock`, `miroir_fournisseur`,
+`reseau`, `filtres_lies`, `numerotation`, `permissions`, `seed`,
+`stock_mouvements`. Les 20 scénarios de `tests_multi_depot` (la fenêtre)
+sont `noyau/tests/multi_depot_base.rs`. Sauf `seed`, et ce qui juge la mise
+à jour d'une base ancienne, ils passent aussi sur PostgreSQL.
+
+**Moitié « Fenetre » retirée**, l'autre gardée telle quelle :
+`annulations_base`, `chiffres_base`, `etats_base`, `saisie_base`,
+`import_articles_base` ; blocs `Connection` répétant l'assertion du dessus :
+`colonnes_base`, `documents_base`, `garde_fous_base`.
+
+**Renommés et passés sur les deux moteurs** :
+- `donnees_base::les_versions_de_la_fenetre_suivent` →
+  `les_corrections_tiennent_ensemble_sur_une_meme_boutique` ;
+- `retours_chiffres_base::la_version_fenetre_suit_les_memes_regles` →
+  `une_vente_un_retour_un_reglement_et_tous_les_ecrans_se_tiennent` ;
+- `revue_v2_base::sur_sqlite_la_vente_juge_aussi_ses_lignes` →
+  `la_vente_juge_aussi_ses_lignes` ;
+- `tva_boutique_base::la_fenetre_suit_la_meme_regle` →
+  `sans_tva_tous_les_articles_se_servent_a_leur_prix`.
+
+**Retirés, la règle étant déjà jugée** (à droite) :
+- `colonnes_base::la_conversion_cote_connection_recopie_aussi` →
+  `convertir_une_piece_garde_les_colonnes_de_sa_source` ;
+- dans `pieces_dettes_base` : `la_part_reglee_par_avoir_n_est_pas_due` →
+  `une_facture_reglee_en_partie_par_avoir_n_imprime_que_le_vrai_reste` ;
+  `le_brouillon_fournisseur_n_est_pas_une_dette` →
+  `une_facture_fournisseur_en_brouillon_n_est_pas_une_dette` ;
+  `un_entete_csv_se_lit_par_ses_noms` →
+  `un_entete_incomplet_se_lit_par_ses_noms` et
+  `une_colonne_inconnue_ou_manquante_refuse_le_fichier_sans_rien_ecrire` ;
+  `le_recu_garde_le_nom_du_jour_de_la_vente` →
+  `le_recu_d_une_vente_sans_piece_garde_le_nom_du_jour_de_la_vente`.
+
+**Pas vu** : la vraie fenêtre.
