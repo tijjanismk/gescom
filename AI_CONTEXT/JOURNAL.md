@@ -3781,3 +3781,11 @@ défaisait le règlement d'un autre) : corrigées, chacune avec son test.
 une seule fois), vente perdue après un retour partiel, homonymes, facture du
 cahier, caissier qui encaisse une dette, chèque pris au comptoir puis rejeté,
 journaux comptables. **Pas vu** : deux caisses à la fois, l'impression.
+
+## Gescom 1.14.0, Serveur 0.4.0, Équipe 0.2.2 — 26/12/2026
+
+La première version qui porte toute la revue (D59 à D70) et les neuf défauts
+(D71). Demandée pour une boutique neuve à un seul ordinateur. Équipe est
+refaite aussi : la grille des jours travaillés a changé. Les installeurs
+restent sur le poste ; aucun n'a été lancé ici. Les PDF des manuels ne sont
+pas refaits : `MANUEL.md` a changé depuis.
