@@ -2519,8 +2519,8 @@ Décidé en codant :
 
 Le lot 4 de la revue générale (A1, A5, A7, B4, B5, B11). Règles pures
 dans `coeur::annulations`, appelées par les deux versions. Décidé en
-codant ; **les points 2 et 4 touchent l'argent : à valider par le
-propriétaire**.
+codant ; les points 2 et 4 touchent l'argent : **validés par le
+propriétaire le 26/12/2026** (« Oui, garder les quatre »).
 
 1. **Un avoir se consomme sur la vente qu'il paie** : celle de ce client,
    ni annulée ni irrécouvrable, et jamais plus que ce qu'elle doit. Le
@@ -2647,7 +2647,8 @@ les deux lots se livrent ensemble.
    effacé : refusé, avec « ou 0 pour un cadeau ». Prix « 0 » tapé : 0 F,
    la règle déjà écrite dans `coeur/saisie.rs` (« prix nul = cadeau »).
 6. **Une remise en francs déplace un prix de quelques francs pour tomber
-   juste** quand c'est possible ; sinon l'écart s'affiche (*à valider*). En pourcentage on
+   juste** quand c'est possible ; sinon l'écart s'affiche (**validé par le
+   propriétaire le 26/12/2026**). En pourcentage on
    ne déplace aucun prix : un franc ferait dépasser le plafond.
 7. **Chaque encaissement repart des espèces.** Un chèque demande son
    numéro : le serveur le refusait déjà sans.
@@ -2814,7 +2815,8 @@ correction des lots 2 à 8 a donc été écrite et vérifiée deux fois.
    numérotation en retard sur les pièces émises » (un numéro déjà pris
    ressortirait, et la vente serait refusée devant le client). Il est
    dans `parametres::anomalies_metier_sur_base`, donc le diagnostic de
-   Paramètres le dit de nouveau, sur les deux moteurs.
+   Paramètres le dit de nouveau, sur les deux moteurs (**validé par le
+   propriétaire le 26/12/2026**).
 5. **Les tests** : un test qui juge une règle est réécrit sur `Base` ;
    seul celui dont la règle est déjà jugée ailleurs est retiré. La liste
    est dans le JOURNAL.
