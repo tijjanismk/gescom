@@ -2855,5 +2855,13 @@ avoir : on ne devait plus rien (D63, point 4), mais la liste proposait
    après l'impression ou « Annuler ». `verifier:papiers` refuse un papier
    qui aurait le sien.
 
-**Reste à trancher** : un achat rendu en partie seulement garde son plein
-reste dans la liste (ALERTES).
+5. **Un achat rendu en partie ne demande que la différence** — tranché par
+   le propriétaire le 26/12/2026 (« oui, la liste doit proposer 30 000 F »,
+   pour 40 000 F achetés et 10 000 F rendus en avoir). La liste, le papier,
+   le reçu, l'historique de la fiche et les factures ouvertes disent le même
+   reste ; un règlement global n'y met que cette différence. Un retour
+   remboursé en argent ne le baisse pas.
+6. **Décidé en codant** : un règlement qui vise cette facture et dépasse ce
+   reste est refusé, avec le montant à payer. Sans avoir, rien ne change :
+   le trop-payé reste une avance. La facture passe « Payé » quand ce qui
+   restait est payé, avoir déduit.

@@ -1542,8 +1542,8 @@ pub(crate) const AVOIRS_DE_LA_FACTURE: &str = "
          AND av.statut NOT IN ('paye', 'annule', 'brouillon')), 0) AS BIGINT)";
 
 /// Les factures ouvertes d'un fournisseur avec leur reste, de la plus
-/// ancienne a la plus recente. Une facture soldee par son avoir n'en a
-/// plus : un reglement global ne s'y perd pas.
+/// ancienne a la plus recente, ce qui a ete rendu en avoir deduit : un
+/// reglement global n'y met que ce qu'elle demande encore.
 fn factures_ouvertes_sur(acces: &mut impl Acces, fournisseur_id: &str) -> Result<Vec<(String, i64)>, String> {
     let dossier = acces.dossier().to_string();
     acces
@@ -1563,19 +1563,17 @@ fn factures_ouvertes_sur(acces: &mut impl Acces, fournisseur_id: &str) -> Result
             &parametres![fournisseur_id, dossier],
             |r| {
                 let (total, paye) = (r.get::<i64>(1)?, r.get::<i64>(2)?);
-                let soldee = crate::coeur::annulations::soldee_par_avoir(total, paye, r.get::<i64>(3)?);
-                Ok((r.get::<String>(0)?, if soldee { 0 } else { total - paye }))
+                Ok((r.get::<String>(0)?, crate::coeur::annulations::reste_a_payer(total, paye, r.get::<i64>(3)?)))
             },
         )
         .map_err(|e| e.0)
 }
 
-/// Une facture dont la marchandise est repartie ne se paie plus : la
-/// liste proposait encore son reste, et l'argent sortait du tiroir une
-/// seconde fois (26/12/2026).
-fn refuser_si_soldee_par_avoir(acces: &mut impl Acces, piece_id: &str) -> Result<(), String> {
+/// Une facture fournisseur en trois montants : son total, ce qui a ete
+/// paye dessus, ses avoirs non rembourses.
+pub(crate) fn chiffres_facture_fournisseur_sur(acces: &mut impl Acces, piece_id: &str) -> Result<(i64, i64, i64), String> {
     let dossier = acces.dossier().to_string();
-    let (total, paye, avoirs) = acces
+    Ok(acces
         .lire_une(
             &format!("SELECT CAST(COALESCE((SELECT SUM(lp.montant_ht + lp.montant_tva)
                        FROM ligne_piece lp WHERE lp.piece_id = pc.id), 0) AS BIGINT),
@@ -1587,13 +1585,7 @@ fn refuser_si_soldee_par_avoir(acces: &mut impl Acces, piece_id: &str) -> Result
             |r| Ok((r.get::<i64>(0)?, r.get::<i64>(1)?, r.get::<i64>(2)?)),
         )
         .map_err(|e| e.0)?
-        .unwrap_or((0, 0, 0));
-    if crate::coeur::annulations::soldee_par_avoir(total, paye, avoirs) {
-        return Err("Cette facture est soldée par son avoir : sa marchandise est repartie, il n'y a plus rien \
-                    à payer dessus. Pour une autre dette, régler depuis la fiche du fournisseur."
-            .to_string());
-    }
-    Ok(())
+        .unwrap_or((0, 0, 0)))
 }
 
 pub fn reallouer_globaux_sur(acces: &mut impl Acces, fournisseur_id: &str, _now: &str) -> Result<i64, String> {
@@ -1650,28 +1642,31 @@ pub fn reallouer_globaux_sur(acces: &mut impl Acces, fournisseur_id: &str, _now:
 pub fn imputer_paiements_fournisseur_sur(acces: &mut impl Acces, fournisseur_id: &str, now: &str) -> Result<Vec<String>, String> {
     reallouer_globaux_sur(acces, fournisseur_id, now)?;
     let dossier = acces.dossier().to_string();
-    let factures: Vec<(String, String, String, i64, i64)> = acces
+    let factures: Vec<(String, String, String, i64, i64, i64)> = acces
         .lire_plusieurs(
-            "SELECT pc.id, pc.numero, pc.statut,
+            &format!("SELECT pc.id, pc.numero, pc.statut,
                     CAST(COALESCE((SELECT SUM(lp.montant_ht + lp.montant_tva)
                        FROM ligne_piece lp WHERE lp.piece_id = pc.id), 0) AS BIGINT),
                     CAST(COALESCE((SELECT SUM(pf.montant)
-                       FROM paiement_fournisseur pf WHERE pf.piece_id = pc.id), 0) AS BIGINT)
+                       FROM paiement_fournisseur pf WHERE pf.piece_id = pc.id), 0) AS BIGINT),
+                    {AVOIRS_DE_LA_FACTURE}
              FROM piece_commerciale pc
              WHERE pc.tiers_type = 'fournisseur' AND pc.tiers_id = ?1
                AND pc.type_piece = 'facture_fournisseur'
                AND pc.statut NOT IN ('annule', 'brouillon')
                AND pc.dossier_id = ?2
-             ORDER BY pc.date_piece ASC",
+             ORDER BY pc.date_piece ASC"),
             &parametres![fournisseur_id, dossier.clone()],
-            |r| Ok((r.get::<String>(0)?, r.get::<String>(1)?, r.get::<String>(2)?, r.get::<i64>(3)?, r.get::<i64>(4)?)),
+            |r| Ok((r.get::<String>(0)?, r.get::<String>(1)?, r.get::<String>(2)?, r.get::<i64>(3)?, r.get::<i64>(4)?, r.get::<i64>(5)?)),
         )
         .map_err(|e| e.0)?;
 
     let mut soldees = Vec::new();
-    for (piece_id, numero, statut_actuel, total, impute) in factures {
-        // Meme seuil que le cote client (D41).
-        let nouveau = if total > 0 && crate::coeur::calcul::reste_exigible(total, impute) == 0 { "paye" } else { "emis" };
+    for (piece_id, numero, statut_actuel, total, impute, avoirs) in factures {
+        // Meme seuil que le cote client (D41). « Paye » demande un paiement :
+        // une facture rendue sans avoir rien verse n'a pas ete payee.
+        let soldee = impute > 0 && crate::coeur::annulations::reste_a_payer(total, impute, avoirs) == 0;
+        let nouveau = if total > 0 && soldee { "paye" } else { "emis" };
         if nouveau != statut_actuel {
             acces
                 .executer(
@@ -1724,7 +1719,8 @@ pub fn regler_dette_fournisseur_datee_sur_base(
             )
             .map_err(|e| e.0)?;
         juger_piece_reglee(trouvee, &fournisseur_id)?;
-        refuser_si_soldee_par_avoir(base, p)?;
+        let (total, paye, avoirs) = chiffres_facture_fournisseur_sur(base, p)?;
+        crate::coeur::annulations::juger_reglement(total, paye, avoirs, montant)?;
     }
     // Le « Fournisseur divers » n'a pas de dette : un reglement sur lui
     // sortirait de l'argent du tiroir vers personne.

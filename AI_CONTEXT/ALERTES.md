@@ -18,13 +18,12 @@ semblent vivantes.
   verts, rouges et bleus pas passés au crible (rouge 600 et vert 600
   frôlent 4,5:1 sur blanc) ; ni clavier ni zoom 200 % vérifiés.
 
-## Trouvé le 26/12/2026 en essayant la vraie fenêtre, pas fait
+## Trouvé le 26/12/2026 en corrigeant D70, pas fait
 
-- **Un achat rendu EN PARTIE garde son plein reste** dans Pièces →
-  fournisseur (40 000 achetés, 10 000 rendus en avoir : la liste dit
-  40 000, la fiche du fournisseur 30 000). Payer ce que la liste propose
-  sort 10 000 F de trop, gardés en avance chez lui. À trancher par le
-  propriétaire (D70, « Reste à trancher »).
+- **La ligne de l'AVOIR fournisseur garde sa pleine valeur** dans Pièces
+  (« Crédit non consommé 10 000 F »), même quand la facture qu'il réduit
+  l'a déjà déduit. Aucun total ne compte les deux, et la dette est juste ;
+  mais les deux lignes, lues ensemble, le disent deux fois.
 
 ## Trouvé le 24/12/2026 en faisant le lot 0 (D59), pas fait
 

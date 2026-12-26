@@ -599,7 +599,14 @@ pub fn lire_fiche_fournisseur_sur_base(base: &mut Base, fournisseur_id: String) 
                                    FROM ligne_piece lp WHERE lp.piece_id = pf.piece_id), 0) AS BIGINT),
                     CAST(COALESCE((SELECT SUM(y.montant) FROM paiement_fournisseur y
                                    WHERE y.piece_id = pf.piece_id
-                                     AND y.date_paiement <= pf.date_paiement), 0) AS BIGINT)
+                                     AND y.date_paiement <= pf.date_paiement), 0) AS BIGINT),
+                    -- Ce qui etait deja rendu en avoir ce jour-la (D70).
+                    CAST(COALESCE((SELECT SUM(la.montant_ht + la.montant_tva)
+                                   FROM piece_commerciale av JOIN ligne_piece la ON la.piece_id = av.id
+                                   WHERE av.piece_origine_id = pf.piece_id
+                                     AND av.type_piece = 'avoir_fournisseur'
+                                     AND av.statut NOT IN ('paye', 'annule', 'brouillon')
+                                     AND av.date_piece <= pf.date_paiement), 0) AS BIGINT)
              FROM paiement_fournisseur pf
              LEFT JOIN utilisateur u ON u.id = pf.auteur_id
              LEFT JOIN piece_commerciale pc ON pc.id = pf.piece_id
@@ -619,7 +626,7 @@ pub fn lire_fiche_fournisseur_sur_base(base: &mut Base, fournisseur_id: String) 
                     "numero_facture": r.get::<String>(6)?,
                     "est_annulation": r.get::<bool>(7)?,
                     "annule":         r.get::<bool>(8)?,
-                    "reste_apres":    crate::coeur::calcul::reste_exigible(total_faf, verse_cumule),
+                    "reste_apres":    crate::coeur::annulations::reste_a_payer(total_faf, verse_cumule, r.get::<i64>(11)?),
                 }))
             },
         )
@@ -731,19 +738,8 @@ pub fn annuler_paiement_fournisseur_sur_base(
 
     // La FAF soldee redevient due.
     if let Some(ref pid) = piece_id {
-        let (total, verse): (i64, i64) = tx
-            .lire_une(
-                "SELECT CAST(COALESCE((SELECT SUM(lp.montant_ht + lp.montant_tva)
-                                       FROM ligne_piece lp WHERE lp.piece_id = ?1), 0) AS BIGINT),
-                        CAST(COALESCE((SELECT SUM(montant) FROM paiement_fournisseur
-                                       WHERE piece_id = ?1), 0) AS BIGINT)
-                 FROM piece_commerciale WHERE id = ?1 AND dossier_id = ?2",
-                &parametres![pid.clone(), dossier.clone()],
-                |r| Ok((r.get::<i64>(0)?, r.get::<i64>(1)?)),
-            )
-            .map_err(|e| e.0)?
-            .unwrap_or((0, 0));
-        if crate::coeur::calcul::reste_exigible(total, verse) > 0 {
+        let (total, verse, avoirs) = crate::argent::chiffres_facture_fournisseur_sur(&mut tx, pid)?;
+        if crate::coeur::annulations::reste_a_payer(total, verse, avoirs) > 0 {
             let _ = tx.executer(
                 "UPDATE piece_commerciale SET statut = 'emis', modifie_le = ?1
                  WHERE id = ?2 AND statut = 'paye' AND dossier_id = ?3",

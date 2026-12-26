@@ -3752,3 +3752,9 @@ onze papiers laissaient la fenêtre d'impression ouverte.
 Tests ajoutés dans `annulations_base` : `un_achat_rendu_en_entier_ne_se_paie_plus`,
 `un_reglement_global_ne_va_pas_sur_un_achat_rendu`,
 `un_achat_rendu_en_partie_se_paie_toujours`. Aucun test existant affaibli.
+
+**Ensuite, le même jour**, l'achat rendu en partie (D70, point 5) : quatre
+scénarios de plus dans `annulations_base`. L'unitaire écrit le matin pour
+D70 disait l'inverse (« rendue en partie : comme avant ») : il suit le choix
+du propriétaire, sous le nom
+`une_facture_ne_demande_que_ce_qui_n_est_ni_paye_ni_rendu`.

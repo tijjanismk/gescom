@@ -78,6 +78,15 @@ interface Piece {
  *  retour. La liste fournisseur de la fenêtre n'a pas `encaisse`. */
 const encaisse = (p: Piece) => p.encaisse ?? p.total_paye ?? 0;
 const eteintParRetour = (p: Piece) => (p.total_paye ?? 0) - encaisse(p);
+/** Une facture d'achat dont une part est repartie en avoir : ce qui
+ *  manque entre le total, le payé et le reste (D70). Sous 5 F, c'est un
+ *  arrondi soldé (D41). Prix masqués : rien à dire. */
+const deduitParAvoir = (p: Piece) => {
+  if (p.type_piece !== "facture_fournisseur" || p.total_ttc == null || p.reste == null) return 0;
+  if (["annule", "brouillon"].includes(p.statut)) return 0;
+  const rendu = p.total_ttc - (p.total_paye ?? 0) - p.reste;
+  return rendu > 5 ? rendu : 0;
+};
 
 // Un retour sur une facture a credit eteint la dette, et la facture
 // passe « Payé » sans un franc encaisse. Toute la marchandise revenue :
@@ -488,6 +497,11 @@ function ModalEncaisser({
             {eteintParRetour(piece) > 0 && (
               <div className="flex justify-between text-muted-foreground">
                 <span>Éteint par un retour</span><span>{fmt(eteintParRetour(piece))}</span>
+              </div>
+            )}
+            {deduitParAvoir(piece) > 0 && (
+              <div className="flex justify-between text-muted-foreground">
+                <span>Déduit par avoir</span><span>−{fmt(deduitParAvoir(piece))}</span>
               </div>
             )}
             <div className="flex justify-between font-bold border-t
@@ -1625,6 +1639,11 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
                       {p.remise_montant > 0 && (
                         <p className="text-xs text-orange-800 font-normal">
                           −{fmt(p.remise_montant)}
+                        </p>
+                      )}
+                      {deduitParAvoir(p) > 0 && (
+                        <p className="text-xs text-muted-foreground font-normal">
+                          −{fmt(deduitParAvoir(p))} déduits par avoir
                         </p>
                       )}
                       {p.retour && p.retour.montant > 0 && formesDuRetour(p.retour).map(f => (

@@ -720,8 +720,7 @@ pub fn lire_donnees_recu_sur_base(base: &mut Base, paiement_id: String, cote: St
                 &parametres![paiement_id, dossier],
                 |r| {
                     let (total, paye) = (r.get::<i64>(0)?, r.get::<i64>(1)?);
-                    let soldee = crate::coeur::annulations::soldee_par_avoir(total, paye, r.get::<i64>(2)?);
-                    Ok(if soldee { 0 } else { total - paye })
+                    Ok(crate::coeur::annulations::reste_a_payer(total, paye, r.get::<i64>(2)?))
                 },
             )
             .map_err(|e| e.0)?;

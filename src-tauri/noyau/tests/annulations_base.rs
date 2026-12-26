@@ -525,6 +525,112 @@ fn un_achat_rendu_en_partie_se_paie_toujours() {
     assert_eq!(reste_liste(&mut base, &faf), 0);
 }
 
+/// 80 sacs a 500 : 40 000 ; 20 rendus en avoir : 10 000. Le choix du
+/// proprietaire (26/12/2026) : « la liste doit proposer 30 000 F ».
+fn achat_rendu_du_quart(base: &mut Base, f: &str, acompte: Option<i64>) -> String {
+    let faf = acheter(base, f, 80.0, "credit", acompte);
+    rendre_au_fournisseur(base, f, &faf, 20.0);
+    faf
+}
+
+fn regler(base: &mut Base, f: &str, montant: i64, faf: Option<&str>) -> Result<Value, String> {
+    argent::regler_dette_fournisseur_sur_base(base, f.into(), montant, "especes".into(), None, faf.map(str::to_string))
+}
+
+/// Le reste de la facture, partout ou il se lit : la liste, le papier et
+/// les factures ouvertes disent le meme.
+fn reste_partout(base: &mut Base, f: &str, faf: &str) -> i64 {
+    let reste = reste_liste(base, faf);
+    let papier = pieces::lire_donnees_piece_sur_base(base, faf.into()).unwrap();
+    assert_eq!(papier["totaux"]["reste_du"], reste, "le papier");
+    let ouvertes = chantiers::lire_factures_fournisseur_ouvertes_sur_base(base, f.into()).unwrap();
+    let ouverte = ouvertes.iter().find(|p| p["piece_id"] == faf).map_or(0, |p| p["reste"].as_i64().unwrap());
+    assert_eq!(ouverte, reste, "les factures ouvertes");
+    reste
+}
+
+fn dernier_paiement(base: &mut Base, faf: &str) -> String {
+    base.lire_une(
+        "SELECT id FROM paiement_fournisseur WHERE piece_id = ?1 AND annule_paiement_id IS NULL ORDER BY cree_le DESC",
+        &parametres![faf],
+        |r| r.get::<String>(0),
+    )
+    .unwrap()
+    .unwrap()
+}
+
+#[test]
+fn un_achat_rendu_en_partie_ne_demande_que_la_difference() {
+    let mut base = base_avec_demo();
+    ouvrir_caisse(&mut base);
+    let f = fournisseur(&mut base, "Grossiste");
+    let avant = sucre_en_stock(&mut base);
+    let faf = achat_rendu_du_quart(&mut base, &f, None);
+    assert_eq!((reste_partout(&mut base, &f, &faf), dette(&mut base, &f)), (30_000, 30_000), "la liste dit comme la fiche");
+
+    // Payer les 40 000 d'avant le retour : refuse, rien n'est ecrit.
+    let e = regler(&mut base, &f, 40_000, Some(&faf)).unwrap_err();
+    assert!(e.contains("30000 F"), "{e}");
+    assert_eq!((tiroir(&mut base), paye_sur(&mut base, &faf), dette(&mut base, &f)), (0, 0, 30_000));
+
+    regler(&mut base, &f, 30_000, Some(&faf)).unwrap();
+    assert_eq!((tiroir(&mut base), dette(&mut base, &f), reste_partout(&mut base, &f, &faf)), (-30_000, 0, 0));
+    assert_eq!(statut_piece(&mut base, &faf), "paye", "tout ce qui etait du est paye");
+    let fiche = fournisseurs::lire_fiche_fournisseur_sur_base(&mut base, f.clone()).unwrap();
+    assert_eq!(fiche["paiements"][0]["reste_apres"], 0, "la fiche : soldee apres ce paiement");
+    assert_eq!(sucre_en_stock(&mut base), avant + 60.0);
+
+    // Le paiement annule : elle redevient due, de la difference seulement.
+    let p = dernier_paiement(&mut base, &faf);
+    fournisseurs::annuler_paiement_fournisseur_sur_base(&mut base, p, "erreur".into(), true, None).unwrap();
+    assert_eq!((tiroir(&mut base), dette(&mut base, &f), reste_partout(&mut base, &f, &faf)), (0, 30_000, 30_000));
+    assert_eq!(statut_piece(&mut base, &faf), "emis");
+}
+
+#[test]
+fn l_acompte_et_le_retour_se_deduisent_tous_les_deux() {
+    let mut base = base_avec_demo();
+    ouvrir_caisse(&mut base);
+    let f = fournisseur(&mut base, "Grossiste");
+    let faf = achat_rendu_du_quart(&mut base, &f, Some(5_000));
+    assert_eq!((reste_partout(&mut base, &f, &faf), dette(&mut base, &f)), (25_000, 25_000));
+    let p = dernier_paiement(&mut base, &faf);
+    let recu = creances::lire_donnees_recu_sur_base(&mut base, p, "fournisseur".into()).unwrap();
+    assert_eq!(recu["reste_du"], 25_000);
+}
+
+#[test]
+fn un_retour_rembourse_en_argent_ne_baisse_pas_le_reste() {
+    let mut base = base_avec_demo();
+    ouvrir_caisse(&mut base);
+    let f = fournisseur(&mut base, "Grossiste");
+    let faf = acheter(&mut base, &f, 80.0, "credit", None);
+    let sucre = article_unite(&mut base, "Sucre");
+    let l = vec![LigneRetourFournisseur { article_id: sucre.0, unite_vente_id: sucre.1, quantite: 20.0, facteur: sucre.2, prix_achat: 500 }];
+    achats::enregistrer_retour_fournisseur_sur_base(
+        &mut base, f.clone(), None, l, Some(faf.clone()), Some("remboursement".into()), Some("especes".into()), None, None,
+    )
+    .unwrap();
+    // Le fournisseur a rendu 10 000 en especes : on lui doit toujours tout.
+    assert_eq!((tiroir(&mut base), dette(&mut base, &f), reste_partout(&mut base, &f, &faf)), (10_000, 40_000, 40_000));
+    regler(&mut base, &f, 40_000, Some(&faf)).unwrap();
+    assert_eq!((tiroir(&mut base), dette(&mut base, &f)), (-30_000, 0));
+}
+
+#[test]
+fn un_reglement_global_ne_met_que_la_difference_sur_un_achat_rendu_en_partie() {
+    let mut base = base_avec_demo();
+    ouvrir_caisse(&mut base);
+    let f = fournisseur(&mut base, "Grossiste");
+    let faf = achat_rendu_du_quart(&mut base, &f, None);
+    let suivante = acheter(&mut base, &f, 20.0, "credit", None); // 10 000
+    assert_eq!(dette(&mut base, &f), 40_000);
+    regler(&mut base, &f, 40_000, None).unwrap();
+    assert_eq!((paye_sur(&mut base, &faf), paye_sur(&mut base, &suivante)), (30_000, 10_000));
+    assert_eq!((statut_piece(&mut base, &faf), statut_piece(&mut base, &suivante)), ("paye".into(), "paye".into()));
+    assert_eq!((tiroir(&mut base), dette(&mut base, &f)), (-40_000, 0));
+}
+
 #[test]
 fn tout_passe_le_detecteur() {
     let mut base = base_avec_demo();
@@ -537,6 +643,7 @@ fn tout_passe_le_detecteur() {
     let (impayee, l) = vendre(&mut base, &client, 3.0, None);
     let (fac, vente, lf) = facture_a_credit(&mut base, &client, 3.0, p);
     let faf = acheter(&mut base, &f, 10.0, "credit", Some(2_000));
+    let partie = acheter(&mut base, &f, 10.0, "credit", None);
     base.auditer(true);
     appliquer(&mut base, &credit, &client, 2 * p).expect("appliquer");
     annuler_reglement(&mut base, &credit, "avoir", false).expect("annuler le règlement");
@@ -549,6 +656,9 @@ fn tout_passe_le_detecteur() {
     reste_liste(&mut base, &faf);
     pieces::lire_donnees_piece_sur_base(&mut base, faf.clone()).expect("le papier");
     chantiers::lire_factures_fournisseur_ouvertes_sur_base(&mut base, f.clone()).expect("ouvertes");
+    rendre_au_fournisseur(&mut base, &f, &partie, 3.0);
+    regler(&mut base, &f, 5_000, Some(&partie)).expect_err("plus que le reste");
+    regler(&mut base, &f, 3_500, Some(&partie)).expect("la difference");
     let dossier = base.dossier().to_string();
     let recu = base.lire_une("SELECT id FROM paiement_fournisseur WHERE piece_id = ?1 AND dossier_id = ?2", &parametres![faf.clone(), dossier], |r| r.get::<String>(0)).unwrap().unwrap();
     assert_eq!(creances::lire_donnees_recu_sur_base(&mut base, recu, "fournisseur".into()).expect("reçu")["reste_du"], 0);
