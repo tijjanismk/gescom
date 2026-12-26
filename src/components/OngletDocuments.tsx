@@ -10,6 +10,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { appeler as invoke } from "@/lib/pont";
+import { PAPIERS_RETIRES, useSimplifie } from "@/lib/edition";
 import {
   Loader2, Save, Upload, X, ImageIcon, RotateCcw, Plus, Trash2, Stamp,
   CheckCircle2, AlertTriangle, PanelTop, PanelBottom, Droplet,
@@ -155,6 +156,7 @@ function ApercuExemple({ html, format }: { html: string; format: string }) {
 export function OngletDocuments() {
   const [reglages, setReglages] = useState<ReglagesDocuments | null>(null);
   const [genre, setGenre] = useState<Genre>("facture");
+  const simplifie = useSimplifie();
   const [brouillon, setBrouillon] = useState<ReglageGenre | null>(null);
   const [entete, setEntete] = useState<string | null>(null);
   const [pied, setPied] = useState<string | null>(null);
@@ -517,7 +519,7 @@ export function OngletDocuments() {
         </div>
 
         <div role="tablist" aria-label="Genre de document" className="flex flex-wrap gap-1.5">
-          {reglages.ordre.map(g => (
+          {reglages.ordre.filter(g => !(simplifie && PAPIERS_RETIRES.includes(g))).map(g => (
             <button key={g} role="tab" aria-selected={genre === g} type="button"
               onClick={() => choisirGenre(g)}
               className={cn("px-3 py-1.5 rounded-md border text-sm transition-colors",
@@ -565,12 +567,14 @@ export function OngletDocuments() {
               <Case coche={colonnes.includes("remise")} etiquette="Remise %"
                 aide="Cachée, une remise se dit en petit sous la désignation."
                 onChange={b => changer("colonnes", basculer(colonnes, "remise", b))} />
-              <Case coche={colonnes.includes("tva")} etiquette="TVA %"
-                aide="Une pièce sans TVA n'imprime jamais « HT », « TVA » ni « TTC », même cochée."
-                onChange={b => changer("colonnes", basculer(colonnes, "tva", b))} />
-              <Case coche={brouillon.recap_tva} etiquette="Récapitulatif TVA par taux"
-                aide="Base HT et TVA par taux, sous les totaux — seulement si la pièce porte une TVA."
-                onChange={b => changer("recap_tva", b)} />
+              {!simplifie && <>
+                <Case coche={colonnes.includes("tva")} etiquette="TVA %"
+                  aide="Une pièce sans TVA n'imprime jamais « HT », « TVA » ni « TTC », même cochée."
+                  onChange={b => changer("colonnes", basculer(colonnes, "tva", b))} />
+                <Case coche={brouillon.recap_tva} etiquette="Récapitulatif TVA par taux"
+                  aide="Base HT et TVA par taux, sous les totaux — seulement si la pièce porte une TVA."
+                  onChange={b => changer("recap_tva", b)} />
+              </>}
             </fieldset>
           )}
 

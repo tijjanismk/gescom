@@ -1,6 +1,8 @@
 import { useState, useEffect } from "react";
 import type { CreanceOuverteApi } from "@/lib/types-api";
 import { creancesDuClient } from "@/lib/encaissement";
+import { CHEQUE_VIDE, ChampsCheque, chequeIncomplet, type SaisieCheque, suivreCheque } from "@/components/ChampsCheque";
+import { PIECES_RETIREES, useSimplifie } from "@/lib/edition";
 import { appeler as invoke } from "@/lib/pont";
 import {
   ArrowLeft, User, Phone, MapPin, Mail, FileText,
@@ -307,18 +309,21 @@ function ModalAnnulerReglement({
 // =====================================================================
 
 function ModalReglementCreance({
-  ouvert, creance, onFermer, onRegle,
+  ouvert, creance, client, onFermer, onRegle,
 }: {
-  ouvert: boolean; creance: CreanceVente | null;
+  ouvert: boolean; creance: CreanceVente | null; client: string;
   onFermer: () => void; onRegle: () => void;
 }) {
   const [montant, setMontant] = useState("");
   const [mode, setMode] = useState("especes");
   const [datePaiement, setDatePaiement] = useState("");
   const [chargement, setChargement] = useState(false);
+  // D72 : le chèque se suit, numéro et banque.
+  const [cheque, setCheque] = useState<SaisieCheque>(CHEQUE_VIDE);
+  const suivi = useSimplifie() && mode === "cheque";
 
   useEffect(() => {
-    if (creance) { setMontant(creance.reste.toString()); setDatePaiement(""); }
+    if (creance) { setMontant(creance.reste.toString()); setDatePaiement(""); setCheque(CHEQUE_VIDE); }
   }, [creance]);
 
   async function handleRegler() {
@@ -331,6 +336,10 @@ function ModalReglementCreance({
         mode,
         datePaiement: datePaiement || null,
       });
+      if (suivi) {
+        const avis = await suivreCheque(creance.vente_id, Math.min(parseMontant(montant), creance.reste), client, cheque);
+        if (avis) await message(avis, { title: "Chèque non suivi", kind: "warning" });
+      }
       onRegle();
     } catch (e) {
       await message(`Erreur : ${e}`, { title: "Erreur", kind: "error" });
@@ -370,6 +379,7 @@ function ModalReglementCreance({
               </SelectContent>
             </Select>
           </div>
+          {suivi && <ChampsCheque valeur={cheque} onChange={setCheque} />}
           {/* La date de l'AFFAIRE : le jour ou le client a paye, quand ce
               n'est pas aujourd'hui. L'argent, lui, entre dans la caisse
               d'aujourd'hui. Reserve a qui peut antidater. */}
@@ -391,7 +401,7 @@ function ModalReglementCreance({
           <div className="flex gap-2">
             <Button variant="outline" onClick={onFermer} className="flex-1">Annuler</Button>
             <Button onClick={handleRegler}
-              disabled={!montant || chargement} className="flex-1">
+              disabled={!montant || chargement || (suivi && chequeIncomplet(cheque))} className="flex-1">
               {chargement ? <Loader2 className="h-4 w-4 animate-spin" /> : "Confirmer"}
             </Button>
           </div>
@@ -418,6 +428,7 @@ export function FicheClient({ clientId, onRetour, onHistorique }: FicheClientPro
   const [fiche, setFiche] = useState<{ client: Client; stats: Stats } | null>(null);
   const [pieces, setPieces] = useState<Piece[]>([]);
   const [creances, setCreances] = useState<CreanceVente[]>([]);
+  const simplifie = useSimplifie();
   const [avoirs, setAvoirs] = useState<Avoir[]>([]);
   const [chargement, setChargement] = useState(true);
   const [onglet, setOnglet] = useState("resume");
@@ -686,9 +697,11 @@ export function FicheClient({ clientId, onRetour, onHistorique }: FicheClientPro
               : <Printer className="h-4 w-4 mr-1" />}
             État de créance
           </Button>}
-          <Button size="sm" onClick={() => setModalNouv(true)}>
-            <Plus className="h-4 w-4 mr-1" /> Nouvelle pièce
-          </Button>
+          {!simplifie && (
+            <Button size="sm" onClick={() => setModalNouv(true)}>
+              <Plus className="h-4 w-4 mr-1" /> Nouvelle pièce
+            </Button>
+          )}
         </div>
       </div>
 
@@ -699,7 +712,7 @@ export function FicheClient({ clientId, onRetour, onHistorique }: FicheClientPro
           { key: "pieces", label: `Pièces (${pieces.length})` },
           ...(voitSoldes ? [{ key: "creances", label: `Créances (${creances.length})` }] : []),
           { key: "reglements", label: `Règlements (${reglements.length})` },
-          { key: "avoirs", label: `Avoirs` },
+          ...(simplifie ? [] : [{ key: "avoirs", label: `Avoirs` }]),
         ].map(o => (
           <button key={o.key} onClick={() => setOnglet(o.key)}
             className={`px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
@@ -769,8 +782,8 @@ export function FicheClient({ clientId, onRetour, onHistorique }: FicheClientPro
                   icone: AlertTriangle,
                   variante: stats.encours > 0 ? ("tinted" as const) : ("clear" as const),
                   inactif: false }]),
-                { label: "Avoirs disponibles", val: fmt(stats.avoirs_total),
-                  icone: Gift, variante: "neutral" as const, inactif: false },
+                ...(simplifie ? [] : [{ label: "Avoirs disponibles", val: fmt(stats.avoirs_total),
+                  icone: Gift, variante: "neutral" as const, inactif: false }]),
                 { label: "Pièces", val: stats.nb_pieces.toString(),
                   icone: FileText, variante: "clear" as const, inactif: false },
                 // Pas de vente : la tuile s'eteint plutot que d'afficher
@@ -792,7 +805,7 @@ export function FicheClient({ clientId, onRetour, onHistorique }: FicheClientPro
           <div className="space-y-4">
             {/* Sous-onglets types */}
             <div className="flex gap-1 flex-wrap">
-              {ONGLETS_PIECES.map(o => (
+              {ONGLETS_PIECES.filter(o => !(simplifie && PIECES_RETIREES.includes(o.filtre ?? ""))).map(o => (
                 <button key={o.key} onClick={() => setOngletPieces(o.key)}
                   className={`px-3 py-1.5 text-xs rounded-full border transition-colors ${
                     ongletPieces === o.key
@@ -808,17 +821,19 @@ export function FicheClient({ clientId, onRetour, onHistorique }: FicheClientPro
               <div className="text-center py-12 text-muted-foreground">
                 <FileText className="h-8 w-8 mx-auto mb-2 opacity-30" />
                 <p className="text-sm">Aucune pièce dans cette catégorie</p>
-                <Button size="sm" variant="outline" className="mt-3"
-                  onClick={() => setModalNouv(true)}>
-                  <Plus className="h-4 w-4 mr-1" /> Créer une pièce
-                </Button>
+                {!simplifie && (
+                  <Button size="sm" variant="outline" className="mt-3"
+                    onClick={() => setModalNouv(true)}>
+                    <Plus className="h-4 w-4 mr-1" /> Créer une pièce
+                  </Button>
+                )}
               </div>
             ) : (
               <div className="space-y-2">
                 {piecesFiltrees.map(p => {
                   const Icone = ICONES_TYPE[p.type_piece] ?? FileText;
                   const suivant = CONVERSIONS[p.type_piece];
-                  const peutConvertir = suivant &&
+                  const peutConvertir = !simplifie && suivant &&
                     !["annule", "facture", "paye"].includes(p.statut);
                   return (
                     <div key={p.id}
@@ -1053,7 +1068,9 @@ export function FicheClient({ clientId, onRetour, onHistorique }: FicheClientPro
                               (le serveur refuse les deux). */}
                           {r.mode === MODE_ETEINT_PAR_RETOUR ? (
                             <span className="text-[10px] text-muted-foreground"
-                              title="Marchandise rendue : aucun argent reçu. Le retour se justifie par sa pièce d'avoir.">
+                              title={simplifie
+                                ? "Marchandise rendue : aucun argent reçu."
+                                : "Marchandise rendue : aucun argent reçu. Le retour se justifie par sa pièce d'avoir."}>
                               Retour
                             </span>
                           ) : (<>
@@ -1234,7 +1251,7 @@ export function FicheClient({ clientId, onRetour, onHistorique }: FicheClientPro
       </Dialog>
 
       <ModalReglementCreance
-        ouvert={!!creanceActive} creance={creanceActive}
+        ouvert={!!creanceActive} creance={creanceActive} client={client.nom}
         onFermer={() => setCreanceActive(null)}
         onRegle={() => { setCreanceActive(null); charger(); }} />
 

@@ -141,6 +141,52 @@ paramètres).
 
 ---
 
+# 2 bis. Gescom simplifié
+
+À la création du dossier, l'assistant demande **quel Gescom** : simplifié ou
+complet. Le simplifié est fait pour une petite boutique. Le nom choisi se
+relit au récapitulatif, avant « Créer mon dossier ».
+
+**Ce qu'il fait comme le complet** : vendre au comptant ou à crédit, la
+caisse, les achats, le stock, les clients et leurs dettes, les fournisseurs,
+les chèques, les relances, les rapports, l'historique.
+
+**Ce qu'il n'a pas** : devis, proformas, commandes, bons de livraison et de
+réception, TVA, avoirs clients. Les passages de ce manuel qui en parlent ne
+le concernent pas. L'onglet **Pièces** garde les factures : les chercher,
+les réimprimer, les encaisser, rembourser ou échanger. Une facture naît
+toujours d'une vente.
+
+**Un retour se rembourse.** La fenêtre dit avant de confirmer ce qu'il faut
+rendre au client :
+
+- la vente était à crédit : sa dette baisse d'abord ; il ne reçoit que ce
+  qu'il avait déjà versé ;
+- l'argent ne suffit pas dans le tiroir : Gescom prévient. Rendre par Orange
+  Money ou Moov Money, ou compléter le tiroir ;
+- **payée par un chèque que la banque n'a pas encore payé** : pas de
+  billets. Le client rapporte tout : il reprend son chèque. Une partie
+  seulement : attendre que le chèque soit « Encaissé », ou faire un échange.
+  L'écran Chèques garde le chèque repris, marqué « Rendu au client ».
+
+**Une dette réglée par chèque** : Gescom demande le numéro et la banque. Le
+chèque arrive dans l'écran Chèques, à déposer puis à marquer « Encaissé ».
+Un seul chèque peut payer deux factures du même client : redonner le même
+numéro. Si un vendeur n'a pas le droit des chèques, la vente passe et le
+chèque attend son numéro en haut de l'écran Chèques, dans **À compléter**.
+
+**Un échange** : la différence se paie ou se rend en argent.
+
+Une facture remboursée le dit quand on la réimprime : « Marchandise rendue »,
+« Rendu au client en argent », « Chèque rendu au client ».
+
+**À savoir** : le stock sort à la vente. Un client qui paie aujourd'hui et
+prend la marchandise jeudi : la mettre à part, avec un bon de sortie
+(Paramètres → Ventes). Une marchandise achetée et reçue en deux fois se
+saisit en deux achats.
+
+---
+
 # 3. La caisse
 
 ## Ouvrir le matin

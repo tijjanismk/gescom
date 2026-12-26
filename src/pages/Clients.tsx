@@ -13,6 +13,8 @@ import {
 import { chargerHabillage } from "@/lib/impression";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { useSimplifie } from "@/lib/edition";
+import { CHEQUE_VIDE, ChampsCheque, chequeIncomplet, type SaisieCheque, suivreCheque } from "@/components/ChampsCheque";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { EchecLecture } from "@/components/EchecLecture";
@@ -97,9 +99,13 @@ function ModalReglementCreance({
   const [resultat, setResultat] = useState<{
     montant_encaisse: number; reste_apres: number; soldee: boolean;
   } | null>(null);
+  // D72 : le chèque se suit, numéro et banque.
+  const [cheque, setCheque] = useState<SaisieCheque>(CHEQUE_VIDE);
+  const suivi = useSimplifie() && mode === "cheque";
 
   useEffect(() => {
     if (ouvert && creance) {
+      setCheque(CHEQUE_VIDE);
       setMontant(creance.reste.toString());
       setMode("especes");
       setResultat(null);
@@ -122,6 +128,10 @@ function ModalReglementCreance({
         utilisateurRole: role,
       });
       setResultat(res);
+      if (suivi) {
+        const avis = await suivreCheque(creance.id, res.montant_encaisse, creance.client_nom, cheque);
+        if (avis) await message(avis, { title: "Chèque non suivi", kind: "warning" });
+      }
       if (res.soldee) {
         setTimeout(() => { onRegle(); }, 1500);
       }
@@ -225,13 +235,14 @@ function ModalReglementCreance({
                   </SelectContent>
                 </Select>
               </div>
+              {suivi && <ChampsCheque valeur={cheque} onChange={setCheque} />}
               <div className="flex gap-2">
                 <Button variant="outline" onClick={onFermer} className="flex-1">
                   Annuler
                 </Button>
                 <Button
                   onClick={handleRegler}
-                  disabled={montantNum <= 0 || chargement}
+                  disabled={montantNum <= 0 || chargement || (suivi && chequeIncomplet(cheque))}
                   className="flex-1">
                   {chargement
                     ? <Loader2 className="h-4 w-4 animate-spin" />

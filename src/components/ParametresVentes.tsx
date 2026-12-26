@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { appeler as invoke } from "@/lib/pont";
+import { useSimplifie } from "@/lib/edition";
 import { Scan, Loader2, Save, Package, PackageCheck, Truck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,6 +25,7 @@ export function OngletVentes() {
   // Livraison : axe d'information parallèle au paiement. Sans effet sur
   // le stock ni la caisse — voir livraisons.rs.
   const [suiviLivraison, setSuiviLivraison] = useState(false);
+  const simplifie = useSimplifie();
   const [articles, setArticles] = useState<ArticleAvecCode[]>([]);
   const [chargement, setChargement] = useState(true);
   const [sauvegarde, setSauvegarde] = useState(false);
@@ -212,8 +214,8 @@ export function OngletVentes() {
         </p>
       </div>
 
-      {/* Suivi de livraison */}
-      <div className="border border-border rounded-lg p-4 space-y-3">
+      {/* Suivi de livraison — pas dans Gescom simplifié (D72) */}
+      <div hidden={simplifie} className="border border-border rounded-lg p-4 space-y-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Truck className="h-4 w-4 text-muted-foreground" />

@@ -7,6 +7,7 @@
 // change — l'onglet Parametres → Menu et le menu ne se voient pas.
 
 import { appeler as invoke } from "@/lib/pont";
+import { poserEdition } from "@/lib/edition";
 
 export interface EntreeMenu { href: string; nom: string; }
 export interface ReglageMenu {
@@ -14,6 +15,8 @@ export interface ReglageMenu {
   masquables: EntreeMenu[];
   toujours: EntreeMenu[];
   boutique_simple: string[];
+  /** D72 : « complet » ou « simplifie » ; absente d'un serveur plus ancien. */
+  edition?: string;
 }
 
 const EVENEMENT = "gescom:menu";
@@ -27,6 +30,7 @@ export function estCache(href: string): boolean {
 /** Relit le reglage du dossier, puis previent le menu. */
 export async function chargerMenu(): Promise<ReglageMenu> {
   const r = await invoke<ReglageMenu>("lire_menu");
+  poserEdition(r.edition);
   poser(r.caches);
   return r;
 }

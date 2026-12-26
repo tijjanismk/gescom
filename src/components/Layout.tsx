@@ -15,6 +15,7 @@ import { PaletteCommandes } from "@/components/PaletteCommandes";
 import type { ActionPalette } from "@/lib/palette";
 import { ONGLETS_PARAMETRES } from "@/lib/onglets-parametres";
 import { chargerMenu, estCache, surChangementMenu } from "@/lib/menu";
+import { ONGLETS_RETIRES, poserEdition, useSimplifie } from "@/lib/edition";
 
 // Chaque entree dit DE QUOI elle a besoin.
 //
@@ -86,9 +87,13 @@ export function Layout({
   // le change. Un echec de lecture laisse tout visible.
   const [revisionMenu, setRevisionMenu] = useState(0);
   useEffect(() => {
+    // Un autre dossier peut avoir une autre édition : on repart du complet,
+    // une lecture en échec n'enlève rien à personne.
+    poserEdition(undefined);
     chargerMenu().catch(e => console.error("Menu :", e));
     return surChangementMenu(() => setRevisionMenu(n => n + 1));
   }, []);
+  const simplifie = useSimplifie();
   const visible = (n: { href: string; droit?: string }) =>
     (!n.droit || peut(n.droit)) && !estCache(n.href);
 
@@ -128,7 +133,7 @@ export function Layout({
         executer: () => onNaviguer(n.href),
       }));
     const parametres: ActionPalette[] = ONGLETS_PARAMETRES
-      .filter(o => peut(o.droit))
+      .filter(o => peut(o.droit) && !(simplifie && ONGLETS_RETIRES.includes(o.key)))
       .map(o => ({
         id: `parametres:${o.key}`, libelle: o.label, groupe: "Paramètres",
         detail: `Paramètres › ${o.label}`, motsCles: "parametres reglages",
@@ -141,7 +146,7 @@ export function Layout({
     ];
     return [...nav, ...parametres, ...compte];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageActive, utilisateur, revisionMenu]);
+  }, [pageActive, utilisateur, revisionMenu, simplifie]);
 
   useEffect(() => {
     invoke<Depot[]>("lire_depots").then(liste => {

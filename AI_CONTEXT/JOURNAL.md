@@ -3789,3 +3789,35 @@ La première version qui porte toute la revue (D59 à D70) et les neuf défauts
 refaite aussi : la grille des jours travaillés a changé. Les installeurs
 restent sur le poste ; aucun n'a été lancé ici. Les PDF des manuels ne sont
 pas refaits : `MANUEL.md` a changé depuis.
+
+## Gescom simplifié — 26/12/2026 (D72, branche `simplifie/edition`)
+
+Pour les petites boutiques, à part de `main`. Le choix de fond : pas un second
+logiciel, un réglage par dossier que le serveur juge. Les corrections vont de
+`main` vers la branche, jamais l'inverse sans demande.
+
+Trois relectures ont contredit le lot. Vrais défauts trouvés et corrigés :
+
+- la fenêtre de retour ne se remettait plus à zéro : le nettoyage de la
+  lecture de l'argent sortait de l'effet avant la saisie ; les articles pris
+  par un client restaient pour le suivant. Aucun test ne monte cette fenêtre ;
+- une dette réglée par chèque n'avait aucune fiche : son retour sortait des
+  billets. Un paiement par chèque sans fiche compte comme pas encaissé, et
+  les trois écrans de règlement demandent numéro et banque ;
+- après « rendre le chèque », l'écran parlait d'une dette et pas du chèque ;
+  la facture revenait dans les impayés ; un chèque rendu s'affichait
+  « Rejeté » ; 1,125 kg ne pouvait jamais revenir en entier.
+
+Une quatrième relecture a contredit ces corrections : un chèque sans numéro
+restait bloqué pour toujours, une liste périmée ou un chèque pour deux
+factures menait au même piège. D'où la liste « À compléter » de l'écran
+Chèques, et la fiche qui suit le règlement écrit par le serveur.
+
+Vu dans la vraie fenêtre, base neuve : premier démarrage en simplifié,
+échange, remboursements, dette réglée par chèque puis chèque rendu, chèque
+sans numéro complété puis encaissé puis remboursé, vendeur sans le droit des
+chèques, papiers des factures rendues. Pas vu : deux caisses à la fois,
+l'impression sur papier, l'installeur.
+
+Trouvé, non corrigé, dans le complet : `modifier_piece` ne juge pas la TVA
+coupée (D68) sur les lignes d'un devis modifié.

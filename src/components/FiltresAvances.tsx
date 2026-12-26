@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { appeler as invoke } from "@/lib/pont";
+import { PIECES_RETIREES, useSimplifie } from "@/lib/edition";
 import { peut } from "@/lib/droits";
 import { X, RotateCcw, ChevronDown, ChevronUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -79,6 +80,8 @@ const TYPES_FOURNISSEUR = [
 // "accepte" retire : aucune commande ne l'ecrit en base, le filtre ne
 // remontait jamais rien. Les statuts ci-dessous sont ceux reellement
 // produits par le code.
+/** D72 : ni brouillon ni conversion dans Gescom simplifié. */
+const STATUTS_RETIRES = ["brouillon", "transfere", "validee"];
 const STATUTS = [
   { value: "tous",      label: "Tous statuts" },
   { value: "brouillon", label: "Brouillon"    },
@@ -124,7 +127,9 @@ export function FiltresAvances({ filtres, onChange, cote, suiviLivraison }: Filt
   const [clients, setClients] = useState<Client[]>([]);
 
   const nb = nbFiltresActifs(filtres);
-  const types = cote === "client" ? TYPES_CLIENT : TYPES_FOURNISSEUR;
+  const simplifie = useSimplifie();
+  const types = (cote === "client" ? TYPES_CLIENT : TYPES_FOURNISSEUR)
+    .filter(t => !(simplifie && PIECES_RETIREES.includes(t.value)));
 
   useEffect(() => {
     if (!ouvert || cote !== "client" || clients.length > 0) return;
@@ -218,7 +223,7 @@ export function FiltresAvances({ filtres, onChange, cote, suiviLivraison }: Filt
                 onValueChange={v => { if (v) set("statut", v); }}>
                 <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  {STATUTS.map(s => (
+                  {STATUTS.filter(s => !simplifie || !STATUTS_RETIRES.includes(s.value)).map(s => (
                     <SelectItem key={s.value} value={s.value} className="text-xs">
                       {s.label}
                     </SelectItem>

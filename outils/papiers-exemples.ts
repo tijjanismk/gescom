@@ -63,6 +63,10 @@ const piece = {
     par_taux: [{ taux: 0.18, montant_ht: 17100, montant_tva: 3240 }],
   },
 };
+/** Gescom simplifié (D72) : une facture rendue le dit sur son papier. */
+const remboursee = {
+  ...piece, totaux: { ...piece.totaux, reste_du: 0, retour: { rendue: 20340, echangee: 0, argent: 10340, cheque: 10000, tout: true } },
+};
 const sansColonnes = { ...piece, piece: { ...piece.piece, type_piece: "bon_livraison", colonnes: [] } };
 const article = { article_nom: "Ciment", unite_libelle: "sac", quantite: 1.5 };
 const montants = {
@@ -80,6 +84,8 @@ type Exemple = { generateur: string; donnees: any; faire: (d: any, h: any) => st
 /** `nu` : ce papier ne prend pas d'habillage. */
 export const EXEMPLES: Exemple[] = [
   { generateur: "genererPieceHTML", donnees: piece, faire: (d, h) => pdf.genererPieceHTML(d, "a4", h) },
+  { generateur: "genererPieceHTML", donnees: remboursee, faire: (d, h) => pdf.genererPieceHTML(d, "a4", h) },
+  { generateur: "genererImpression", donnees: remboursee, faire: (d, h) => pdf.genererImpression(d, "thermique_80", h) },
   { generateur: "genererPieceHTML", donnees: sansColonnes, faire: (d, h) => pdf.genererPieceHTML(d, "a5", h) },
   { generateur: "genererImpression", donnees: piece, faire: (d, h) => pdf.genererImpression(d, "thermique_58", h) },
   { generateur: "genererTicketThermique", donnees: piece, faire: (d, h) => pdf.genererTicketThermique(d, h, 80) },

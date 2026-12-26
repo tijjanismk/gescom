@@ -1552,8 +1552,13 @@ pub fn creer_dossier_sur(
     // C-2 : qui n'a que certains dossiers entre dans celui qu'il cree,
     // avec le role qu'il a ici.
     let role_ici = crate::acces_dossiers::role_dans_sur(base, &auteur, &dossier_courant)?;
+    // D72 : une societe de plus garde l'edition de celle d'ou on la cree.
+    let edition = crate::edition::lire_sur(base)?;
 
     let mut tx = base.transaction().map_err(|e| e.0)?;
+    if edition.simplifie() {
+        crate::edition::poser_sur(&mut tx, &id, edition)?;
+    }
     tx.executer(
         "INSERT INTO dossier (id, code, societe, clos, cree_le, modifie_le)
          VALUES (?1, ?2, ?3, 0, ?4, ?4)",

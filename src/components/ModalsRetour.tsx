@@ -13,6 +13,7 @@ import { useState, useEffect } from "react";
 import { appeler as invoke, etatReseau } from "@/lib/pont";
 import { cleDuRetour, type EnvoiRetour, envoyerRetour, retourEnAttente } from "@/lib/envoiRetour";
 import { UTILISATEUR_ACTIF } from "@/App";
+import { useSimplifie } from "@/lib/edition";
 import { ArrowLeftRight, Gift, Loader2, Search, Wallet, X } from "lucide-react";
 import { genererBonEchangeHTML } from "@/lib/genererPDF";
 import { chargerHabillage } from "@/lib/impression";
@@ -96,12 +97,16 @@ export function formaterDate(iso: string): string {
 
 const session = () => `${etatReseau().dossierId ?? ""}/${UTILISATEUR_ACTIF?.id ?? ""}`;
 const direLignes = (l: EnvoiRetour["rendu"]) =>
-  l.map(x => `${x.quantite} ${x.unite_libelle} de ${x.article_nom}`).join(", ");
+  l.map(x => `${Math.round(x.quantite * 1000) / 1000} ${x.unite_libelle} de ${x.article_nom}`).join(", ");
 
 /** Ce qui reste à retourner sur une ligne, arrondi au centième. */
 export function restantDe(l: LigneVente): number {
   return Math.max(0, Math.round((l.quantite - (l.deja_retourne ?? 0)) * 100) / 100);
 }
+
+/** Gescom simplifié : au gramme près, un sac de 1,125 kg revient entier. */
+const restant = (l: LigneVente, simplifie: boolean): number =>
+  simplifie ? Math.max(0, Math.round((l.quantite - (l.deja_retourne ?? 0)) * 1000) / 1000) : restantDe(l);
 
 const MOYENS = [
   { value: "especes", label: "Espèces" },
@@ -125,6 +130,15 @@ function ChoixMoyen({ valeur, onChange, cheque = false }: {
   );
 }
 
+/** `lire_argent_du_retour` : `rendable` ne compte pas un chèque que la
+ *  banque n'a pas encore payé. */
+interface ArgentDuRetour {
+  reste_du: number; rendable: number;
+  cheques: { numero: string; montant: number; empeche: string | null }[];
+}
+/** Un règlement par chèque peut n'avoir pas de fiche : le serveur le dit. */
+const direCheque = (numero: string) => numero === "sans numéro" ? "chèque sans numéro" : `chèque n° ${numero}`;
+
 interface Pris { article: ArticleAchat; unite: UniteVente; quantite: string }
 
 // =====================================================================
@@ -146,7 +160,11 @@ export function ModalRetour({
   onFermer: () => void;
   onConfirmer: () => void;
 }) {
-  const comptant = !!vente?.client_generique;
+  const passage = !!vente?.client_generique;
+  // Ni avoir pour un passant (D40), ni dans Gescom simplifié (D72) : les
+  // deux n'ont que l'argent et l'échange.
+  const simplifie = useSimplifie();
+  const comptant = passage || simplifie;
   const [mode, setMode] = useState<ModeRetour>("remboursement");
   const [choix, setChoix] = useState<Record<string, { coche: boolean; quantite: string }>>({});
   const [moyen, setMoyen] = useState("especes");
@@ -155,6 +173,10 @@ export function ModalRetour({
   const [modeReliquat, setModeReliquat] = useState<"remboursement" | "avoir">("remboursement");
   const [moyenReliquat, setMoyenReliquat] = useState("especes");
   const [chargement, setChargement] = useState(false);
+  // D72 : ce que la vente doit encore, ce qu'on peut rendre au plus, et les
+  // billets du tiroir. `null` : pas lu, la fenêtre ne promet rien.
+  const [argent, setArgent] = useState<ArgentDuRetour | null>(null);
+  const [tiroir, setTiroir] = useState<number | null>(null);
   // Le retour de cette vente dont la réponse s'est perdue : il est
   // peut-être fait. Tant qu'on ne sait pas, on ne peut que le renvoyer.
   const [attente, setAttente] = useState<EnvoiRetour | null>(null);
@@ -162,11 +184,11 @@ export function ModalRetour({
   useEffect(() => {
     if (!ouvert || !vente) return;
     setAttente(retourEnAttente(session(), vente.id));
-    const ouvertes = vente.lignes.filter(l => restantDe(l) > 0);
+    const ouvertes = vente.lignes.filter(l => restant(l, simplifie) > 0);
     setChoix(Object.fromEntries(vente.lignes.map(l => [l.id, {
       // Une seule ligne encore retournable : inutile de la faire cocher.
-      coche: restantDe(l) > 0 && (l.id === ligneInitiale || ouvertes.length === 1),
-      quantite: String(restantDe(l)),
+      coche: restant(l, simplifie) > 0 && (l.id === ligneInitiale || ouvertes.length === 1),
+      quantite: String(restant(l, simplifie)),
     }])));
     setMode(comptant && modeInitial === "avoir" ? "remboursement" : modeInitial);
     setMoyen("especes");
@@ -174,17 +196,55 @@ export function ModalRetour({
     setRecherche("");
     setModeReliquat("remboursement");
     setMoyenReliquat("especes");
-  }, [ouvert, vente, modeInitial, ligneInitiale, comptant]);
+  }, [ouvert, vente, modeInitial, ligneInitiale, comptant, simplifie]);
+
+  // D72 : l'argent de la vente et les billets du tiroir. À part de la saisie :
+  // son nettoyage sortait de l'effet avant de la remettre à zéro.
+  useEffect(() => {
+    setArgent(null);
+    setTiroir(null);
+    if (!ouvert || !vente || !simplifie) return;
+    let garde = true;
+    invoke<ArgentDuRetour>("lire_argent_du_retour", { venteId: vente.id })
+      .then(a => { if (garde) setArgent(a); }).catch(e => console.error("Argent de la vente :", e));
+    invoke<{ statut?: string; solde_theorique?: number } | null>("lire_resume_caisse")
+      .then(c => { if (garde) setTiroir(c?.statut === "ouverte" ? c.solde_theorique ?? null : null); })
+      .catch(() => { /* le serveur jugera la caisse */ });
+    return () => { garde = false; };
+  }, [ouvert, vente, simplifie]);
 
   if (!vente) return null;
   const v = vente;
 
-  const qte = (l: LigneVente) => parseFloat(choix[l.id]?.quantite ?? "") || 0;
+  // Tout ce qui reste d'une ligne : la quantité exacte (1,125 kg), pas son
+  // arrondi — sinon le chèque ne se rendrait jamais.
+  const qte = (l: LigneVente) => {
+    const tapee = parseFloat(choix[l.id]?.quantite ?? "") || 0;
+    const exacte = l.quantite - (l.deja_retourne ?? 0);
+    return simplifie && exacte > 0 && Math.abs(tapee - restant(l, simplifie)) < 1e-9 ? exacte : tapee;
+  };
   const coches = v.lignes.filter(l => choix[l.id]?.coche);
   const credit = coches.reduce((s, l) => s + Math.round(l.prix_pratique * qte(l)), 0);
   const montantPris = pris.reduce((s, p) => s + Math.round(p.unite.prix_reference * (parseFloat(p.quantite) || 0)), 0);
   const reliquat = credit - montantPris;
-  const ligneInvalide = (l: LigneVente) => qte(l) <= 0 || qte(l) > restantDe(l) + 1e-9;
+  // Le même ordre que le serveur : la dette d'abord, puis l'argent, dans la
+  // limite de ce que le client a versé.
+  const aRegler = mode === "remboursement" ? credit : Math.max(0, reliquat);
+  const detteEteinte = argent ? Math.min(aRegler, argent.reste_du) : 0;
+  const enCheque = (argent?.cheques ?? []).reduce((s, c) => s + c.montant, 0);
+  // « On rend le chèque » : ce qu'un chèque pas encore encaissé a payé ne
+  // sort pas en billets. Tout revient : le client reprend son chèque.
+  const chequeBloque = enCheque > 0 && !!argent && aRegler - detteEteinte > argent.rendable;
+  // La condition du serveur : chèque repris, la vente ne doit plus rien (à
+  // 5 F près, D41). Un article échangé avant n'est plus là pour revenir.
+  const seSolde = !!argent && aRegler >= argent.reste_du + enCheque - 5;
+  const rendreCheque = chequeBloque && mode === "remboursement" && seSolde && argent!.cheques.every(c => !c.empeche);
+  const toutRevient = v.lignes.every(l => restant(l, simplifie) <= 0 || (choix[l.id]?.coche && qte(l) >= restant(l, simplifie) - 0.0005));
+  const aRendre = argent
+    ? Math.min(Math.max(0, aRegler - detteEteinte - (rendreCheque ? enCheque : 0)), argent.rendable) : 0;
+  const moyenDuRendu = mode === "remboursement" ? moyen : moyenReliquat;
+  const ligneInvalide = (l: LigneVente) => qte(l) <= 0
+    || qte(l) > (simplifie ? l.quantite - (l.deja_retourne ?? 0) : restant(l, simplifie)) + 1e-9;
   const invalide = coches.length === 0 || coches.some(ligneInvalide)
     || (mode === "echange" && (pris.length === 0 || pris.some(p => (parseFloat(p.quantite) || 0) <= 0)));
 
@@ -193,7 +253,7 @@ export function ModalRetour({
   }
   function toutCocher() {
     setChoix(c => Object.fromEntries(v.lignes.map(l => [l.id, {
-      ...c[l.id], coche: restantDe(l) > 0,
+      ...c[l.id], coche: restant(l, simplifie) > 0,
     }])));
   }
   function ajouterPris(a: ArticleAchat) {
@@ -216,6 +276,7 @@ export function ModalRetour({
           : [],
         modeReliquatPositif: mode === "echange" && reliquat > 0 ? (comptant ? "remboursement" : modeReliquat) : null,
         modeEncaissementReliquat: mode === "echange" && reliquat > 0 ? moyenReliquat : null,
+        rendreCheque,
       },
       rendu: coches.map(l => ({ article_nom: l.article_nom, unite_libelle: l.unite_libelle, quantite: qte(l) })),
       remis: mode === "echange"
@@ -248,7 +309,12 @@ export function ModalRetour({
       // ce que le client avait versé et ce qu'il devait encore.
       const dire: string[] = [];
       if (r.deja_enregistree) dire.push("Le premier envoi était bien passé : rien n'a été fait deux fois.");
-      if (r.part_creance > 0) dire.push(`Dette du client réduite de ${formaterMontant(r.part_creance)}.`);
+      // Le chèque repris rouvre la vente, que le retour referme : cette part
+      // n'est pas une dette du client.
+      const cheques = r.cheques_rendus ?? [];
+      for (const c of cheques) dire.push(`Rendre au client son ${direCheque(c.numero)} (${formaterMontant(c.montant)}).`);
+      const dette = r.part_creance - cheques.reduce((s, c) => s + c.montant, 0);
+      if (dette > 0) dire.push(`Dette du client réduite de ${formaterMontant(dette)}.`);
       if (geste.mode === "remboursement") {
         if (r.part_especes > 0) dire.push(`À rendre au client : ${formaterMontant(r.part_especes)}.`);
         if (r.part_avoir > 0) {
@@ -354,7 +420,7 @@ export function ModalRetour({
               );
             })}
           </div>
-          {comptant && (
+          {passage && !simplifie && (
             <p className="text-xs text-muted-foreground -mt-2">
               Client de passage : pas d'avoir, on rembourse ou on échange.
             </p>
@@ -371,7 +437,7 @@ export function ModalRetour({
               </button>
             </div>
             {v.lignes.map(l => {
-              const reste = restantDe(l);
+              const reste = restant(l, simplifie);
               const c = choix[l.id];
               const fini = reste <= 0;
               return (
@@ -493,7 +559,7 @@ export function ModalRetour({
                   <span>{reliquat > 0 ? "Reliquat au client" : reliquat < 0 ? "Le client paie" : "Échange soldé"}</span>
                   <span>{formaterMontant(Math.abs(reliquat))}</span>
                 </div>
-                {reliquat > 0 && !comptant && (
+                {reliquat > 0 && !passage && (
                   <p className="text-xs text-muted-foreground">
                     S'il doit encore sur cette vente, sa dette s'éteint d'abord ; seul le reste lui est rendu.
                   </p>
@@ -501,7 +567,9 @@ export function ModalRetour({
                 {reliquat > 0 && (
                   <div className="flex items-center justify-between gap-2">
                     {comptant ? (
-                      <span className="text-xs text-muted-foreground">Remboursé — pas d'avoir pour un client de passage.</span>
+                      <span className="text-xs text-muted-foreground">
+                        {passage ? "Remboursé — pas d'avoir pour un client de passage." : "Rendu au client en"}
+                      </span>
                     ) : (
                       <div className="flex gap-1">
                         {(["remboursement", "avoir"] as const).map(m => (
@@ -521,7 +589,8 @@ export function ModalRetour({
                 {reliquat < 0 && (
                   <div className="flex items-center justify-between">
                     <span className="text-muted-foreground">Payé en</span>
-                    <ChoixMoyen valeur={moyen} onChange={setMoyen} cheque />
+                    {/* D72 : un chèque se suit ; ici, rien ne demande son numéro. */}
+                    <ChoixMoyen valeur={moyen} onChange={setMoyen} cheque={!simplifie} />
                   </div>
                 )}
               </>
@@ -530,11 +599,48 @@ export function ModalRetour({
 
           </fieldset>}
 
+          {!attente && argent && !invalide && (mode === "remboursement" || reliquat > 0) && (
+            <div className="rounded-lg border-2 border-primary px-3 py-2.5 space-y-1 text-sm" aria-live="polite">
+              {detteEteinte > 0 && (
+                <div className="flex justify-between">
+                  <span>Sa dette baisse de</span><span className="font-semibold">{formaterMontant(detteEteinte)}</span>
+                </div>
+              )}
+              {rendreCheque && argent.cheques.map(c => (
+                <div key={c.numero} className="flex justify-between text-base font-semibold">
+                  <span>Lui rendre son {direCheque(c.numero)}</span><span>{formaterMontant(c.montant)}</span>
+                </div>
+              ))}
+              {chequeBloque && !rendreCheque ? (
+                <p className="font-medium text-amber-800">
+                  {argent.cheques.find(c => c.empeche)?.empeche ?? (
+                    `Payé par ${argent.cheques.map(c => direCheque(c.numero)).join(", ")}, que la banque n'a pas encore payé : pas de billets. ` + (
+                      mode === "echange"
+                        ? "Prendre des articles pour au moins la valeur rendue, ou attendre que le chèque soit encaissé."
+                        : toutRevient
+                          ? "Un article de cette vente a déjà été échangé : attendre que le chèque soit encaissé."
+                          : "Le client rapporte tout : cocher tous les articles, il reprend son chèque. Une partie seulement : attendre que le chèque soit encaissé, ou faire un échange."
+                    )
+                  )}
+                </p>
+              ) : (
+                <div className="flex justify-between text-base font-semibold">
+                  <span>À rendre au client{rendreCheque ? " en argent" : ""}</span><span>{formaterMontant(aRendre)}</span>
+                </div>
+              )}
+              {aRendre > 0 && moyenDuRendu === "especes" && tiroir !== null && tiroir < aRendre && (
+                <p className="text-amber-800">
+                  Il n'y a que {formaterMontant(tiroir)} dans le tiroir. Choisir Orange Money ou Moov Money, ou compléter le tiroir.
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="flex gap-2">
             <Button variant="outline" onClick={fermer} disabled={chargement} className="flex-1">
               {attente ? "Fermer" : "Annuler"}
             </Button>
-            <Button onClick={confirmer} disabled={(!attente && invalide) || chargement} className="flex-1">
+            <Button onClick={confirmer} disabled={(!attente && (invalide || (chequeBloque && !rendreCheque))) || chargement} className="flex-1">
               {chargement ? <Loader2 className="h-4 w-4 animate-spin" />
                 : attente ? "Vérifier"
                 : mode === "remboursement" ? `Rembourser ${coches.length > 1 ? `${coches.length} articles` : ""}`

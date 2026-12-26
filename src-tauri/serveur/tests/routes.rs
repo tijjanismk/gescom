@@ -1592,3 +1592,45 @@ fn une_vente_renvoyee_avec_sa_cle_revient_sans_se_dedoubler() {
     let r = ok("lire_resume_dashboard", json!({}));
     assert_eq!((&r["nb_ventes_jour"], &r["caisse_solde"], &r["caisse_hors_tiroir"]), (&json!(1), &unite["prix_reference"], &json!(0)), "{r}");
 }
+
+/// D72 — Gescom simplifie, par le vrai serveur. Deux societes dans la meme
+/// base, une simplifiee et une complete, appelees tour a tour : la `Base`
+/// est partagee entre les sessions, et l'edition jugee doit etre celle du
+/// dossier de CETTE session.
+#[test]
+fn deux_societes_deux_editions_servies_tour_a_tour() {
+    let srv = lancer();
+    let port = srv.port;
+    let (admin, _) = connexion(port);
+    let (code, d) = rpc(port, &admin, "creer_dossier", json!({ "code": "PETIT", "societe": "Petite boutique" }));
+    assert_eq!(code, 200, "{d}");
+    let petit = d["donnee"]["id"].as_str().unwrap().to_string();
+    rusqlite::Connection::open(&srv.base)
+        .unwrap()
+        .execute("INSERT INTO config_app (cle, valeur) VALUES ('edition:' || ?1, 'simplifie')", [&petit])
+        .unwrap();
+    // Un second poste, dans l'autre societe.
+    let (code, v) = requete(
+        port, "POST", "/connexion",
+        Some(&json!({ "identifiant": "admin", "mot_de_passe": "admin123", "poste_nom": "Second poste",
+                      "poste_empreinte": "routes-d72", "version_protocole": 1, "dossier_id": petit })),
+        None,
+    ).unwrap();
+    assert_eq!((code, v["dossier_id"].as_str()), (200, Some(petit.as_str())), "{v}");
+    let autre = v["jeton"].as_str().unwrap().to_string();
+
+    let edition = |jeton: &str| rpc(port, jeton, "lire_menu", json!({})).1["donnee"]["edition"].as_str().unwrap_or("?").to_string();
+    let piece = |jeton: &str| rpc(port, jeton, "creer_piece", json!({}));
+    for tour in 0..3 {
+        assert_eq!((edition(&autre).as_str(), edition(&admin).as_str()), ("simplifie", "complet"), "tour {tour}");
+        let (code, v) = piece(&autre);
+        assert_eq!(code, 409, "{v}");
+        assert!(v["message"].as_str().unwrap_or("").contains("Gescom simplifié"), "tour {tour} : {v}");
+        // Le complet juge la saisie, pas l'edition.
+        let (_, v) = piece(&admin);
+        assert!(!v["message"].as_str().unwrap_or("").contains("simplifié"), "tour {tour} : {v}");
+    }
+    // Ce qui reste passe jusqu'a son propre jugement.
+    let (_, v) = rpc(port, &autre, "enregistrer_retour_groupe", json!({ "venteId": "x", "articles": [], "modeResolution": "remboursement" }));
+    assert!(!v["message"].as_str().unwrap_or("").contains("simplifié"), "{v}");
+}

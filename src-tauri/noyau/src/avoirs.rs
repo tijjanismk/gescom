@@ -76,6 +76,7 @@ pub fn appliquer_avoir_vente_sur_base(
     client_id: String,
     montant_demande: i64,
 ) -> Result<i64, String> {
+    crate::edition::exiger_sans_avoir_sur(base)?;
     let dossier = base.dossier().to_string();
     let maintenant = maintenant_iso();
     let auteur_id = crate::argent::id_utilisateur_courant_sur(base);
@@ -450,6 +451,7 @@ pub fn accorder_avoir_client_sur_base(
     utilisateur_role: Option<String>,
 ) -> Result<serde_json::Value, String> {
     valider_avoir_accorde(montant, &motif)?;
+    crate::edition::exiger_sans_avoir_sur(base)?;
     let dossier = base.dossier().to_string();
     let generique: i64 = base
         .lire_une(

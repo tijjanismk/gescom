@@ -1937,6 +1937,15 @@ pub fn lire_donnees_piece_sur_base(
         0
     };
 
+    // D72 : en simplifie, tout retour se rembourse. Une facture rendue ne
+    // doit pas ressortir comme une facture payee : le client reviendrait
+    // avec. Absent en complet, ou son papier ne change pas.
+    let retour = if type_piece == "facture" && crate::edition::lire_sur(base)?.simplifie() {
+        retours_de_la_facture(base, &piece_id, vendu)?
+    } else {
+        serde_json::Value::Null
+    };
+
     // `parametres_societe` n'est pas cloisonnee : une installation, une
     // societe qui imprime.
     let societe = base
@@ -1981,7 +1990,48 @@ pub fn lire_donnees_piece_sur_base(
             "eteint_par_retour": eteint_par_retour,
             "regle_par_avoir": regle_par_avoir,
             "reste_du":       reste_du,
+            "retour":         retour,
         }
+    }))
+}
+
+/// Ce qui est revenu d'une facture et ce qui a ete rendu en argent. Null
+/// si rien n'est revenu. `tout` : il ne reste rien de vendu.
+fn retours_de_la_facture(base: &mut Base, piece_id: &str, total: i64) -> Result<serde_json::Value, String> {
+    let dossier = base.dossier().to_string();
+    let mut somme = |sql: &str| -> Result<i64, String> {
+        base.lire_une(sql, &parametres![piece_id, dossier.clone()], |r| r.get::<i64>(0))
+            .map_err(|e| e.0)
+            .map(|n| n.unwrap_or(0))
+    };
+    let rendue = somme(
+        "SELECT CAST(COALESCE(SUM(rt.montant_credit), 0) AS BIGINT) FROM retour rt
+         JOIN vente v ON v.id = rt.vente_id AND v.dossier_id = ?2
+         WHERE v.piece_id = ?1 AND rt.dossier_id = ?2 AND rt.mode_resolution <> 'echange'",
+    )?;
+    let echangee = somme(
+        "SELECT CAST(COALESCE(SUM(rt.montant_credit), 0) AS BIGINT) FROM retour rt
+         JOIN vente v ON v.id = rt.vente_id AND v.dossier_id = ?2
+         WHERE v.piece_id = ?1 AND rt.dossier_id = ?2 AND rt.mode_resolution = 'echange'",
+    )?;
+    let argent = somme(
+        "SELECT CAST(COALESCE(SUM(mc.montant), 0) AS BIGINT) FROM mouvement_caisse mc
+         JOIN retour rt ON rt.id = mc.operation_id AND rt.dossier_id = ?2
+         JOIN vente v ON v.id = rt.vente_id AND v.dossier_id = ?2
+         WHERE v.piece_id = ?1 AND mc.dossier_id = ?2 AND mc.motif IN ('remboursement', 'remboursement_reliquat')",
+    )?;
+    if rendue == 0 && echangee == 0 {
+        return Ok(serde_json::Value::Null);
+    }
+    let vente: Option<String> = base
+        .lire_une("SELECT id FROM vente WHERE piece_id = ?1 AND dossier_id = ?2", &parametres![piece_id, dossier], |r| r.get::<String>(0))
+        .map_err(|e| e.0)?;
+    let cheque: i64 = match vente {
+        Some(v) => crate::cheques::rendus_sur(base, &v, None)?.iter().map(|c| c.1).sum(),
+        None => 0,
+    };
+    Ok(serde_json::json!({
+        "rendue": rendue, "echangee": echangee, "argent": argent, "cheque": cheque, "tout": total > 0 && rendue >= total,
     }))
 }
 
@@ -2161,6 +2211,7 @@ pub fn annuler_facture_par_avoir_sur_base(
     let dossier = base.dossier().to_string();
     let src = lire_en_tete(base, &piece_id)?;
 
+    crate::edition::exiger_sans_avoir_sur(base)?;
     if src.type_piece != "facture" {
         return Err("Seule une facture client s'annule par avoir".to_string());
     }

@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { appeler as invoke } from "@/lib/pont";
+import { useSimplifie } from "@/lib/edition";
 import { Pagination } from "@/components/Pagination";
 import {
   Search, Loader2, RotateCcw, ArrowLeftRight,
@@ -83,7 +84,8 @@ export function Retours() {
     }
   }, []);
 
-  const voitTousLesAvoirs = peutUne("tiers:lire_solde", "avoirs:gerer");
+  const simplifie = useSimplifie();
+  const voitTousLesAvoirs = !simplifie && peutUne("tiers:lire_solde", "avoirs:gerer");
 
   async function charger() {
     setChargement(true);
@@ -135,7 +137,7 @@ export function Retours() {
   return (
     <div className="flex-1 overflow-auto p-6">
       <div className="flex items-center justify-between mb-6">
-        <h1 className="text-2xl font-semibold">Retours & Avoirs</h1>
+        <h1 className="text-2xl font-semibold">{simplifie ? "Retours" : "Retours & Avoirs"}</h1>
       </div>
 
       {/* Onglets */}
@@ -266,7 +268,7 @@ export function Retours() {
                             Échanger
                           </Button>
                           {/* Pas d'avoir pour un client de passage (D40). */}
-                          {!vente.client_generique && (
+                          {!simplifie && !vente.client_generique && (
                             <Button size="sm" variant="outline"
                               onClick={() => ouvrirRetour(vente, "avoir")}
                               className="h-7 text-xs px-2">

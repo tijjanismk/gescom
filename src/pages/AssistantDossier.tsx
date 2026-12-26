@@ -141,6 +141,9 @@ function Assistant({ onTermine, onDeconnecter }: Props) {
   const [debut, setDebut] = useState("");
   const [fin, setFin] = useState("");
   // 4. Les réglages
+  // D72 : quel Gescom. En simplifié, la question de la TVA ne se pose pas.
+  const [edition, setEdition] = useState<"complet" | "simplifie">("complet");
+  const simplifie = edition === "simplifie";
   const [tva, setTva] = useState(0);
   const [avecNumero, setAvecNumero] = useState(false);
   const [numero, setNumero] = useState("");
@@ -237,7 +240,8 @@ function Assistant({ onTermine, onDeconnecter }: Props) {
           telephone2: texte(soc.telephone2), email: texte(soc.email), nif: texte(soc.nif),
           rccm: texte(soc.rccm), site_web: texte(soc.site_web), pied_facture: texte(soc.pied_facture),
           date_debut: debut, date_fin: fin,
-          tva_pct: tva,
+          tva_pct: simplifie ? 0 : tva,
+          edition,
           numero_depart: avecNumero ? Number(numero) : null,
           magasin, fond_caisse: parseMontant(fond) || 0,
           vendeurs,
@@ -308,7 +312,7 @@ function Assistant({ onTermine, onDeconnecter }: Props) {
                 <li>· <strong className="text-foreground">Vous</strong> — votre nom, votre identifiant, un mot de passe à vous (celui d'usine est public).</li>
                 <li>· <strong className="text-foreground">La société</strong> — raison sociale, adresse, téléphones, NIF, RCCM, logo.</li>
                 <li>· <strong className="text-foreground">Les dates de travail</strong> — le premier exercice, comme dans Ciel.</li>
-                <li>· <strong className="text-foreground">Les réglages</strong> — TVA, premier numéro de facture, magasin, fond de caisse.</li>
+                <li>· <strong className="text-foreground">Les réglages</strong> — Gescom simplifié ou complet, TVA, premier numéro de facture, magasin, fond de caisse.</li>
                 <li>· <strong className="text-foreground">Les vendeurs</strong> — leurs comptes, si vous le voulez.</li>
                 <li>· <strong className="text-foreground">Vos données</strong> — vos articles et fournisseurs depuis Excel, si vous en avez.</li>
               </ul>
@@ -407,7 +411,26 @@ function Assistant({ onTermine, onDeconnecter }: Props) {
 
           {etape === 4 && (
             <div className="space-y-6 max-w-xl">
-              <div className="space-y-2">
+              <fieldset className="space-y-2">
+                <legend className="text-sm font-medium">Quel Gescom pour cette boutique ?</legend>
+                {([
+                  ["simplifie", "Gescom simplifié", "Vendre, encaisser, acheter, le stock, les clients et leurs dettes. Un retour se rembourse. Ni devis, ni commande, ni bon de livraison, ni TVA, ni avoir client."],
+                  ["complet", "Gescom complet", "Tout le reste en plus : devis, proformas, commandes, livraisons, TVA et avoirs clients."],
+                ] as const).map(([cle, nom, aide]) => (
+                  <label key={cle} className={`flex items-start gap-3 rounded-md border p-3 cursor-pointer ${
+                    edition === cle ? "border-primary" : "border-border hover:bg-muted/40"}`}>
+                    <input type="radio" name="edition" value={cle} checked={edition === cle}
+                      onChange={() => setEdition(cle)} className="mt-1 h-4 w-4 accent-primary" />
+                    <span>
+                      <span className="block text-sm font-medium">{nom}</span>
+                      <span className="block text-xs text-muted-foreground">{aide}</span>
+                    </span>
+                  </label>
+                ))}
+                <p className="text-xs text-muted-foreground">À choisir maintenant : ce choix ne se change pas ensuite dans Paramètres.</p>
+              </fieldset>
+
+              {!simplifie && <div className="space-y-2">
                 <Label>La boutique facture-t-elle la TVA ?</Label>
                 <div className="flex gap-2">
                   <Button type="button" variant={tva === 0 ? "default" : "outline"} onClick={() => setTva(0)}>Non</Button>
@@ -419,7 +442,7 @@ function Assistant({ onTermine, onDeconnecter }: Props) {
                   La plupart des boutiques sont à l'impôt synthétique : pas de TVA. Ce taux est celui des nouveaux articles ;
                   chacun se règle ensuite à part.
                 </p>
-              </div>
+              </div>}
 
               <div className="space-y-2">
                 <label className="flex items-center gap-2 text-sm cursor-pointer">
@@ -493,7 +516,8 @@ function Assistant({ onTermine, onDeconnecter }: Props) {
                   {(soc.nif || soc.rccm) && <Ligne titre="NIF / RCCM" valeur={[soc.nif, soc.rccm].filter(Boolean).join(" · ")} />}
                   <Ligne titre="Logo" valeur={logo ? "choisi" : "aucun (se choisit plus tard dans Paramètres → Société)"} />
                   <Ligne titre="Dates de travail" valeur={`du ${enLettres(debut)} au ${enLettres(fin)}`} />
-                  <Ligne titre="TVA" valeur={tva === 0 ? "pas de TVA" : `${tva} % sur les nouveaux articles`} />
+                  <Ligne titre="Gescom" valeur={simplifie ? "simplifié" : "complet"} />
+                  {!simplifie && <Ligne titre="TVA" valeur={tva === 0 ? "pas de TVA" : `${tva} % sur les nouveaux articles`} />}
                   <Ligne titre="Première facture" valeur={avecNumero ? `FAC-${prop.annee}-${String(Number(numero)).padStart(5, "0")}` : `FAC-${prop.annee}-00001`} />
                   <Ligne titre="Magasin principal" valeur={magasin} />
                   <Ligne titre="Fond de caisse" valeur={parseMontant(fond) ? `${fmt(parseMontant(fond))} F` : "aucun"} />
@@ -520,6 +544,7 @@ function Assistant({ onTermine, onDeconnecter }: Props) {
                     <h3 className="text-sm font-semibold flex items-center gap-2"><Package className="h-4 w-4" /> Vos articles</h3>
                     <p className="text-xs text-muted-foreground">
                       Un fichier CSV (Excel → Enregistrer sous → CSV point-virgule) : Nom;Categorie;Unite;Prix;Prix achat;TVA %;Code barre;Stock.
+                      {simplifie && " La colonne TVA reste vide."}
                       Le modèle complet est dans Paramètres → Import / export.
                     </p>
                     <ImportCsvAvecApercu

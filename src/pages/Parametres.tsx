@@ -7,6 +7,7 @@ import {
   XCircle, Barcode, Pencil, Shield,
 } from "lucide-react";
 import { ONGLETS_PARAMETRES } from "@/lib/onglets-parametres";
+import { ONGLETS_RETIRES, useSimplifie } from "@/lib/edition";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -1157,7 +1158,8 @@ function OngletCategories() {
 // =====================================================================
 
 export function Parametres({ ongletInitial }: { ongletInitial?: string } = {}) {
-  const onglets = ONGLETS.filter(o => peut(o.droit));
+  const simplifie = useSimplifie();
+  const onglets = ONGLETS.filter(o => peut(o.droit) && !(simplifie && ONGLETS_RETIRES.includes(o.key)));
   const [onglet, setOnglet] = useState(
     ongletInitial && onglets.some(o => o.key === ongletInitial) ? ongletInitial : (onglets[0]?.key ?? ""),
   );

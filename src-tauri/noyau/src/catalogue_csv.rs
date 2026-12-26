@@ -266,6 +266,7 @@ fn lire_ligne(
     cols: &std::collections::HashMap<String, usize>,
     num: usize,
     nom: &str,
+    sans_tva: bool,
 ) -> Result<LigneLue, String> {
     let brut = |cle: &str, position: Option<usize>| champ(ch, cols, cle, position).unwrap_or("");
     let refus = |colonne: &str, valeur: &str, e: String| {
@@ -287,7 +288,8 @@ fn lire_ligne(
         unite: brut("unite", Some(2)).to_string(),
         facteur: import_csv::lire_facteur(f).map_err(|e| refus("Facteur", f, e))?,
         prix_achat: import_csv::lire_montant(pa).map_err(|e| refus("Prix achat", pa, e))?,
-        tva: import_csv::lire_taux(tv).map_err(|e| refus("TVA %", tv, e))?,
+        // Ignoree : une valeur illisible n'empeche pas l'article d'entrer.
+        tva: if sans_tva { None } else { import_csv::lire_taux(tv).map_err(|e| refus("TVA %", tv, e))? },
         stock: import_csv::lire_decimal(st).map(|s| s.unwrap_or(0.0)).map_err(|e| refus("Stock", st, e)),
     })
 }
@@ -440,6 +442,9 @@ pub fn importer_articles_csv_sur_base(
     let now = maintenant_iso();
     let auteur = crate::argent::id_utilisateur_courant_sur(base);
     let tva_du_dossier = crate::assistant::taux_nouvel_article_sur(base);
+    // D72 : sans TVA, la colonne ne pose aucun taux — il dormirait sans
+    // ecran pour le voir, et les articles sont communs aux dossiers.
+    let sans_tva = crate::edition::lire_sur(base)?.simplifie();
     let depot_defaut: String = base
         .lire_une(
             "SELECT id FROM depot WHERE est_defaut = 1 AND dossier_id = ?1 LIMIT 1",
@@ -526,7 +531,7 @@ pub fn importer_articles_csv_sur_base(
         }
         let nom = nom.split_whitespace().collect::<Vec<_>>().join(" ");
         let nom = nom.as_str();
-        let lue = match lire_ligne(&ch, &cols, num, nom) {
+        let lue = match lire_ligne(&ch, &cols, num, nom, sans_tva) {
             Ok(l) => l,
             Err(e) => {
                 erreurs.push(e);

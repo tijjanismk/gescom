@@ -2928,3 +2928,43 @@ Tests : `neuf_defauts_base`, `lib/envoiRetour.test.ts`,
 `lib/encaissement.test.ts`. Aucun test existant modifié.
 
 **Reste nommé** : ALERTES, « Trouvé le 26/12/2026 en corrigeant D71 ».
+
+---
+
+## D72 — Gescom simplifié (26/12/2026, sur sa branche, pas dans `main`)
+
+Demande du propriétaire : « enleve livrasion commande devis proforma tva »,
+« oui cette branche c pour les petit », « maintenant code gescom simplifié,
+comment ne melange avec notre main ».
+
+1. **Un réglage par dossier** (`config_app`, `edition:<dossier>` ; absent =
+   complet), choisi dans l'assistant du premier démarrage. Un seul code : une
+   correction se fait une fois. Une société de plus garde l'édition de celle
+   d'où on la crée. *Hypothèse* : dossier neuf seulement, et aucun bouton
+   pour passer au complet tant qu'il n'a pas dit comment (seul, ou payé).
+2. **Le serveur refuse**, l'écran ne fait que cacher : par nom de commande
+   (`coeur::edition::RETIREES`), après le choix du dossier de la session ;
+   par valeur dans le noyau (retour en avoir, vente payée par avoir), et un
+   dernier verrou là où un avoir naît.
+3. **Un retour se rembourse** (« retour=remborcement force ») : la dette
+   d'abord, puis l'argent, jamais plus que le versé. Aucun avoir client. Le
+   fournisseur, lui, garde l'avoir. Pas de plafond d'office (« Sans limite »).
+4. **L'échange reste** (« Oui, garder l'échange »), différence en argent.
+5. **On rend le chèque** (« Oui, on rend le chèque ») : ce qu'un chèque pas
+   encore encaissé a payé ne sort pas en billets. Il se contre-passe comme un
+   rejet, motif « Rendu au client », et le retour éteint la dette rouverte.
+   Un paiement par chèque SANS fiche compte comme pas encaissé. Régler une
+   dette par chèque demande donc numéro et banque (`ChampsCheque`). La fiche
+   s'écrit après le règlement ; si elle manque (vendeur sans `cheques:gerer`,
+   réponse perdue), l'écran Chèques la liste « À compléter ». Elle prend le
+   montant du règlement écrit, pas celui de l'écran. Un même numéro peut
+   payer deux factures du même client ; ce chèque-là ne se rend pas, ni un
+   chèque déposé ou sans numéro. Le chèque rendu compte dans le plafond de
+   remboursement de la personne. *À valider* (choisi seul, 26/12) : le
+   chèque partagé et le plafond.
+6. **La TVA se lit « Non »** sans effacer la vraie réponse ; colonnes et
+   calculs restent. L'import CSV ignore la colonne TVA.
+7. **Une facture rendue le dit sur son papier.**
+
+Tests : `simplifie_base`, `routes` (deux sociétés, deux éditions). Aucun test
+existant modifié : le complet ne change pas.

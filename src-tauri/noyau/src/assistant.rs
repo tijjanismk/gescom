@@ -100,9 +100,16 @@ fn lire_config(acces: &mut impl Acces, cle: &str) -> Option<String> {
 
 /// La reponse de la boutique a « facture-t-elle la TVA ? », en pourcent ;
 /// `None` tant qu'elle n'a pas repondu (D68 : `coeur::tva::taux_applique`).
+/// Un dossier simplifie n'en facture jamais (D72).
 pub fn tva_boutique_sur(acces: &mut impl Acces) -> Option<i64> {
     let dossier = acces.dossier().to_string();
-    lire_config(acces, &cle_tva(&dossier)).and_then(|v| v.parse().ok())
+    let repondue = lire_config(acces, &cle_tva(&dossier)).and_then(|v| v.parse().ok());
+    // Une edition illisible coupe la TVA : dans le doute, on n'en facture
+    // pas une que l'ecran ne permet plus d'arreter.
+    match crate::edition::lire_sur(acces) {
+        Ok(e) => crate::coeur::edition::tva_appliquee(e, repondue),
+        Err(_) => Some(0),
+    }
 }
 
 /// Le taux de TVA par defaut du dossier, en pourcent (0 si rien).
@@ -245,9 +252,12 @@ pub fn definir_reglages_dossier_sur(
     let auteur = crate::argent::id_utilisateur_courant_sur(base);
     // D68 : « Non » coupe la TVA. Cet ecran renvoie le taux avec le fond
     // de caisse : il ne repond pas a la place de la boutique.
+    // D72 : ni a la place d'un dossier simplifie, qui lit toujours « Non » —
+    // sa vraie reponse doit revenir intacte le jour ou il passe au complet.
+    let simplifie = crate::edition::lire_sur(base)?.simplifie();
     let repondue = tva_boutique_sur(base).is_some();
     let mut tx = base.transaction().map_err(|e| e.0)?;
-    if repondue || tva_pct != 0 {
+    if !simplifie && (repondue || tva_pct != 0) {
         ecrire_config(&mut tx, &cle_tva(&dossier), &tva_pct.to_string())?;
     }
     ecrire_config(&mut tx, &cle_fond(&dossier), &fond_caisse.to_string())?;
@@ -355,6 +365,8 @@ pub struct Saisie {
     pub magasin: String,
     pub fond_caisse: i64,
     pub vendeurs: Vec<Vendeur>,
+    /// D72 : « complet » ou « simplifie ». Absent : complet.
+    pub edition: Option<String>,
 }
 
 /// Une saisie jugee : rien ne s'ecrit avant que tout soit passe.
@@ -366,6 +378,7 @@ struct Jugee {
     fin: String,
     magasin: String,
     vendeurs: Vec<(String, String)>,
+    edition: crate::coeur::edition::Edition,
 }
 
 fn juger(s: &Saisie, aujourd_hui: &str) -> Result<Jugee, String> {
@@ -393,7 +406,8 @@ fn juger(s: &Saisie, aujourd_hui: &str) -> Result<Jugee, String> {
     let mut pseudos = vec![patron_pseudo.clone()];
     pseudos.extend(vendeurs.iter().map(|(_, p)| p.clone()));
     regles::verifier_pseudos_distincts(&pseudos)?;
-    Ok(Jugee { patron_nom, patron_pseudo, societe, debut, fin, magasin, vendeurs })
+    let edition = crate::coeur::edition::Edition::lire(s.edition.as_deref())?;
+    Ok(Jugee { patron_nom, patron_pseudo, societe, debut, fin, magasin, vendeurs, edition })
 }
 
 /// Un identifiant deja porte par un AUTRE compte que `sauf`.
@@ -548,7 +562,12 @@ pub fn terminer_au_sur(
     .map_err(|e| e.0)?;
 
     // 4. Les reglages qui servent ensuite.
-    ecrire_config(&mut tx, &cle_tva(&dossier), &saisie.tva_pct.to_string())?;
+    // D72 : en simplifie, la question de la TVA ne se pose pas ; elle reste
+    // sans reponse.
+    crate::edition::poser_sur(&mut tx, &dossier, j.edition)?;
+    if !j.edition.simplifie() {
+        ecrire_config(&mut tx, &cle_tva(&dossier), &saisie.tva_pct.to_string())?;
+    }
     ecrire_config(&mut tx, &cle_fond(&dossier), &saisie.fond_caisse.to_string())?;
     if let Some(n) = depart {
         // Le compteur rend `dernier + 1` : on pose le rang d'avant.
@@ -588,7 +607,8 @@ pub fn terminer_au_sur(
         "societe": j.societe,
         "du": j.debut,
         "au": j.fin,
-        "tva_pct": saisie.tva_pct,
+        "edition": j.edition.mot(),
+        "tva_pct": if j.edition.simplifie() { 0 } else { saisie.tva_pct },
         "premier_numero_facture": depart,
         "magasin": j.magasin,
         "fond_caisse": saisie.fond_caisse,

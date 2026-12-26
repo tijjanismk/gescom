@@ -46,6 +46,29 @@ function fmt(n: number, devise = "FCFA"): string {
 function acompteRecu(totaux: any): number {
   return totaux.encaisse ?? totaux.total_paye ?? 0;
 }
+
+/**
+ * Gescom simplifié (D72) : les retours d'une facture, dits sur son papier.
+ * `totaux.retour` vient du serveur, en simplifié seulement ; absent, le
+ * papier ne change pas.
+ */
+export function lignesDuRetour(totaux: any): [string, number][] {
+  const r = totaux?.retour;
+  if (!r) return [];
+  const lignes: [string, number][] = [
+    // « Remboursée » seulement si quelque chose a été rendu : une vente à
+    // crédit jamais payée est rendue, personne n'a rien reçu.
+    [!r.tout ? "Marchandise rendue"
+      : Number(r.argent) > 0 || Number(r.cheque) > 0 ? "FACTURE REMBOURSÉE — marchandise rendue"
+      : "TOUTE LA MARCHANDISE EST RENDUE", -(Number(r.rendue) || 0)],
+    ["Marchandise échangée", Number(r.echangee) || 0],
+    // Ce que l'échange a retiré de la dette : le reste a déjà sa ligne.
+    ["Échange déduit de la dette", -Math.max(0, (Number(totaux.eteint_par_retour) || 0) - (Number(r.rendue) || 0))],
+    ["Rendu au client en argent", Number(r.argent) || 0],
+    ["Chèque rendu au client", Number(r.cheque) || 0],
+  ];
+  return lignes.filter(([, m]) => m !== 0);
+}
 function fmtDate(iso: string): string {
   return new Date(iso).toLocaleDateString("fr-ML", {
     day: "2-digit", month: "2-digit", year: "numeric",
@@ -175,6 +198,15 @@ function pieceEnPage(
       </td>
     </tr>`);
 
+    // D72 : ce qui est revenu et ce qui a été rendu. Une facture
+    // remboursée ne se relit pas comme une facture payée.
+    for (const [nom, montant] of lignesDuRetour(totaux)) {
+      rows.push(`<tr>
+        <td style="padding:3px 8px;font-weight:bold">${nom}</td>
+        <td style="padding:3px 8px;text-align:right;font-weight:bold">${fmt(montant, devise)}</td>
+      </tr>`);
+    }
+
     // Acompte et reste du : affiches des qu'il reste quelque chose a
     // payer, meme sans acompte. Le client doit lire sur son document ce
     // qu'il doit encore — c'est la premiere source de litige.
@@ -189,7 +221,8 @@ function pieceEnPage(
           </td>
         </tr>`);
       }
-      if ((totaux.eteint_par_retour ?? 0) > 0) {
+      // Déjà dit par « Marchandise rendue » (D72) : pas deux fois.
+      if ((totaux.eteint_par_retour ?? 0) > 0 && !totaux.retour) {
         rows.push(`<tr>
           <td style="padding:3px 8px;color:#555">Éteint par retour</td>
           <td style="padding:3px 8px;text-align:right">
@@ -487,12 +520,16 @@ export function genererTicketThermique(
     <span>${totaux.total_tva > 0 ? "TOTAL TTC" : "TOTAL"}</span>
     <span>${fmt(totaux.total_ttc, devise)}</span>
   </div>
+  ${lignesDuRetour(totaux).map(([nom, montant]) => `
+    <div style="display:flex;justify-content:space-between;font-weight:bold">
+      <span>${nom}</span><span>${fmt(montant, devise)}</span>
+    </div>`).join("")}
   ${totaux.reste_du > 0 && piece.type_piece === "facture" ? `
     ${acompteRecu(totaux) > 0 ? `
       <div style="display:flex;justify-content:space-between">
         <span>Acompte reçu</span><span>−${fmt(acompteRecu(totaux), devise)}</span>
       </div>` : ""}
-    ${(totaux.eteint_par_retour ?? 0) > 0 ? `
+    ${(totaux.eteint_par_retour ?? 0) > 0 && !totaux.retour ? `
       <div style="display:flex;justify-content:space-between">
         <span>Éteint par retour</span><span>−${fmt(totaux.eteint_par_retour, devise)}</span>
       </div>` : ""}

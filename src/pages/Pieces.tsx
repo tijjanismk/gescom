@@ -40,7 +40,9 @@ import { ModalNouvellePiece } from "@/components/ModalNouvellePiece";
 import { ApercuPiece } from "@/components/ApercuPiece";
 import { ModalLivraison } from "@/components/ModalLivraison";
 import { ModalAnnulerAchat } from "@/components/ModalAnnulerAchat";
+import { CHEQUE_VIDE, ChampsCheque, chequeIncomplet, type SaisieCheque, suivreCheque } from "@/components/ChampsCheque";
 import { commandeEncaissement } from "@/lib/encaissement";
+import { PIECES_RETIREES, useSimplifie } from "@/lib/edition";
 import { UTILISATEUR_ACTIF } from "@/App";
 import { useActionsPalette } from "@/lib/palette";
 
@@ -429,11 +431,15 @@ function ModalEncaisser({
   const [montant, setMontant] = useState("");
   const [mode, setMode] = useState("especes");
   const [chargement, setChargement] = useState(false);
+  // D72 : le chèque d'un client se suit, numéro et banque.
+  const [cheque, setCheque] = useState<SaisieCheque>(CHEQUE_VIDE);
+  const suivi = useSimplifie() && cote === "client" && mode === "cheque";
 
   useEffect(() => {
     if (ouvert && piece) {
       setMontant(String(piece.reste ?? 0));
       setMode("especes");
+      setCheque(CHEQUE_VIDE);
     }
   }, [ouvert, piece]);
 
@@ -462,6 +468,10 @@ function ModalEncaisser({
           venteId, montant: val, mode,
           utilisateurRole: UTILISATEUR_ACTIF?.role ?? "employe",
         });
+        if (suivi) {
+          const avis = await suivreCheque(venteId, Math.min(val, piece.reste ?? val), piece.tiers_nom, cheque);
+          if (avis) await message(avis, { title: "Chèque non suivi", kind: "warning" });
+        }
       } else {
         await invoke("regler_dette_fournisseur", {
           fournisseurId: piece.tiers_id,
@@ -528,12 +538,13 @@ function ModalEncaisser({
               <option value="cheque">Chèque</option>
             </select>
           </div>
+          {suivi && <ChampsCheque valeur={cheque} onChange={setCheque} />}
           <div className="flex gap-2">
             <Button variant="outline" onClick={onFermer} className="flex-1">
               Annuler
             </Button>
             <Button onClick={handleRegler}
-              disabled={chargement || !montant} className="flex-1">
+              disabled={chargement || !montant || (suivi && chequeIncomplet(cheque))} className="flex-1">
               {chargement
                 ? <Loader2 className="h-4 w-4 animate-spin" />
                 : "Encaisser"}
@@ -897,11 +908,14 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
 
   // Modals
   const [modalNouv, setModalNouv] = useState(false);
-  useActionsPalette("pieces", [
+  // D72 : une facture naît d'une vente ou d'un achat, jamais à la main. Ni
+  // création, ni copie, ni conversion, ni brouillon à valider.
+  const simplifie = useSimplifie();
+  useActionsPalette("pieces", simplifie ? [] : [
     { id: "pieces:nouvelle", libelle: "Nouvelle pièce", groupe: "Sur cette page",
       detail: "Devis, commande, bon de livraison, facture…",
       droit: "pieces:creer", executer: () => setModalNouv(true) },
-  ]);
+  ], [simplifie]);
   const [factureAValider, setFactureAValider] = useState<Piece | null>(null);
   const [pieceAModifier, setPieceAModifier] = useState<Piece | null>(null);
   const [pieceAEncaisser, setPieceAEncaisser] = useState<Piece | null>(null);
@@ -1335,7 +1349,8 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
     nbAnnulees > 0 ? `${nbAnnulees} annulée${nbAnnulees > 1 ? "s" : ""}` : "",
     nbIrrecouvrables > 0 ? `${nbIrrecouvrables} irrécouvrable${nbIrrecouvrables > 1 ? "s" : ""}` : "",
   ].filter(Boolean).join(", ");
-  const pillsActuels = onglet === "client" ? TYPES_PILLS_CLIENT : TYPES_PILLS_FOURNISSEUR;
+  const pillsActuels = (onglet === "client" ? TYPES_PILLS_CLIENT : TYPES_PILLS_FOURNISSEUR)
+    .filter(t => !(simplifie && PIECES_RETIREES.includes(t.value)));
   const labelTiers = onglet === "client" ? "Client" : "Fournisseur";
 
   return (
@@ -1443,11 +1458,13 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
         </div>
 
         {/* ← BOUTON CRÉER contextuel : le filtre dit déjà le type */}
-        <Button size="sm" onClick={() => setModalNouv(true)}
-          className="gap-1.5">
-          <Plus className="h-3.5 w-3.5" />
-          {libelleCreation}
-        </Button>
+        {!simplifie && (
+          <Button size="sm" onClick={() => setModalNouv(true)}
+            className="gap-1.5">
+            <Plus className="h-3.5 w-3.5" />
+            {libelleCreation}
+          </Button>
+        )}
 
         {/* Compteur */}
         <div className="ml-auto flex items-center gap-3 text-xs text-muted-foreground">
@@ -1492,10 +1509,12 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
                           text-muted-foreground gap-3">
             <FileText className="h-10 w-10 opacity-20" />
             <p className="text-sm">Aucune pièce trouvée</p>
-            <Button size="sm" variant="outline" onClick={() => setModalNouv(true)}>
-              <Plus className="h-3.5 w-3.5 mr-1" />
-              Créer une pièce {onglet === "client" ? "client" : "fournisseur"}
-            </Button>
+            {!simplifie && (
+              <Button size="sm" variant="outline" onClick={() => setModalNouv(true)}>
+                <Plus className="h-3.5 w-3.5 mr-1" />
+                Créer une pièce {onglet === "client" ? "client" : "fournisseur"}
+              </Button>
+            )}
           </div>
         ) : (
           <table className="w-full text-sm border-collapse">
@@ -1530,19 +1549,20 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
                 const conv = onglet === "client"
                   ? conversionClient(p.type_piece, suiviLivraison)
                   : CONVERSIONS_FOURNISSEUR[p.type_piece];
-                const peutTransferer = conv &&
+                const peutTransferer = !simplifie && conv &&
                   !["transfere","annule","validee","paye"].includes(p.statut);
                 // Cote fournisseur aussi : une FAF naît en brouillon
                 // depuis un bon de réception, et c'est la validation qui
                 // crée la dette et sort l'argent du tiroir.
-                const peutValider =
+                const peutValider = !simplifie &&
                   ["facture", "facture_fournisseur"].includes(p.type_piece) &&
                   p.statut === "brouillon";
                 // Un bon en brouillon s'emet : c'est l'emission qui fait
                 // bouger le stock. Une fois emis, il ne se modifie plus.
                 const estUnBon = ["bon_livraison", "bon_reception"].includes(p.type_piece);
-                const peutEmettre = estUnBon && p.statut === "brouillon";
-                const peutModifier =
+                const peutEmettre = !simplifie && estUnBon && p.statut === "brouillon";
+                // D72 : une facture de vente ne se corrige pas, elle se rend.
+                const peutModifier = !(simplifie && p.type_piece === "facture") &&
                   !["validee","annule","transfere","paye"].includes(p.statut) &&
                   !(estUnBon && p.statut === "emis");
                 const enRetard = p.date_echeance &&
@@ -1740,7 +1760,7 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
                             {/* Pas en brouillon : le bon se prépare, rien ne
                                 bouge ; c'est « Émettre » qui livre tout, et
                                 on corrige ensuite ligne à ligne. */}
-                            {suiviLivraison &&
+                            {suiviLivraison && !simplifie &&
                               ["bon_livraison", "bon_reception"]
                                 .includes(p.type_piece) &&
                               p.statut !== "brouillon" && (
@@ -1803,7 +1823,7 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
                                     (pas pour un passant, D40) ou échange. */}
                                 <DropdownMenuItem onClick={() => ouvrirRetour(p)}>
                                   <RotateCcw className="h-3.5 w-3.5 mr-2" />
-                                  Retour ou échange…
+                                  {simplifie ? "Rembourser ou échanger…" : "Retour ou échange…"}
                                 </DropdownMenuItem>
                               </>
                             )}
@@ -1884,12 +1904,14 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
                         )}
 
                         {/* Dupliquer */}
-                        <button onClick={() => handleDupliquer(p)}
-                          title="Dupliquer"
-                          className="p-1.5 rounded hover:bg-muted transition-colors
-                                     text-muted-foreground hover:text-foreground">
-                          <Copy className="h-3.5 w-3.5" />
-                        </button>
+                        {!simplifie && (
+                          <button onClick={() => handleDupliquer(p)}
+                            title="Dupliquer"
+                            className="p-1.5 rounded hover:bg-muted transition-colors
+                                       text-muted-foreground hover:text-foreground">
+                            <Copy className="h-3.5 w-3.5" />
+                          </button>
+                        )}
 
                         {/* Historique — tout ce qui a touché cette pièce */}
                         {onHistorique && (
@@ -1923,7 +1945,10 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
                             marchandise elle-même : `annuler_piece` la
                             refuse, l'avoir ci-dessus est son seul chemin.
                             Un avoir fournisseur, lui, l'a fait repartir. */}
-                        {!["validee","annule","paye","transfere"]
+                        {/* D72 : une facture naît d'une vente ; elle ne
+                            s'annule pas, elle se rend (« Tout rendre »). */}
+                        {!(simplifie && p.type_piece === "facture") &&
+                          !["validee","annule","paye","transfere"]
                           .includes(p.statut)
                           && !(p.type_piece === "facture_fournisseur" && p.statut === "emis" && !p.piece_origine_id)
                           && !(p.type_piece === "avoir_fournisseur" && p.statut === "emis") && (
@@ -1982,7 +2007,7 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
 
       {/* ── Modal nouvelle pièce — contextuelle à l'onglet ── */}
       <ModalNouvellePiece
-        ouvert={modalNouv}
+        ouvert={modalNouv && !simplifie}
         cote={onglet}
         typeImpose={typeImpose}
         onFermer={() => setModalNouv(false)}

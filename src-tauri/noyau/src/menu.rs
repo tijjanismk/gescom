@@ -32,6 +32,8 @@ pub fn lire_menu_sur(acces: &mut impl Acces) -> Result<serde_json::Value, String
     };
     Ok(serde_json::json!({
         "caches": caches,
+        // D72 : l'ecran cache ce que l'edition n'a pas ; le serveur refuse.
+        "edition": crate::edition::lire_sur(acces)?.mot(),
         "masquables": paires(regles::MASQUABLES),
         "toujours": paires(regles::TOUJOURS_VISIBLES),
         "boutique_simple": regles::caches_boutique_simple(),

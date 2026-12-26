@@ -7,6 +7,7 @@
 
 import { useEffect, useState } from "react";
 import { appeler as invoke } from "@/lib/pont";
+import { useSimplifie } from "@/lib/edition";
 import { message } from "@tauri-apps/plugin-dialog";
 import { Loader2, Save, SlidersHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -19,6 +20,7 @@ import type { ReglagesDossier } from "@/lib/reglagesDossier";
 export function ReglagesDuDossier() {
   const [r, setR] = useState<ReglagesDossier | null>(null);
   const [fond, setFond] = useState("");
+  const simplifie = useSimplifie();
   // D45 : le seuil d'alerte des articles qui n'ont pas le leur.
   const [seuil, setSeuil] = useState("");
   const [enCours, setEnCours] = useState(false);
@@ -55,9 +57,11 @@ export function ReglagesDuDossier() {
         <SlidersHorizontal className="h-4 w-4 text-muted-foreground" />
         <h3 className="text-sm font-semibold">Réglages du dossier</h3>
       </div>
-      <p className="text-xs text-muted-foreground">
-        La TVA de la boutique ({r.tva_pct === 0 ? "pas de TVA" : `${r.tva_pct} %`}) se change dans Paramètres → TVA.
-      </p>
+      {!simplifie && (
+        <p className="text-xs text-muted-foreground">
+          La TVA de la boutique ({r.tva_pct === 0 ? "pas de TVA" : `${r.tva_pct} %`}) se change dans Paramètres → TVA.
+        </p>
+      )}
       <div>
         <Label htmlFor="fond-habituel">Fond de caisse habituel (F)</Label>
         <MoneyInput id="fond-habituel" value={fond} onChange={setFond} placeholder="0" className="mt-1" />

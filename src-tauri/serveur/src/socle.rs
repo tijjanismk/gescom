@@ -2144,6 +2144,9 @@ pub fn registre() -> Registre {
         let v = retours::lire_ventes_recentes_sur_base(c.base)?;
         serde_json::to_value(v).map_err(|e| e.to_string())
     });
+    r.sur_base("lire_argent_du_retour", None, false, |c, p| {
+        retours::lire_argent_du_retour_sur(c.base, arg(&p, "venteId", "vente_id")?)
+    });
     r.sur_base("enregistrer_retour", Some("retours:creer"), true, |c, p| {
         retours::enregistrer_retour_sur_base(
             c.base,
@@ -2163,7 +2166,8 @@ pub fn registre() -> Registre {
     // (D71) : l'uuid tire a l'ouverture de la fenetre. Renvoyee, le meme
     // retour revient, avec `deja_enregistree`.
     r.sur_base("enregistrer_retour_groupe", Some("retours:creer"), true, |c, p| {
-        retours::enregistrer_retour_groupe_avec_cle_sur_base(
+        let rendre_cheque: Option<bool> = arg(&p, "rendreCheque", "rendre_cheque")?;
+        retours::enregistrer_retour_et_cheque_sur_base(
             c.base,
             option_texte(&p, "cle"),
             arg(&p, "venteId", "vente_id")?,
@@ -2173,6 +2177,7 @@ pub fn registre() -> Registre {
             arg::<Option<Vec<retours::ArticlePris>>>(&p, "pris", "pris")?.unwrap_or_default(),
             arg(&p, "modeReliquatPositif", "mode_reliquat_positif")?,
             arg(&p, "modeEncaissementReliquat", "mode_encaissement_reliquat")?,
+            rendre_cheque.unwrap_or(false),
         )
     });
     r.sur_base("lire_avoirs_ouverts_tous", None, false, |c, _p| {

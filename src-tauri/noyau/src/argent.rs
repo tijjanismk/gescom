@@ -526,6 +526,9 @@ fn ecrire_vente_sur_base(
     let (date_affaire, libelle_caisse) = date_de_l_affaire(&now, date_vente.as_deref())?;
 
     let client_generique = est_client_generique_sur(base, &dossier, &client_id);
+    if avoir_montant.unwrap_or(0) > 0 {
+        crate::edition::exiger_sans_avoir_sur(base)?;
+    }
 
     // D27 — la saisie se juge ici, pas a l'ecran : la commande
     // s'appelle aussi sans lui.

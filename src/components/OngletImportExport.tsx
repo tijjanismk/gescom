@@ -7,6 +7,7 @@
 // sans BOM lui donne une colonne unique de caractères abîmés, et le
 // commerçant conclut que l'export ne marche pas.
 
+import { useSimplifie } from "@/lib/edition";
 import { useState } from "react";
 import { appeler as invoke } from "@/lib/pont";
 import { peut } from "@/lib/droits";
@@ -18,6 +19,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { ImportCsvAvecApercu } from "@/components/ImportCsvAvecApercu";
 
 export function OngletImportExport() {
+  const simplifie = useSimplifie();
   const [travail, setTravail] = useState(false);
 
   async function exporter() {
@@ -135,7 +137,8 @@ Sachets;;paquet;100;;;;;non`}
               seconde est refusée</li>
             <li>· Un code-barre déjà porté par un autre article refuse sa
               ligne (création) ou n'est pas repris (mise à jour)</li>
-            <li>· TVA vide : un article existant garde la sienne, un
+            {simplifie && <li>· <strong>TVA</strong> : laisser vide, Gescom simplifié n'en facture pas.</li>}
+            <li hidden={simplifie}>· TVA vide : un article existant garde la sienne, un
               nouveau prend celle du dossier</li>
             <li>· <strong>Seuil</strong> (facultative, en dernier) : le seuil
               d'alerte de l'article. Vide : celui du dossier, ou celui que

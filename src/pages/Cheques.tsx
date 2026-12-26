@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EchecLecture } from "@/components/EchecLecture";
+import { CHEQUE_VIDE, ChampsCheque, chequeIncomplet } from "@/components/ChampsCheque";
 import { creerTour } from "@/lib/reponse";
 import { Card, CardContent } from "@/components/ui/card";
 
@@ -24,6 +25,70 @@ interface Cheque {
   montant: number; date_emission: string | null;
   date_echeance: string | null; statut: string;
   cree_le: string; client: string; jours_detention: number;
+  /** D72 : repris par le client avec sa marchandise, pas refusé par la banque. */
+  rendu_au_client?: boolean;
+}
+
+/** D72 : un règlement par chèque dont le numéro manque (vendeur sans le
+ *  droit des chèques, réponse perdue). Vide dans le Gescom complet. */
+interface SansNumero {
+  paiement_id: string; vente_id: string; montant: number; cree_le: string; client: string; facture: string | null;
+}
+
+function ACompleter({ liste, onFait }: { liste: SansNumero[]; onFait: () => Promise<void> }) {
+  const [choisi, setChoisi] = useState<string | null>(null);
+  const [saisie, setSaisie] = useState(CHEQUE_VIDE);
+  const [travail, setTravail] = useState(false);
+  async function enregistrer(s: SansNumero) {
+    setTravail(true);
+    try {
+      await invoke("enregistrer_cheque", {
+        paiementId: s.paiement_id, venteId: s.vente_id, numero: saisie.numero.trim(), banque: saisie.banque.trim(),
+        tireur: s.client, montant: s.montant, dateEmission: null, dateEcheance: null,
+      });
+      setChoisi(null);
+      await onFait();
+    } catch (e) {
+      await message(`${e}`, { title: "Chèque non enregistré", kind: "error" });
+    } finally { setTravail(false); }
+  }
+  return (
+    <section aria-label="Chèques à compléter" className="mb-6 rounded-lg border border-l-4 border-amber-600">
+      <div className="px-4 py-3">
+        <h2 className="text-sm font-semibold">À compléter ({liste.length})</h2>
+        <p className="text-xs text-muted-foreground">
+          Payés par chèque, sans numéro ni banque. Tant qu'il manque, le chèque ne peut ni se déposer, ni se rendre.
+        </p>
+      </div>
+      <div className="divide-y divide-border border-t border-border">
+        {liste.map(s => (
+          <div key={s.paiement_id} className="px-4 py-3 space-y-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="flex-1 min-w-[180px] text-sm">
+                <span className="font-medium">{s.client}</span>
+                <span className="text-xs text-muted-foreground">{s.facture && ` · ${s.facture}`} · {fmtDate(s.cree_le)}</span>
+              </p>
+              <p className="text-sm font-semibold tabular-nums">{fmt(s.montant)}</p>
+              {choisi !== s.paiement_id && (
+                <Button size="sm" variant="outline" onClick={() => { setChoisi(s.paiement_id); setSaisie(CHEQUE_VIDE); }}>
+                  Ajouter le numéro
+                </Button>
+              )}
+            </div>
+            {choisi === s.paiement_id && (
+              <form className="space-y-3 max-w-md" onSubmit={e => { e.preventDefault(); if (!chequeIncomplet(saisie) && !travail) enregistrer(s); }}>
+                <ChampsCheque valeur={saisie} onChange={setSaisie} />
+                <div className="flex gap-2">
+                  <Button type="button" size="sm" variant="outline" onClick={() => setChoisi(null)}>Annuler</Button>
+                  <Button type="submit" size="sm" disabled={travail || chequeIncomplet(saisie)}>Enregistrer le chèque</Button>
+                </div>
+              </form>
+            )}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
 }
 
 function fmt(n: number): string {
@@ -53,7 +118,7 @@ function Badge({ statut }: { statut: string }) {
   }[statut] ?? "bg-muted text-muted-foreground";
   const label = {
     recu: "Reçu", depose: "Déposé",
-    encaisse: "Encaissé", rejete: "Rejeté",
+    encaisse: "Encaissé", rejete: "Rejeté", rendu: "Rendu au client",
   }[statut] ?? statut;
   return (
     <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${style}`}>
@@ -66,7 +131,7 @@ export function Cheques() {
   const [filtre, setFiltre] = useState("tous");
   // La liste lue, avec le filtre demandé : jamais celle d'un autre (H7).
   const [lu, setLu] = useState<{
-    filtre: string; cheques: Cheque[]; total_en_attente: number; nb_dormants: number;
+    filtre: string; cheques: Cheque[]; total_en_attente: number; nb_dormants: number; a_completer?: SansNumero[];
   } | null>(null);
   const cheques = lu?.filtre === filtre ? lu.cheques : null;
   const dormants = lu?.nb_dormants ?? 0;
@@ -78,7 +143,7 @@ export function Cheques() {
     setErreur(null);
     try {
       const r = await invoke<{
-        cheques: Cheque[]; total_en_attente: number; nb_dormants: number;
+        cheques: Cheque[]; total_en_attente: number; nb_dormants: number; a_completer?: SansNumero[];
       }>("lire_cheques", { statut: filtre });
       if (estLaDerniere()) setLu({ ...r, filtre });
     } catch (e) {
@@ -166,6 +231,8 @@ export function Cheques() {
         </Card>
       </div>
 
+      {(lu?.a_completer ?? []).length > 0 && <ACompleter liste={lu!.a_completer!} onFait={charger} />}
+
       {/* ── Filtres ── */}
       <div className="flex flex-wrap gap-2 mb-4">
         {STATUTS.map(s => (
@@ -198,7 +265,7 @@ export function Cheques() {
               <div className="flex-1 min-w-[180px]">
                 <p className="text-sm font-medium flex items-center gap-2">
                   <span className="font-mono">n° {ch.numero}</span>
-                  <Badge statut={ch.statut} />
+                  <Badge statut={ch.rendu_au_client ? "rendu" : ch.statut} />
                   {ch.statut === "recu" && ch.jours_detention > 15 && (
                     <span className="text-[10px] px-1.5 py-0.5 rounded
                                      bg-orange-100 text-orange-900

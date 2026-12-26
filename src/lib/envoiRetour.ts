@@ -32,6 +32,8 @@ export interface ResultatRetour {
   montant_credit: number; part_creance: number; part_client: number;
   part_especes: number; part_avoir: number; reliquat: number;
   numero_avoir: string | null;
+  /** D72 : les chèques que le client reprend. */
+  cheques_rendus?: { numero: string; montant: number }[];
   /** Le premier envoi était passé : rien n'a été refait. */
   deja_enregistree?: boolean;
 }

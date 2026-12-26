@@ -179,6 +179,49 @@ pub(crate) fn versements_sur(acces: &mut impl Acces, vente_id: &str) -> Result<c
     })
 }
 
+/// Ce qu'un retour ferait de l'argent de cette vente : la dette qu'il
+/// eteint d'abord, et ce qu'on peut rendre au plus (D72). La fenetre le
+/// dit AVANT de confirmer : « Valeur rendue 10 000 F » faisait donner
+/// 10 000 F a quelqu'un qui n'avait rien paye.
+pub fn lire_argent_du_retour_sur(base: &mut Base, vente_id: String) -> Result<serde_json::Value, String> {
+    if statut_de_la_vente_sur(base, &vente_id)?.is_none() {
+        return Err("Vente introuvable".to_string());
+    }
+    let v = versements_sur(base, &vente_id)?;
+    let cheques = crate::cheques::en_attente_sur(base, &vente_id)?;
+    let en_attente: i64 = cheques.iter().map(|c| c.montant).sum();
+    Ok(serde_json::json!({
+        "reste_du": v.reste_du(),
+        // Sans ce qu'un cheque pas encore encaisse a paye.
+        "rendable": (v.plafond_especes() - en_attente).max(0),
+        "cheques": cheques.iter().map(|c| serde_json::json!({
+            "numero": c.numero, "montant": c.montant, "empeche": c.empeche(),
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+/// D72 : le dernier mot d'un geste de retour, une fois tout ecrit. Il se
+/// juge sur ce que la vente a REELLEMENT rendu : remboursement, reliquat
+/// d'echange, d'ou qu'ils viennent.
+fn exiger_argent_encaisse_sur(tx: &mut impl Acces, vente_id: &str) -> Result<(), String> {
+    let edition = crate::edition::lire_sur(tx)?;
+    if !edition.simplifie() {
+        return Ok(());
+    }
+    let cheques = crate::cheques::en_attente_sur(tx, vente_id)?;
+    let v = versements_sur(tx, vente_id)?;
+    let juge = crate::coeur::edition::exiger_argent_encaisse(
+        edition, v.verse, v.rembourse, cheques.iter().map(|c| c.montant).sum(),
+    );
+    // Sans fiche, « attendre qu'il soit Encaissé » n'arriverait jamais.
+    match juge {
+        Err(_) if cheques.iter().any(|c| c.sans_fiche()) => {
+            Err(format!("CHEQUE_NON_ENCAISSE : {}", crate::coeur::edition::cheque_sans_fiche()))
+        }
+        autre => autre,
+    }
+}
+
 /// Un retour ou un echange eteint `part` de la dette : un paiement
 /// `retour`, sans argent, et le statut qui suit. Le residu (D41) se solde
 /// une fois tout le geste ecrit, par l'appelant.
@@ -299,6 +342,9 @@ pub fn creer_avoir_client_sur(
     quantite: f64,
     auteur_id: &str,
 ) -> Result<String, String> {
+    // D72 : le dernier verrou. Les modes sont deja juges ; ici, aucun
+    // calcul de partage ne peut en creer un quand meme.
+    crate::edition::exiger_sans_avoir_sur(acces)?;
     let dossier = acces.dossier().to_string();
     if avoir.piece.is_none() {
         let numero = reserver_numero_sur(acces, "avoir_client")?;
@@ -823,6 +869,8 @@ pub fn enregistrer_retour_sur_base(
     // TOUT le retour dans UNE transaction : un remboursement refuse
     // faute de caisse ne doit laisser ni stock remonte ni ligne posee.
     crate::coeur::saisie::verifier_retour(&mode_resolution, &[mode_encaissement.as_deref(), mode_encaissement_reliquat.as_deref()])?;
+    let mode_reliquat_positif =
+        crate::coeur::edition::mode_du_reliquat(crate::edition::lire_sur(base)?, &mode_resolution, mode_reliquat_positif)?;
     let mut tx = base.transaction().map_err(|e| e.0)?;
     let utilisateur_id = id_utilisateur_courant_sur(&mut tx);
     let maintenant = maintenant_iso();
@@ -847,6 +895,7 @@ pub fn enregistrer_retour_sur_base(
             .0;
         }
     }
+    exiger_argent_encaisse_sur(&mut tx, &vente_id)?;
     // D41 : le retour qui eteint la dette a 5 F pres la solde ici.
     if part_creance > 0 {
         crate::creances::solder_residu_sur(&mut tx, &vente_id, &utilisateur_id, &maintenant)?;
@@ -909,10 +958,31 @@ pub fn enregistrer_retour_groupe_avec_cle_sur_base(
     mode_reliquat_positif: Option<String>,
     mode_encaissement_reliquat: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    enregistrer_retour_et_cheque_sur_base(
+        base, cle, vente_id, articles, mode_resolution, mode_encaissement, pris,
+        mode_reliquat_positif, mode_encaissement_reliquat, false,
+    )
+}
+
+/// Le meme, et `rendre_cheque` (D72) : tout est rapporte, le client reprend
+/// aussi son cheque, que la banque n'a pas encore vu.
+#[allow(clippy::too_many_arguments)]
+pub fn enregistrer_retour_et_cheque_sur_base(
+    base: &mut Base,
+    cle: Option<String>,
+    vente_id: String,
+    articles: Vec<ArticleRendu>,
+    mode_resolution: String,
+    mode_encaissement: Option<String>,
+    pris: Vec<ArticlePris>,
+    mode_reliquat_positif: Option<String>,
+    mode_encaissement_reliquat: Option<String>,
+    rendre_cheque: bool,
+) -> Result<serde_json::Value, String> {
     let Some(cle) = crate::utils::cle_de_geste(cle, "de retour")? else {
         return ecrire_retour_groupe_sur_base(
             base, &uuid::Uuid::new_v4().to_string(), vente_id, articles, mode_resolution, mode_encaissement,
-            pris, mode_reliquat_positif, mode_encaissement_reliquat,
+            pris, mode_reliquat_positif, mode_encaissement_reliquat, rendre_cheque,
         );
     };
     let deja = |base: &mut Base| retour_deja_enregistre_sur(base, &cle, &vente_id, &articles, &mode_resolution, &pris);
@@ -921,7 +991,7 @@ pub fn enregistrer_retour_groupe_avec_cle_sur_base(
     }
     let refus = match ecrire_retour_groupe_sur_base(
         base, &cle, vente_id.clone(), articles.clone(), mode_resolution.clone(), mode_encaissement, pris.clone(),
-        mode_reliquat_positif, mode_encaissement_reliquat,
+        mode_reliquat_positif, mode_encaissement_reliquat, rendre_cheque,
     ) {
         Ok(r) => return Ok(r),
         Err(e) => e,
@@ -1044,8 +1114,9 @@ fn retour_deja_enregistre_sur(
         base,
         "SELECT CAST(COALESCE(SUM(montant), 0) AS BIGINT) FROM paiement
          WHERE vente_id = ?1 AND mode = 'retour' AND date_paiement = ?2 AND dossier_id = ?3",
-        &parametres![vente_id, date, dossier.clone()],
+        &parametres![vente_id, date.clone(), dossier.clone()],
     )?;
+    let cheques_rendus = crate::cheques::rendus_sur(base, vente_id, Some(&date))?;
     // Par les lignes de la piece : le montant d'EMISSION. La table `avoir`
     // bouge quand le client s'en sert (la ligne entamee garde sa valeur et
     // un solde s'y ajoute), la piece non.
@@ -1075,8 +1146,13 @@ fn retour_deja_enregistre_sur(
         "part_avoir":       if echange { 0 } else { en_avoir },
         "reliquat":         if echange { reliquat_rendu + en_avoir - complement } else { 0 },
         "numero_avoir":     numero,
+        "cheques_rendus":   dire_cheques(&cheques_rendus),
         "deja_enregistree": true,
     })))
+}
+
+fn dire_cheques(l: &[(String, i64)]) -> Vec<serde_json::Value> {
+    l.iter().map(|(numero, montant)| serde_json::json!({ "numero": numero, "montant": montant })).collect()
 }
 
 /// L'ecriture du geste, sous sa cle.
@@ -1091,16 +1167,26 @@ fn ecrire_retour_groupe_sur_base(
     pris: Vec<ArticlePris>,
     mode_reliquat_positif: Option<String>,
     mode_encaissement_reliquat: Option<String>,
+    rendre_cheque: bool,
 ) -> Result<serde_json::Value, String> {
     let lignes: Vec<&str> = articles.iter().map(|a| a.ligne_vente_id.as_str()).collect();
     crate::coeur::pieces::verifier_retour_groupe(&lignes, &mode_resolution, pris.len())?;
     crate::coeur::saisie::verifier_retour(&mode_resolution, &[mode_encaissement.as_deref(), mode_encaissement_reliquat.as_deref()])?;
+    let mode_reliquat_positif =
+        crate::coeur::edition::mode_du_reliquat(crate::edition::lire_sur(base)?, &mode_resolution, mode_reliquat_positif)?;
 
     let mut tx = base.transaction().map_err(|e| e.0)?;
     let utilisateur_id = id_utilisateur_courant_sur(&mut tx);
     let maintenant = maintenant_iso();
     let mut avoir = AvoirDuRetour::default();
     exiger_retournable_sur(&mut tx, &vente_id)?;
+    let mut cheques_rendus: Vec<(String, i64)> = Vec::new();
+    if rendre_cheque {
+        if mode_resolution != "remboursement" || !crate::edition::lire_sur(&mut tx)?.simplifie() {
+            return Err("Le chèque ne se rend qu'avec un remboursement, dans Gescom simplifié.".to_string());
+        }
+        cheques_rendus = crate::cheques::rendre_au_client_sur(&mut tx, &vente_id, &maintenant)?;
+    }
 
     let mut rendues = Vec::with_capacity(articles.len());
     for (rang, a) in articles.iter().enumerate() {
@@ -1123,9 +1209,30 @@ fn ecrire_retour_groupe_sur_base(
     // Le plafond de remboursement (C-3) se juge sur le GESTE : chaque
     // article sous le plafond ne fait pas un remboursement permis. Et
     // seulement sur l'argent qui sort (A11).
-    let sorties = crate::coeur::annulations::especes_sorties(&mode_resolution, part_especes);
+    // Un cheque rendu compte aussi : c'est de l'argent qui quitte la caisse.
+    let sorties = crate::coeur::annulations::especes_sorties(&mode_resolution, part_especes)
+        + cheques_rendus.iter().map(|c| c.1).sum::<i64>();
     if sorties > 0 {
         crate::plafonds::exiger_remboursement_sur(&mut tx, sorties)?;
+    }
+    exiger_argent_encaisse_sur(&mut tx, &vente_id)?;
+    // Le cheque rendu, la vente ne doit plus rien : sinon le client part
+    // avec son cheque ET une partie de la marchandise.
+    if rendre_cheque {
+        let v = versements_sur(&mut tx, &vente_id)?;
+        if crate::coeur::calcul::reste_exigible(v.total, v.paye) > 0 {
+            return Err("Le chèque ne se rend que si toute la marchandise revient.".to_string());
+        }
+        // Le cheque contre-passe avait rouvert la facture : soldee, elle
+        // ne revient pas dans les impayes.
+        let dossier = tx.dossier().to_string();
+        tx.executer(
+            "UPDATE piece_commerciale SET statut = 'paye', modifie_le = ?1
+             WHERE id = (SELECT piece_id FROM vente WHERE id = ?2 AND dossier_id = ?3)
+               AND statut = 'emis' AND dossier_id = ?3",
+            &parametres![maintenant.clone(), vente_id.clone(), dossier],
+        )
+        .map_err(|e| e.0)?;
     }
     // D41 : une fois TOUT le geste ecrit — pas article par article, ou
     // un residu solde au premier serait eteint par le suivant.
@@ -1145,6 +1252,7 @@ fn ecrire_retour_groupe_sur_base(
         "part_avoir":     somme(|l| l.part_avoir),
         "reliquat":       reliquat,
         "numero_avoir":   avoir.numero(),
+        "cheques_rendus": dire_cheques(&cheques_rendus),
     }))
 }
 

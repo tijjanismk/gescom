@@ -5,6 +5,7 @@ import {
   genererRapportCAHTML, genererRapportClientsHTML, genererRapportArticlesHTML, genererRapportStockHTML, genererRapportCreancesHTML, genererRapportTVAHTML,
 } from "@/lib/genererRapports";
 import { appeler as invoke } from "@/lib/pont";
+import { useSimplifie } from "@/lib/edition";
 import {
   TrendingUp, Users, Package, FileText,
   Loader2, Printer, Download, RefreshCw,
@@ -81,6 +82,7 @@ const ONGLETS = [
 
 export function Rapports() {
   const [onglet, setOnglet] = useState("ca");
+  const simplifie = useSimplifie();
   const [dateDebut, setDateDebut] = useState(debutMois().slice(0, 10));
   const [dateFin, setDateFin] = useState(aujourd_hui().slice(0, 10));
   const [chargement, setChargement] = useState(false);
@@ -233,7 +235,7 @@ export function Rapports() {
 
         {/* Onglets */}
         <div className="flex gap-1 flex-wrap">
-          {ONGLETS.map(o => {
+          {ONGLETS.filter(o => !(simplifie && o.key === "tva")).map(o => {
             const Icone = o.icone;
             return (
               <button key={o.key} onClick={() => setOnglet(o.key)}

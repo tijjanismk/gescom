@@ -75,6 +75,7 @@ pub mod crm_relances;
 pub mod passage;
 pub mod suivi_stock;
 pub mod menu;
+pub mod edition;
 pub mod assistant;
 pub mod horloge;
 pub mod caisses;

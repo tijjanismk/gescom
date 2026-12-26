@@ -495,6 +495,11 @@ fn rpc(srv: &Arc<Serveur>, req: &Requete, flux: &mut TcpStream) -> std::io::Resu
                 return erreur(flux, 500, CodeErreur::Technique, &e.0);
             }
         }
+        // D72 : ce que Gescom simplifie n'a pas. APRES le choix du dossier :
+        // l'edition est la sienne, pas celle de la session d'avant.
+        if let Some(refus) = gescom_noyau::edition::refus_sur(&mut *base, nom) {
+            return erreur(flux, 409, CodeErreur::Metier, &refus);
+        }
         // Lot C.5 : une horloge qui recule (pile du BIOS, coupure). Si
         // l'heure de cette machine est en arriere de plus de cinq minutes
         // sur la derniere ecriture reussie, AUCUNE ecriture ne passe —

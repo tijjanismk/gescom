@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { appeler as invoke } from "@/lib/pont";
+import { useSimplifie } from "@/lib/edition";
 import { peut } from "@/lib/droits";
 import {
   AlertTriangle, ArrowUpRight, ArrowDownRight,
@@ -140,6 +141,7 @@ export function Dashboard({ onAnomalies, onExercices }: {
    *  prévenir le patron. */
   onExercices?: () => void;
 } = {}) {
+  const simplifie = useSimplifie();
   const [resume, setResume] = useState<ResumeDashboard | null>(null);
   // Ventes à découvert : marchandise sortie au-delà du stock connu.
   // Chacune signale soit un stock faux, soit une entrée non saisie.
@@ -366,13 +368,13 @@ export function Dashboard({ onAnomalies, onExercices }: {
                 <span><strong>{r.nb_creances_en_retard}</strong> créance{r.nb_creances_en_retard > 1 ? "s" : ""} en retard</span>
               </div>
             )}
-            {r.factures_brouillon > 0 && (
+            {!simplifie && r.factures_brouillon > 0 && (
               <div className="px-3 py-2
                               bg-card border border-border border-l-4 border-l-orange-600 text-sm text-foreground">
                 <span><strong>{r.factures_brouillon}</strong> facture{r.factures_brouillon > 1 ? "s" : ""} à valider</span>
               </div>
             )}
-            {r.commandes_en_attente > 0 && (
+            {!simplifie && r.commandes_en_attente > 0 && (
               <div className="px-3 py-2
                               bg-blue-50 border border-blue-200 text-sm text-blue-700">
                 <span><strong>{r.commandes_en_attente}</strong> commande{r.commandes_en_attente > 1 ? "s" : ""} en attente</span>
@@ -438,17 +440,19 @@ export function Dashboard({ onAnomalies, onExercices }: {
 
         {/* ── KPIs secondaires ── */}
         <div style={GRILLE}>
-          <KpiPetit
-            titre="Factures brouillon"
-            valeur={String(r.factures_brouillon)}
-            sous="à valider"
-          />
-          <KpiPetit
-            titre="Commandes"
-            valeur={String(r.commandes_en_attente)}
-            sous="en attente de transfert"
-          />
-          {estPatron && (
+          {!simplifie && <>
+            <KpiPetit
+              titre="Factures brouillon"
+              valeur={String(r.factures_brouillon)}
+              sous="à valider"
+            />
+            <KpiPetit
+              titre="Commandes"
+              valeur={String(r.commandes_en_attente)}
+              sous="en attente de transfert"
+            />
+          </>}
+          {estPatron && !simplifie && (
             <KpiPetit
               titre="Avoirs disponibles"
               valeur={fmtCompact(r.total_avoirs_ouverts)}

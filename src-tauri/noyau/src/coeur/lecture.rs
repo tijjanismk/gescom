@@ -244,7 +244,7 @@ pub const LECTURES_OUVERTES: &[(&str, &[&str])] = &[
         "le document en main : une vente, une piece, un recu, un cheque remis",
         &[
             "lire_ventes_recentes", "lire_ventes_recentes_paginee", "lire_piece_de_vente", "lire_vente_de_piece",
-            "lire_donnees_recu", "lire_cheques",
+            "lire_donnees_recu", "lire_cheques", "lire_argent_du_retour",
         ],
     ),
     (
