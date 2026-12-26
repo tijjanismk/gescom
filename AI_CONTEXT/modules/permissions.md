@@ -23,8 +23,8 @@ du noyau, **à chaque appel** ; l'écran ne fait que cacher des boutons.
 | le **sur-mesure** — `utilisateur_permission(utilisateur, permission, accorde)` | base | le patron, par personne |
 
 Rôles livrés : `superadmin` (tout, protégé, compte de secours),
-`patron` (tout), `employe` (l'ancien v1), `caissier`, `magasinier`,
-`comptable`. Points de départ : `creer_role` en fabrique d'autres sans
+`patron` (tout), `employe` (l'ancien v1), `caissier` (avec
+`cheques:gerer` depuis D71), `magasinier`, `comptable`. Points de départ : `creer_role` en fabrique d'autres sans
 recompiler.
 
 ## Une permission que seul le patron porte : `avoirs:accorder` (18/09/2026)

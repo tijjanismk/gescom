@@ -80,6 +80,14 @@ ligne d'une autre vente est refusée (« introuvable »).
 `lire_ventes_recentes` rend `client_generique` et, par ligne,
 `deja_retourne`. Scénarios : `retours_groupe_base.rs` (6).
 
+**Un retour ne part qu'une fois (D71)** — `cle` (uuid tiré par l'écran) :
+`enregistrer_retour_groupe_avec_cle_sur_base`. Elle devient l'identifiant du
+premier `retour`, les suivants valent clé + rang (`id_du_geste`). Renvoyée,
+la même saisie rend la même réponse avec `deja_enregistree` ; une saisie
+différente est refusée. À l'écran, `lib/envoiRetour.ts` garde le geste sans
+réponse, par vente. Une vente annulée refuse le retour, une vente
+irrécouvrable le reste tant qu'il reste du perdu (`coeur::etats`).
+
 **Les ventes par pages (lot D.12, 27/10/2026)** — l'écran Retours et la
 fenêtre de retour de Pièces ne lisent plus `lire_ventes_recentes` (les
 50 dernières, rien au-delà : une vente plus ancienne ne se retournait

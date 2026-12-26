@@ -101,13 +101,22 @@ export function Cheques() {
       if (!ok) return;
     }
     try {
-      const r = await invoke<{ creance_rouverte: boolean }>(
+      const r = await invoke<{ creance_rouverte: boolean; paiement_annule: boolean }>(
         "changer_statut_cheque", { chequeId: ch.id, statut, motif: null });
       if (r.creance_rouverte) {
         await message(
           `Créance rouverte pour ${ch.client}.\n` +
           `Le client apparaît de nouveau comme devant ${fmt(ch.montant)}.`,
           { title: "Créance rouverte", kind: "warning" });
+      } else if (statut === "rejete") {
+        await message(
+          r.paiement_annule
+            ? `Chèque rejeté : son paiement de ${fmt(ch.montant)} est annulé. ` +
+              `La vente est annulée ou déclarée perdue, elle ne revient donc pas dans les créances. ` +
+              `Si de l'argent a été rendu contre ce chèque, le réclamer à ${ch.client}.`
+            : `Chèque rejeté. Aucune créance ne s'est rouverte : aucun paiement par chèque ` +
+              `de ${fmt(ch.montant)} n'attend sur la vente. Vérifier les règlements de ${ch.client}.`,
+          { title: "Chèque rejeté", kind: "warning" });
       }
       await charger();
     } catch (e) {

@@ -366,6 +366,9 @@ pub fn migrations_de_donnees(base: &mut Base) {
     donner_au_role(base, "comptable", "migration_equipe_comptable", &["paie:preparer", "crm:suivre"]);
     donner_au_role(base, "caissier", "migration_equipe_caissier", &["crm:suivre"]);
     donner_au_role(base, "employe", "migration_equipe_employe", &["crm:suivre"]);
+    // D71 : le caissier prend des cheques a la vente. Sans ce droit, la
+    // vente passait et le cheque ne s'enregistrait nulle part.
+    donner_au_role(base, "caissier", "migration_d71_cheques_caissier", &["cheques:gerer"]);
     if let Err(e) = crate::plan_comptable::semer_sur(base) {
         eprintln!("Plan comptable : {e}");
     }

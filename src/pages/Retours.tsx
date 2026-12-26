@@ -237,6 +237,8 @@ export function Retours() {
                       } className="text-xs">
                         {vente.statut === "payee" ? "Payée"
                           : vente.statut === "creance_ouverte" ? "Créance"
+                          : vente.statut === "irrecouvrable" ? "Irrécouvrable"
+                          : vente.statut === "annulee" ? "Annulée"
                           : "Partiel"}
                       </Badge>
                     </div>

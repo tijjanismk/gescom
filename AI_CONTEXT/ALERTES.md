@@ -18,6 +18,27 @@ semblent vivantes.
   verts, rouges et bleus pas passés au crible (rouge 600 et vert 600
   frôlent 4,5:1 sur blanc) ; ni clavier ni zoom 200 % vérifiés.
 
+## Trouvé le 26/12/2026 en corrigeant D71, pas fait
+
+- **Un EMPLOYÉ qui vend par chèque n'enregistre pas le chèque** : la
+  commande demande `cheques:gerer`, donné au caissier seulement (D71, point
+  10). La vente passe, et l'avis l'envoie vers l'écran Chèques, qui n'a pas
+  de bouton d'ajout (il manque aussi après une réponse perdue).
+- **« Régler » (Clients, fiche client) n'appelle que `regler_creance`** : il
+  échoue pour un rôle fait main qui voit les soldes sans gérer les créances.
+- **`cheque_recu` n'a pas de dossier** : la liste et ses totaux mêlent les
+  chèques de toutes les sociétés.
+- **Une vente soldée par un retour laisse sa facture « émis »**, avec 0 F de
+  reste : elle revient dans le filtre « impayé ». Une créance perdue puis
+  soldée reste dans Paramètres → Irrécouvrable, à 0 F.
+- **L'article pris en échange n'est dans aucune vente** : il ne peut plus être
+  ni rendu ni échangé.
+- **Journaux comptables** : la TVA rendue par un retour reste dans les
+  retours ; l'avoir né d'une facture annulée puis utilisé compte la vente à
+  zéro ; les retours aux fournisseurs ne s'y écrivent pas.
+- **Aucun plafond de remboursement par défaut** : un vendeur rembourse sans
+  limite tant que le patron n'en règle pas un.
+
 ## Trouvé le 24/12/2026 en faisant le lot 0 (D59), pas fait
 
 - **Une base réglée mais introuvable naît vide.** `serveur.json` se lit,

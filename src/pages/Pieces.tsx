@@ -19,7 +19,7 @@ import {
   Select, SelectContent, SelectItem,
   SelectTrigger, SelectValue,
 } from "@/components/ui/select";
-import { message } from "@tauri-apps/plugin-dialog";
+import { confirm, message } from "@tauri-apps/plugin-dialog";
 import { MoneyInput, parseMontant } from "@/components/MoneyInput";
 import { genererImpression, type FormatImpression } from "@/lib/genererPDF";
 import { chargerHabillage } from "@/lib/impression";
@@ -39,6 +39,8 @@ import {
 import { ModalNouvellePiece } from "@/components/ModalNouvellePiece";
 import { ApercuPiece } from "@/components/ApercuPiece";
 import { ModalLivraison } from "@/components/ModalLivraison";
+import { ModalAnnulerAchat } from "@/components/ModalAnnulerAchat";
+import { commandeEncaissement } from "@/lib/encaissement";
 import { UTILISATEUR_ACTIF } from "@/App";
 import { useActionsPalette } from "@/lib/palette";
 
@@ -442,8 +444,9 @@ function ModalEncaisser({
     setChargement(true);
     try {
       if (cote === "client") {
-        // La vente liee porte la creance ; regler_creance fait aussi
-        // passer la piece a 'paye' quand elle est soldee.
+        // La vente liee porte la creance ; la regler fait aussi passer
+        // la piece a 'paye' quand elle est soldee. La commande suit le
+        // droit de la personne (D71) : un caissier encaisse aussi.
         const venteId = await invoke<string | null>("lire_vente_de_piece", {
           pieceId: piece.id,
         });
@@ -455,7 +458,7 @@ function ModalEncaisser({
             "crée la vente, sort le stock et permet de saisir un acompte."
           );
         }
-        await invoke("regler_creance", {
+        await invoke(commandeEncaissement(peut) ?? "enregistrer_paiement", {
           venteId, montant: val, mode,
           utilisateurRole: UTILISATEUR_ACTIF?.role ?? "employe",
         });
@@ -902,6 +905,7 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
   const [factureAValider, setFactureAValider] = useState<Piece | null>(null);
   const [pieceAModifier, setPieceAModifier] = useState<Piece | null>(null);
   const [pieceAEncaisser, setPieceAEncaisser] = useState<Piece | null>(null);
+  const [achatAAnnuler, setAchatAAnnuler] = useState<Piece | null>(null);
   const [impressionEnCours, setImpressionEnCours] = useState<string | null>(null);
   const [pieceApercue, setPieceApercue] = useState<Piece | null>(null);
   // Suivi de livraison : réglage, comme le bon de sortie. Désactivé, la
@@ -1069,7 +1073,8 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
   }
 
   async function handleAnnuler(p: Piece) {
-    if (!window.confirm(`Annuler ${p.numero} ? Cette action est irréversible.`)) return;
+    if (!await confirm(`Annuler ${p.numero} ? Cette action est irréversible.`,
+      { title: "Annuler la pièce", kind: "warning" })) return;
     try {
       await invoke("annuler_piece", { pieceId: p.id, motif: null });
       charger();
@@ -1084,20 +1089,16 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
    * Le pendant de l'annulation par avoir côté client, sauf qu'il n'y a
    * pas de vente derrière : c'est un retour intégral. La marchandise
    * repart, et l'avoir vient en déduction de la dette — ou le
-   * fournisseur rembourse, si on le lui demande.
+   * fournisseur rembourse, si on le lui demande. La fenêtre
+   * `ModalAnnulerAchat` pose la question ; ne rien faire y est un choix.
    */
-  async function handleAvoirFournisseur(p: Piece) {
-    const rembourse = window.confirm(
-      `Annuler ${p.numero} par un avoir fournisseur ?\n\n` +
-      `La marchandise repart chez le fournisseur.\n\n` +
-      `OK   → le fournisseur REMBOURSE (l'argent rentre en caisse)\n` +
-      `Annuler → l'avoir vient en déduction de la dette`,
-    );
+  async function handleAvoirFournisseur(p: Piece, moyen: string | null) {
+    setAchatAAnnuler(null);
     try {
       const res = await invoke<any>("annuler_facture_fournisseur_par_avoir", {
         pieceId: p.id,
-        modeResolution: rembourse ? "remboursement" : "avoir",
-        modeEncaissement: rembourse ? "especes" : null,
+        modeResolution: moyen ? "remboursement" : "avoir",
+        modeEncaissement: moyen,
         utilisateurRole: UTILISATEUR_ACTIF?.role ?? "employe",
       });
       await message(
@@ -1242,12 +1243,13 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
    */
   async function handleEmettreBon(p: Piece) {
     const sort = p.type_piece === "bon_livraison";
-    const ok = window.confirm(
+    const ok = await confirm(
       `Émettre ${p.numero} ?\n\n` +
       (sort
         ? "La marchandise SORT du magasin maintenant, pour les quantités du bon."
         : "La marchandise ENTRE au magasin maintenant, pour les quantités du bon.") +
       "\n\nLe bon ne sera plus modifiable ensuite.",
+      { title: "Émettre le bon", kind: "warning" },
     );
     if (!ok) return;
     try {
@@ -1857,7 +1859,10 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
                         {/* Encaisser — facture avec reste dû */}
                         {p.type_piece.startsWith("facture")
                           && (p.reste ?? 0) > 0
-                          && !["annule","transfere","brouillon"].includes(p.statut) && (
+                          && !["annule","transfere","brouillon"].includes(p.statut)
+                          && (p.type_piece === "facture"
+                            ? commandeEncaissement(peut) !== null
+                            : peut("fournisseurs:regler")) && (
                           <button onClick={() => setPieceAEncaisser(p)}
                             title="Encaisser un règlement"
                             className="px-2 py-1 rounded-md text-xs font-medium
@@ -1905,9 +1910,9 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
                             produit une dette et du stock. Il lui faut un
                             avoir, comme à une facture client. */}
                         {p.type_piece === "facture_fournisseur" &&
-                          ["emis","paye"].includes(p.statut) && (
-                          <button onClick={() => handleAvoirFournisseur(p)}
-                            title="Annuler par un avoir fournisseur"
+                          ["emis","paye"].includes(p.statut) && peut("achats:creer") && (
+                          <button onClick={() => setAchatAAnnuler(p)}
+                            title="Annuler l'achat…" aria-label={`Annuler l'achat ${p.numero}`}
                             className="p-1.5 rounded hover:bg-muted transition-colors
                                        text-muted-foreground hover:text-amber-800">
                             <Gift className="h-3.5 w-3.5" />
@@ -2002,6 +2007,14 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
       />
 
       {/* ── Modal encaissement ── */}
+      <ModalAnnulerAchat
+        numero={achatAAnnuler?.numero ?? null}
+        paye={achatAAnnuler?.total_paye ?? null}
+        divers={achatAAnnuler?.tiers_nom === "Fournisseur divers"}
+        onRenoncer={() => setAchatAAnnuler(null)}
+        onAnnuler={moyen => { if (achatAAnnuler) handleAvoirFournisseur(achatAAnnuler, moyen); }}
+      />
+
       <ModalEncaisser
         ouvert={!!pieceAEncaisser}
         piece={pieceAEncaisser}

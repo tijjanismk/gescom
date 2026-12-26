@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import type { CreanceOuverteApi } from "@/lib/types-api";
+import { creancesDuClient } from "@/lib/encaissement";
 import { appeler as invoke } from "@/lib/pont";
 import {
   ArrowLeft, User, Phone, MapPin, Mail, FileText,
@@ -573,20 +574,14 @@ export function FicheClient({ clientId, onRetour, onHistorique }: FicheClientPro
         // pas, sinon toute la fiche tomberait avec lui.
         (voitSoldes
           ? invoke<CreanceOuverteApi[]>("lire_creances_ouvertes")
-          : Promise.resolve([] as CreanceOuverteApi[]))
-          .then(all => all.filter((c: any) =>
-            (c.client_id ?? c.vente_id) && true
-          )),
+          : Promise.resolve([] as CreanceOuverteApi[])),
         invoke<Avoir[]>("lire_avoirs_client", { clientId }),
         invoke<Reglement[]>("lire_reglements_client", { clientId })
           .then(setReglements).catch(() => setReglements([])),
       ]);
       setFiche(ficheData);
       setPieces(piecesData);
-      // Filtrer les créances du client
-      setCreances((creancesData as any[]).filter(c =>
-        c.client_id === clientId || c.client_nom === ficheData.client.nom
-      ));
+      setCreances(creancesDuClient(creancesData, clientId) as typeof creances);
       setAvoirs(avoirsData);
     } catch (e) {
       console.error("Erreur fiche client :", e);

@@ -215,7 +215,8 @@ Deux règles, et elles ne se discutent pas :
 - **la vente prend la date saisie ; la caisse, non.** L'argent est
   compté dans le tiroir du jour où on le saisit — c'est ce que le
   comptage du soir vérifie. Le mouvement de caisse porte « Vente du
-  jj/mm » pour qu'on s'y retrouve ;
+  jj/mm » pour qu'on s'y retrouve. La facture imprimée porte la date de
+  la vente ;
 - **pas plus de 31 jours en arrière, jamais dans le futur**, et
   seulement pour qui a la permission *antidater* (le patron, par
   défaut). Antidater une vente en espèces est la façon la plus simple
@@ -493,6 +494,10 @@ plus tard, le patron l'encaisse par **Règlement exceptionnel** au même
 endroit — le règlement ordinaire refuse, exprès, pour qu'une créance
 déclarée perdue ne se solde pas en douce.
 
+Si le client rapporte une partie de la marchandise, le retour
+s'enregistre et le montant perdu baisse d'autant ; la vente reste
+déclarée perdue. Tout est revenu : il n'y a plus rien de perdu.
+
 ## Remettre un relevé au client
 
 **Clients → l'imprimante sur sa ligne**, ou **sa fiche → État de
@@ -587,7 +592,8 @@ quand.
 1. Choisir le fournisseur
 2. Ajouter les articles reçus, avec le prix payé
 3. **Comptant** ou **À crédit**
-4. Valider
+4. **Payé en** : espèces, Orange Money ou Moov Money
+5. Valider
 
 Le stock augmente et une facture fournisseur est créée. À crédit, la
 dette apparaît dans **Fournisseurs**.
@@ -597,10 +603,16 @@ un autre jour et on saisit ce soir. La facture fournisseur et le
 règlement prennent cette date ; **le stock entre et l'argent sort
 aujourd'hui** — c'est aujourd'hui qu'on compte l'un et l'autre.
 
-**Achat comptant : la caisse doit être ouverte.** L'argent sort du
-tiroir, donc il doit être écrit dans la caisse. Même règle qu'à la vente,
-pour la même raison : sinon le comptage du soir tombe faux d'exactement
-ce montant, sans rien pour l'expliquer.
+**Achat comptant : la caisse doit être ouverte.** L'argent sort, donc il
+doit être écrit dans la caisse. Même règle qu'à la vente, pour la même
+raison : sinon le comptage du soir tombe faux d'exactement ce montant,
+sans rien pour l'expliquer. Payé par Orange Money ou Moov Money, le
+tiroir ne bouge pas : c'est le compte du téléphone qui baisse.
+
+**Annuler un achat** (Pièces → Fournisseur, l'icône au bout de la
+ligne) : une fenêtre demande si le fournisseur rembourse — et par quel
+moyen — ou s'il garde un avoir. **« Ne rien annuler »** referme sans rien
+changer.
 
 **Un bon de réception ne se facture qu'une fois.** Le facturer une
 seconde fois doublerait la dette envers le fournisseur, et le double

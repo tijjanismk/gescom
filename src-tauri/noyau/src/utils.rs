@@ -5,6 +5,18 @@ pub fn maintenant_iso() -> String {
     chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%.3f").to_string()
 }
 
+/// La cle qu'un ecran tire pour un geste : un uuid, ou rien. Mise en
+/// forme : la meme cle ecrite en majuscules est le meme geste. `quoi` :
+/// « de vente », « de retour ».
+pub fn cle_de_geste(cle: Option<String>, quoi: &str) -> Result<Option<String>, String> {
+    match cle.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        None => Ok(None),
+        Some(c) => uuid::Uuid::parse_str(c)
+            .map(|u| Some(u.to_string()))
+            .map_err(|_| format!("Clé {quoi} illisible : un uuid est attendu.")),
+    }
+}
+
 /// Nombre de jours ecoules depuis une date ISO (`AAAA-MM-JJ...`).
 ///
 /// C'est le travail que `julianday('now') - julianday(x)` faisait en

@@ -18,7 +18,7 @@ use crate::utils::maintenant_iso;
 // le sont. L'age d'un cheque se calcule en Rust (`utils::jours_depuis`)
 // : `julianday` n'existe pas sur PostgreSQL.
 
-use crate::base::Base;
+use crate::base::{Acces, Base};
 use crate::parametres;
 
 /// Enregistre un chèque, rattaché au paiement qui l'a créé.
@@ -62,6 +62,12 @@ pub fn enregistrer_cheque_sur_base(
         ));
     }
 
+    // L'ecran de vente n'envoie que la vente (D71).
+    let paiement_id = match (&paiement_id, &vente_id) {
+        (None, Some(v)) => paiement_par_cheque_sur(base, v, montant, false)?,
+        _ => paiement_id,
+    };
+
     base.executer(
         "INSERT INTO cheque_recu
          (id, paiement_id, vente_id, numero, banque, tireur, montant,
@@ -75,6 +81,38 @@ pub fn enregistrer_cheque_sur_base(
     )
     .map_err(|e| e.0)?;
     Ok(id)
+}
+
+/// Le paiement que ce chèque a fait sur cette vente : en mode chèque, du
+/// même montant, ni annulé, ni déjà celui d'un autre chèque. `None` : la
+/// vente n'a pas été payée par lui.
+///
+/// Sans ce lien, un chèque rejeté laissait la vente « payée » : la dette du
+/// client disparaissait, alors que l'écran promettait qu'elle se rouvre.
+///
+/// `avec_la_vente` : seulement le paiement écrit EN MÊME TEMPS que la
+/// vente. Pour un chèque d'avant D71, le seul qu'il ait pu faire : un
+/// règlement par chèque venu ensuite est celui d'un autre chèque.
+fn paiement_par_cheque_sur(
+    acces: &mut impl Acces,
+    vente_id: &str,
+    montant: i64,
+    avec_la_vente: bool,
+) -> Result<Option<String>, String> {
+    let dossier = acces.dossier().to_string();
+    acces
+        .lire_une(
+            "SELECT p.id FROM paiement p
+             WHERE p.vente_id = ?1 AND p.dossier_id = ?2 AND p.mode = 'cheque' AND p.montant = ?3
+               AND NOT EXISTS (SELECT 1 FROM paiement a WHERE a.annule_paiement_id = p.id AND a.dossier_id = ?2)
+               AND NOT EXISTS (SELECT 1 FROM cheque_recu ch WHERE ch.paiement_id = p.id)
+               AND (CAST(?4 AS BIGINT) = 0
+                    OR p.cree_le = (SELECT v.cree_le FROM vente v WHERE v.id = ?1 AND v.dossier_id = ?2))
+             ORDER BY p.cree_le, p.id LIMIT 1",
+            &parametres![vente_id, dossier, montant, i64::from(avec_la_vente)],
+            |r| r.get::<String>(0),
+        )
+        .map_err(|e| e.0)
 }
 
 /// Chèques, filtrables par statut.
@@ -163,6 +201,11 @@ pub fn changer_statut_cheque_sur_base(
         .ok_or_else(|| "Chèque introuvable".to_string())?;
 
     crate::coeur::etats::changer_cheque(&ancien, &statut)?;
+    // Un cheque enregistre avant D71 n'a pas son paiement : on le retrouve.
+    let paiement_id = match (&paiement_id, &vente_id) {
+        (None, Some(v)) if statut == "rejete" => paiement_par_cheque_sur(base, v, montant, true)?,
+        _ => paiement_id,
+    };
     // Reglement deja annule a la main : voir la version Connection.
     let deja_defait = match &paiement_id {
         Some(p) => {
@@ -278,13 +321,15 @@ pub fn changer_statut_cheque_sur_base(
                 &parametres![st, now.clone(), vid.clone(), dossier.clone()],
             )
             .map_err(|e| e.0)?;
-            // La piece liee redevient 'emis' si elle etait soldee.
-            let _ = tx.executer(
-                "UPDATE piece_commerciale SET statut = 'emis', modifie_le = ?1
-                 WHERE id = (SELECT piece_id FROM vente WHERE id = ?2)
-                   AND statut = 'paye' AND dossier_id = ?3",
-                &parametres![now.clone(), vid.clone(), dossier.clone()],
-            );
+            // La piece liee redevient 'emis' si la vente n'est plus soldee.
+            if st != "payee" {
+                let _ = tx.executer(
+                    "UPDATE piece_commerciale SET statut = 'emis', modifie_le = ?1
+                     WHERE id = (SELECT piece_id FROM vente WHERE id = ?2)
+                       AND statut = 'paye' AND dossier_id = ?3",
+                    &parametres![now.clone(), vid.clone(), dossier.clone()],
+                );
+            }
             creance_rouverte = matches!(st, "creance_ouverte" | "partiellement_payee");
         }
     }
@@ -302,5 +347,8 @@ pub fn changer_statut_cheque_sur_base(
         "statut": statut,
         "montant": montant,
         "creance_rouverte": creance_rouverte,
+        // Une vente annulee ou perdue ne revient pas en creance, mais son
+        // paiement par cheque, lui, est bien defait : l'ecran le dit.
+        "paiement_annule": statut == "rejete" && paiement_id.is_some() && vente_id.is_some(),
     }))
 }

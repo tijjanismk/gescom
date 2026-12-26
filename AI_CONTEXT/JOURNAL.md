@@ -3764,3 +3764,20 @@ du propriétaire, sous le nom
 `payer_la_difference_ne_fait_pas_revenir_le_credit`. Aucun test touché.
 Vu dans la vraie fenêtre, à la souris : achat, retour fournisseur, liste et
 paiement, chacun par son écran.
+
+## Neuf défauts après la revue — 26/12/2026 (D71)
+
+En préparant le Gescom simplifié, on a rejoué la journée d'une boutique
+dans le code. Neuf défauts, que les dix lots de la revue n'avaient pas
+corrigés. Le test d'abord : 12 scénarios sur 13 échouaient avant la
+correction. Une relecture contradictoire a ensuite trouvé trois failles
+dans la correction elle-même (la clé d'un retour perdue en fermant la
+fenêtre, un compte client faux après une annulation, un ancien chèque qui
+défaisait le règlement d'un autre) : corrigées, chacune avec son test.
+
+**Vu dans la vraie fenêtre**, à la souris : achat payé par Orange Money
+(tiroir inchangé), annulation d'un achat et renoncement (bouton, Entrée,
+Échap), réponse perdue pendant un retour (fermer, rouvrir, « Vérifier » :
+une seule fois), vente perdue après un retour partiel, homonymes, facture du
+cahier, caissier qui encaisse une dette, chèque pris au comptoir puis rejeté,
+journaux comptables. **Pas vu** : deux caisses à la fois, l'impression.

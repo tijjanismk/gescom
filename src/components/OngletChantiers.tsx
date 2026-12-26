@@ -13,7 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
-import { message } from "@tauri-apps/plugin-dialog";
+import { confirm, message } from "@tauri-apps/plugin-dialog";
 import { UTILISATEUR_ACTIF } from "@/App";
 import { EtatTvaBoutique } from "@/components/EtatTvaBoutique";
 
@@ -690,8 +690,9 @@ export function OngletAvoirs() {
   }
 
   async function handleReactiver(a: AvoirExpire) {
-    if (!window.confirm(
-      `Rendre ${fmt(a.montant)} de crédit à ${a.client} ?`)) return;
+    if (!await confirm(
+      `Rendre ${fmt(a.montant)} de crédit à ${a.client} ?`,
+      { title: "Réactiver l'avoir", kind: "warning" })) return;
     try {
       await invoke("reactiver_avoir", {
         avoirId: a.id,

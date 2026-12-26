@@ -69,6 +69,31 @@ pub fn marquer_irrecouvrable(statut_vente: &str) -> Result<(), String> {
     }
 }
 
+/// Un retour : pas sur une vente annulee (D71). L'annulation a deja remis
+/// la marchandise et rendu l'argent ; un retour les rendait une seconde
+/// fois et refaisait de la vente une creance ou une vente payee.
+pub fn retourner(statut_vente: &str) -> Result<(), String> {
+    if statut_vente == "annulee" {
+        return Err("Cette vente est annulée : sa marchandise et son argent ont déjà été traités, \
+                    il n'y a plus rien à retourner."
+            .to_string());
+    }
+    Ok(())
+}
+
+/// Le statut d'une vente dont un retour vient d'eteindre de la dette.
+///
+/// Une creance sortie des comptes le reste tant qu'il en reste du perdu
+/// (D71) : le retour partiel la faisait revenir « partiellement payee »,
+/// sa ligne d'irrecouvrable toujours en place. Rien ne reste : `payee`,
+/// comme apres un recouvrement.
+pub fn statut_apres_retour(actuel: &str, total: i64, paye: i64) -> &'static str {
+    if actuel == "irrecouvrable" {
+        return super::calcul::statut_apres_recouvrement(total, paye);
+    }
+    super::calcul::libelle_statut_vente(&super::calcul::statut_vente(total, paye))
+}
+
 /// Le statut d'une vente apres un paiement DEFAIT (cheque rejete,
 /// reglement annule). `calcule` vient de `calcul::statut_vente`.
 ///
@@ -104,6 +129,18 @@ mod tests {
         assert!(fermer_caisse("ouverte").is_ok());
         assert!(fermer_caisse("fermee").is_err());
         assert!(verifier_fond(0).is_ok() && verifier_fond(-1).is_err());
+    }
+
+    #[test]
+    fn un_retour_ne_ressuscite_pas_une_vente() {
+        assert!(retourner("annulee").unwrap_err().contains("annulée"));
+        for ouvert in ["payee", "creance_ouverte", "partiellement_payee", "irrecouvrable"] {
+            assert!(retourner(ouvert).is_ok(), "{ouvert}");
+        }
+        assert_eq!(statut_apres_retour("irrecouvrable", 10_000, 4_000), "irrecouvrable");
+        assert_eq!(statut_apres_retour("irrecouvrable", 10_000, 10_000), "payee");
+        assert_eq!(statut_apres_retour("creance_ouverte", 10_000, 4_000), "partiellement_payee");
+        assert_eq!(statut_apres_retour("partiellement_payee", 10_000, 10_000), "payee");
     }
 
     #[test]

@@ -10,7 +10,9 @@
 // article, échanges compris.
 
 import { useState, useEffect } from "react";
-import { appeler as invoke } from "@/lib/pont";
+import { appeler as invoke, etatReseau } from "@/lib/pont";
+import { cleDuRetour, type EnvoiRetour, envoyerRetour, retourEnAttente } from "@/lib/envoiRetour";
+import { UTILISATEUR_ACTIF } from "@/App";
 import { ArrowLeftRight, Gift, Loader2, Search, Wallet, X } from "lucide-react";
 import { genererBonEchangeHTML } from "@/lib/genererPDF";
 import { chargerHabillage } from "@/lib/impression";
@@ -92,6 +94,10 @@ export function formaterDate(iso: string): string {
   });
 }
 
+const session = () => `${etatReseau().dossierId ?? ""}/${UTILISATEUR_ACTIF?.id ?? ""}`;
+const direLignes = (l: EnvoiRetour["rendu"]) =>
+  l.map(x => `${x.quantite} ${x.unite_libelle} de ${x.article_nom}`).join(", ");
+
 /** Ce qui reste à retourner sur une ligne, arrondi au centième. */
 export function restantDe(l: LigneVente): number {
   return Math.max(0, Math.round((l.quantite - (l.deja_retourne ?? 0)) * 100) / 100);
@@ -121,12 +127,6 @@ function ChoixMoyen({ valeur, onChange, cheque = false }: {
 
 interface Pris { article: ArticleAchat; unite: UniteVente; quantite: string }
 
-interface ResultatRetour {
-  montant_credit: number; part_creance: number; part_client: number;
-  part_especes: number; part_avoir: number; reliquat: number;
-  numero_avoir: string | null;
-}
-
 // =====================================================================
 //  La fenêtre de retour
 // =====================================================================
@@ -155,9 +155,13 @@ export function ModalRetour({
   const [modeReliquat, setModeReliquat] = useState<"remboursement" | "avoir">("remboursement");
   const [moyenReliquat, setMoyenReliquat] = useState("especes");
   const [chargement, setChargement] = useState(false);
+  // Le retour de cette vente dont la réponse s'est perdue : il est
+  // peut-être fait. Tant qu'on ne sait pas, on ne peut que le renvoyer.
+  const [attente, setAttente] = useState<EnvoiRetour | null>(null);
 
   useEffect(() => {
     if (!ouvert || !vente) return;
+    setAttente(retourEnAttente(session(), vente.id));
     const ouvertes = vente.lignes.filter(l => restantDe(l) > 0);
     setChoix(Object.fromEntries(vente.lignes.map(l => [l.id, {
       // Une seule ligne encore retournable : inutile de la faire cocher.
@@ -198,11 +202,11 @@ export function ModalRetour({
     setRecherche("");
   }
 
-  async function confirmer() {
-    setChargement(true);
-    try {
-      const r = await invoke<ResultatRetour>("enregistrer_retour_groupe", {
-        venteId: v.id,
+  /** Le geste saisi, figé avec sa clé : c'est lui qui part et repart. */
+  function saisi(): EnvoiRetour {
+    return {
+      cle: cleDuRetour(session(), v.id), venteId: v.id, session: session(), mode,
+      params: {
         articles: coches.map(l => ({ ligne_vente_id: l.id, quantite: qte(l) })),
         modeResolution: mode === "avoir" ? "avoir_conserve" : mode,
         // Remboursement : le moyen rendu ; échange : celui du complément.
@@ -212,18 +216,45 @@ export function ModalRetour({
           : [],
         modeReliquatPositif: mode === "echange" && reliquat > 0 ? (comptant ? "remboursement" : modeReliquat) : null,
         modeEncaissementReliquat: mode === "echange" && reliquat > 0 ? moyenReliquat : null,
-      });
+      },
+      rendu: coches.map(l => ({ article_nom: l.article_nom, unite_libelle: l.unite_libelle, quantite: qte(l) })),
+      remis: mode === "echange"
+        ? pris.map(p => ({ article_nom: p.article.nom, unite_libelle: p.unite.libelle, quantite: parseFloat(p.quantite) || 0 }))
+        : [],
+    };
+  }
+
+  async function confirmer() {
+    const geste = attente ?? saisi();
+    setChargement(true);
+    try {
+      const issue = await envoyerRetour(geste, invoke);
+      if (issue.etat === "inconnue") {
+        setAttente(geste);
+        await message(
+          `${issue.raison}\n\nLe retour est peut-être déjà enregistré. Ne rien rendre au client avant de savoir : ` +
+          `appuyer sur « Vérifier ». Il ne sera pas fait deux fois.`,
+          { title: "Réponse perdue", kind: "warning" });
+        return;
+      }
+      if (issue.etat === "refuse") {
+        setAttente(null);
+        await message(issue.raison, { title: "Retour refusé", kind: "error" });
+        return;
+      }
+      const r = issue.resultat;
 
       // Ce qui s'est passé, chiffré par le serveur : c'est lui qui sait
       // ce que le client avait versé et ce qu'il devait encore.
       const dire: string[] = [];
+      if (r.deja_enregistree) dire.push("Le premier envoi était bien passé : rien n'a été fait deux fois.");
       if (r.part_creance > 0) dire.push(`Dette du client réduite de ${formaterMontant(r.part_creance)}.`);
-      if (mode === "remboursement") {
+      if (geste.mode === "remboursement") {
         if (r.part_especes > 0) dire.push(`À rendre au client : ${formaterMontant(r.part_especes)}.`);
         if (r.part_avoir > 0) {
           dire.push(`${formaterMontant(r.part_avoir)} payés avec un avoir reviennent en avoir ${r.numero_avoir ?? ""}, pas en espèces.`);
         }
-      } else if (mode === "avoir") {
+      } else if (geste.mode === "avoir") {
         if (r.part_client > 0) dire.push(`Avoir ${r.numero_avoir ?? ""} : ${formaterMontant(r.part_client)} au crédit du client.`);
       } else if (r.reliquat > 0) {
         dire.push(r.numero_avoir
@@ -237,7 +268,7 @@ export function ModalRetour({
 
       // Bon d'échange pour le magasinier : deux gestes opposés, reprendre
       // puis remettre. Non bloquant — le retour est déjà enregistré.
-      if (mode === "echange" && bonSortieActif) {
+      if (geste.mode === "echange" && bonSortieActif) {
         try {
           const [societe, habillage] = await Promise.all([
             invoke<any>("lire_parametres_societe"),
@@ -250,8 +281,8 @@ export function ModalRetour({
               // Jamais « Client de passage » sur le papier : son code
               // (même règle que passage::tiers_a_imprimer côté serveur).
               client_nom: v.client_nom === "Client de passage" ? v.client_code : v.client_nom,
-              rendu: coches.map(l => ({ article_nom: l.article_nom, unite_libelle: l.unite_libelle, quantite: qte(l) })),
-              remis: pris.map(p => ({ article_nom: p.article.nom, unite_libelle: p.unite.libelle, quantite: parseFloat(p.quantite) || 0 })),
+              rendu: geste.rendu,
+              remis: geste.remis,
               societe,
             }, habillage),
             nomFichier: `echange_${v.id.slice(0, 8)}.html`,
@@ -263,12 +294,14 @@ export function ModalRetour({
 
       await message(dire.join("\n") || "Retour enregistré.", { title: "Retour enregistré", kind: "info" });
       onConfirmer();
-    } catch (e) {
-      await message(`${e}`, { title: "Retour refusé", kind: "error" });
     } finally {
       setChargement(false);
     }
   }
+
+  /** Pas pendant l'envoi : on ne saurait plus ce qu'il est devenu. Sans
+   *  réponse, fermer relit la vente ; la rouvrir retrouve le geste. */
+  const fermer = () => { if (!chargement) (attente ? onConfirmer : onFermer)(); };
 
   const MODES: { value: ModeRetour; label: string; icone: typeof Wallet }[] = [
     { value: "remboursement", label: "Rembourser", icone: Wallet },
@@ -279,7 +312,7 @@ export function ModalRetour({
     articles.filter(a => a.nom.toLowerCase().includes(recherche.toLowerCase())).slice(0, 8);
 
   return (
-    <Dialog open={ouvert} onOpenChange={o => { if (!o) onFermer(); }}>
+    <Dialog open={ouvert} onOpenChange={o => { if (!o) fermer(); }}>
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Retour — {v.client_nom}</DialogTitle>
@@ -289,6 +322,22 @@ export function ModalRetour({
             Vente du {formaterDate(v.date_vente)}
             {v.numero_facture ? ` · ${v.numero_facture}` : ""} · {formaterMontant(v.total)}
           </p>
+
+          {/* Sans réponse, on ne saisit rien d'autre : on renvoie ce geste. */}
+          {attente && (
+            <div role="alert" className="rounded-md border border-l-4 border-amber-600 bg-card px-3 py-2 text-sm space-y-1">
+              <p className="font-medium">
+                Réponse du serveur perdue : ce retour est peut-être déjà enregistré.
+              </p>
+              <p>
+                Le client rapporte {direLignes(attente.rendu)}
+                {attente.remis.length > 0 && ` et prend ${direLignes(attente.remis)}`}.
+              </p>
+              <p>Appuyer sur « Vérifier » avant de rendre quoi que ce soit.</p>
+            </div>
+          )}
+
+          {!attente && <fieldset disabled={chargement} className="space-y-4 min-w-0">
 
           {/* Le mode */}
           <div className="flex gap-2">
@@ -479,12 +528,15 @@ export function ModalRetour({
             )}
           </div>
 
+          </fieldset>}
+
           <div className="flex gap-2">
-            <Button variant="outline" onClick={onFermer} disabled={chargement} className="flex-1">
-              Annuler
+            <Button variant="outline" onClick={fermer} disabled={chargement} className="flex-1">
+              {attente ? "Fermer" : "Annuler"}
             </Button>
-            <Button onClick={confirmer} disabled={invalide || chargement} className="flex-1">
+            <Button onClick={confirmer} disabled={(!attente && invalide) || chargement} className="flex-1">
               {chargement ? <Loader2 className="h-4 w-4 animate-spin" />
+                : attente ? "Vérifier"
                 : mode === "remboursement" ? `Rembourser ${coches.length > 1 ? `${coches.length} articles` : ""}`
                 : mode === "avoir" ? "Créer l'avoir" : "Confirmer l'échange"}
             </Button>

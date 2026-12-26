@@ -402,17 +402,6 @@ pub fn creer_vente_datee_sur_base(
 /// Une cle que porte deja la vente d'un autre dossier.
 const CLE_PRISE: &str = "Cette vente n'a pas pu s'enregistrer sous sa clé. Valider de nouveau.";
 
-/// La cle d'une vente : un uuid, ou rien. Mise en forme : la meme cle
-/// ecrite en majuscules est la meme vente.
-fn lire_cle(cle: Option<String>) -> Result<Option<String>, String> {
-    match cle.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
-        None => Ok(None),
-        Some(c) => uuid::Uuid::parse_str(c)
-            .map(|u| Some(u.to_string()))
-            .map_err(|_| "Clé de vente illisible : un uuid est attendu.".to_string()),
-    }
-}
-
 /// La reponse de `creer_vente` relue d'une vente deja ecrite : celle du
 /// premier appel, avec `deja_enregistree`. `regle` ne compte que ce qui
 /// s'est ecrit AVEC la vente — un reglement venu depuis n'y change rien.
@@ -462,7 +451,7 @@ pub fn creer_vente_avec_cle_sur_base(
     avoir_montant: Option<i64>,
     date_vente: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let cle = lire_cle(cle)?;
+    let cle = crate::utils::cle_de_geste(cle, "de vente")?;
     if let Some(c) = &cle {
         if let Some(deja) = vente_deja_enregistree_sur(base, c, &client_id)? {
             return Ok(deja);
@@ -1373,14 +1362,17 @@ pub fn creer_facture_depuis_vente_sur_base(
     }
     // D35 : le client de la VENTE fait foi. L'ecran passe le « Comptant » ;
     // la vente, elle, est a la fiche de passage creee pour elle.
-    let client_id: String = tx
+    // D71 : le JOUR de la vente aussi. Une vente du cahier saisie trois
+    // jours apres sortait une facture datee de la saisie, et Pieces la
+    // rangeait a ce jour-la. `cree_le` garde le moment de la saisie.
+    let (client_id, date_piece): (String, String) = tx
         .lire_une(
-            "SELECT client_id FROM vente WHERE id = ?1 AND dossier_id = ?2",
+            "SELECT client_id, date_vente FROM vente WHERE id = ?1 AND dossier_id = ?2",
             &parametres![vente_id.clone(), dossier.clone()],
-            |r| r.get::<String>(0),
+            |r| Ok((r.get::<String>(0)?, r.get::<String>(1)?)),
         )
         .map_err(|e| e.0)?
-        .unwrap_or(client_id);
+        .unwrap_or_else(|| (client_id, now.clone()));
 
     // Numerotation — meme fonction que les pieces saisies manuellement.
     let numero = reserver_numero_sur(&mut tx, "facture")?;
@@ -1429,7 +1421,7 @@ pub fn creer_facture_depuis_vente_sur_base(
             statut,
             client_id.clone(),
             auteur_id,
-            now.clone(),
+            date_piece,
             if total_paye > 0 && total_paye < total_vente {
                 format!("Vente POS — acompte reçu {total_paye} F")
             } else {

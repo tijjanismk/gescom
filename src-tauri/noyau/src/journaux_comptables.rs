@@ -7,7 +7,10 @@
 //!   stock, comme le cahier du jour) au credit du fournisseur ;
 //! - RG reglements : ce que les clients paient (tresorerie du mode de
 //!   paiement / client ; un avoir utilise solde le client sur les
-//!   ventes) et ce qu'on paie aux fournisseurs ;
+//!   ventes), ce qu'on paie aux fournisseurs, et l'argent des retours
+//!   (D71) : la dette eteinte solde le client sur les retours, sans
+//!   tresorerie ; l'argent rendu sort de la tresorerie ; le complement
+//!   d'un echange y entre, sur les ventes ;
 //! - CA caisse : les depenses par categorie, les ecarts de cloture ;
 //! - PA paie (Gescom Equipe, G-4) : chaque fiche validee (salaires bruts
 //!   au debit, remunerations dues, cotisations, retenues, avances
@@ -17,8 +20,11 @@
 //!   prepare ou valide la paie : il nomme ce que chacun gagne.
 //!
 //! Les comptes viennent de l'affectation du dossier (E-2). Rien ne
-//! s'ecrit. Pas encore : les retours de marchandise (leur effet passe
-//! par l'avoir utilise), les OD, la TVA sur achats (non saisie).
+//! s'ecrit. Un avoir garde par le client ne s'ecrit que le jour ou il
+//! s'utilise ou se rembourse : une seule fois. Pas encore : la TVA rendue
+//! par un retour (elle reste dans le compte des retours), l'avoir ne d'une
+//! facture annulee puis UTILISE (il va encore aux retours), les retours
+//! aux fournisseurs, les OD, la TVA sur achats (non saisie).
 
 use std::collections::HashMap;
 
@@ -102,7 +108,7 @@ fn ventes(base: &mut Base, p: &Periode, a: &HashMap<String, String>) -> Result<V
              FROM creance_irrecouvrable ci
              JOIN vente v ON v.id = ci.vente_id
              JOIN client c ON c.id = v.client_id
-             WHERE ci.dossier_id = ?1
+             WHERE ci.dossier_id = ?1 AND v.statut != 'annulee'
                AND SUBSTR(ci.date_marque, 1, 10) >= ?2 AND SUBSTR(ci.date_marque, 1, 10) <= ?3
              ORDER BY ci.date_marque",
             &parametres![dossier, p.du.clone(), p.au.clone()],
@@ -172,6 +178,8 @@ fn achats(base: &mut Base, p: &Periode, a: &HashMap<String, String>) -> Result<V
 
 fn reglements(base: &mut Base, p: &Periode, a: &HashMap<String, String>) -> Result<Vec<Ecriture>, String> {
     let dossier = base.dossier().to_string();
+    // Une vente annulee a quitte VT : la dette qu'un retour y avait eteinte
+    // n'a plus rien en face, elle ne se lit pas.
     let clients = base
         .lire_plusieurs(
             "SELECT pa.id, pa.date_paiement, pa.montant, pa.mode, c.nom
@@ -179,6 +187,7 @@ fn reglements(base: &mut Base, p: &Periode, a: &HashMap<String, String>) -> Resu
              JOIN vente v ON v.id = pa.vente_id
              JOIN client c ON c.id = v.client_id
              WHERE pa.dossier_id = ?1
+               AND NOT (pa.mode = 'retour' AND v.statut = 'annulee')
                AND SUBSTR(pa.date_paiement, 1, 10) >= ?2 AND SUBSTR(pa.date_paiement, 1, 10) <= ?3
              ORDER BY pa.date_paiement",
             &parametres![dossier.clone(), p.du.clone(), p.au.clone()],
@@ -189,6 +198,10 @@ fn reglements(base: &mut Base, p: &Periode, a: &HashMap<String, String>) -> Resu
     for (id, date, montant, mode, client) in clients {
         let (compte, libelle) = if mode == "avoir" {
             (a["ventes:retours"].clone(), format!("Avoir utilisé — {client}"))
+        } else if mode == crate::coeur::calcul::MODE_ETEINT_PAR_RETOUR {
+            // Aucun argent n'est entre : le client doit moins, parce que
+            // la marchandise est revenue.
+            (a["ventes:retours"].clone(), format!("Retour déduit de la dette — {client}"))
         } else {
             (a[cle_tresorerie(&mode)].clone(), format!("Règlement {} — {client}", regles::libelle_mode(&mode)))
         };
@@ -196,6 +209,7 @@ fn reglements(base: &mut Base, p: &Periode, a: &HashMap<String, String>) -> Resu
             v.push(e);
         }
     }
+    v.extend(argent_des_retours(base, p, a)?);
     let fournisseurs = base
         .lire_plusieurs(
             "SELECT pf.id, pf.date_paiement, pf.montant, pf.mode, COALESCE(f.nom, 'Fournisseur')
@@ -254,6 +268,70 @@ fn reglements(base: &mut Base, p: &Periode, a: &HashMap<String, String>) -> Resu
         }
     }
     v.sort_by(|x, y| x.date.cmp(&y.date));
+    Ok(v)
+}
+
+/// L'argent qu'un retour a fait bouger, lu dans le livre de caisse : rendu
+/// au client (retour, reliquat d'echange, avoir rembourse) ou paye par lui
+/// (complement d'echange).
+///
+/// Le mouvement porte le retour, ou la piece AVC. Sur une vente ANNULEE
+/// (l'AVC d'annulation, ou un retour fait avant elle), il solde le client
+/// et pas les ventes : la vente a quitte VT, ses reglements sont restes en
+/// RG. Un avoir accorde sans marchandise a son propre compte. L'annulation
+/// d'un reglement porte la vente : son paiement negatif est deja dans RG,
+/// on ne la lit pas ici.
+fn argent_des_retours(base: &mut Base, p: &Periode, a: &HashMap<String, String>) -> Result<Vec<Ecriture>, String> {
+    let dossier = base.dossier().to_string();
+    let lignes = base
+        .lire_plusieurs(
+            "SELECT mc.id, mc.date_mouvement, mc.montant, mc.moyen, mc.motif,
+                    COALESCE(cr.nom, cp.nom, 'Client'),
+                    CASE WHEN v.statut = 'annulee' THEN 'annulation' ELSE COALESCE(pc.origine, '') END
+             FROM mouvement_caisse mc
+             LEFT JOIN retour rt ON rt.id = mc.operation_id AND rt.dossier_id = ?1
+             LEFT JOIN vente v ON v.id = rt.vente_id AND v.dossier_id = ?1
+             LEFT JOIN client cr ON cr.id = v.client_id
+             LEFT JOIN piece_commerciale pc ON pc.id = mc.operation_id AND pc.dossier_id = ?1
+                  AND pc.type_piece = 'avoir_client'
+             LEFT JOIN client cp ON cp.id = pc.tiers_id
+             WHERE mc.dossier_id = ?1
+               AND mc.motif IN ('remboursement', 'remboursement_reliquat', 'complement_echange')
+               AND (rt.id IS NOT NULL OR pc.id IS NOT NULL)
+               AND SUBSTR(mc.date_mouvement, 1, 10) >= ?2 AND SUBSTR(mc.date_mouvement, 1, 10) <= ?3
+             ORDER BY mc.date_mouvement",
+            &parametres![dossier, p.du.clone(), p.au.clone()],
+            |r| {
+                Ok((
+                    r.get::<String>(0)?,
+                    r.get::<String>(1)?,
+                    r.get::<i64>(2)?,
+                    r.get::<String>(3)?,
+                    r.get::<String>(4)?,
+                    r.get::<String>(5)?,
+                    r.get::<String>(6)?,
+                ))
+            },
+        )
+        .map_err(|e| e.0)?;
+    let mut v = Vec::new();
+    for (id, date, montant, moyen, motif, client, origine) in lignes {
+        let tresorerie = &a[cle_tresorerie(&moyen)];
+        let mode = regles::libelle_mode(&moyen);
+        let piece = piece_courte("R", &id);
+        let annulee = origine == "annulation";
+        v.extend(if motif == "complement_echange" {
+            let compte = if annulee { "ventes:clients" } else { "ventes:marchandises" };
+            simple("RG", &date, piece, format!("Complément d'échange {mode} — {client}"), tresorerie, &a[compte], montant)
+        } else {
+            let compte = match origine.as_str() {
+                "annulation" => "ventes:clients",
+                "geste" => "ventes:avoirs",
+                _ => "ventes:retours",
+            };
+            simple("RG", &date, piece, format!("Remboursé au client {mode} — {client}"), &a[compte], tresorerie, montant)
+        });
+    }
     Ok(v)
 }
 

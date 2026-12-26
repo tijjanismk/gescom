@@ -13,11 +13,24 @@ use crate::utils::maintenant_iso;
 //  ENREGISTRER UN RETOUR
 // =====================================================================
 
-fn statut_de(total: i64, paye: i64) -> &'static str {
-    match crate::coeur::calcul::statut_vente(total, paye) {
-        crate::coeur::calcul::StatutVente::Payee => "payee",
-        crate::coeur::calcul::StatutVente::PartiellementPayee => "partiellement_payee",
-        crate::coeur::calcul::StatutVente::CreanceOuverte => "creance_ouverte",
+/// Le statut de la vente rendue. `None` : elle n'est pas de ce dossier —
+/// la lecture de sa ligne le dira.
+fn statut_de_la_vente_sur(acces: &mut impl Acces, vente_id: &str) -> Result<Option<String>, String> {
+    let dossier = acces.dossier().to_string();
+    acces
+        .lire_une(
+            "SELECT statut FROM vente WHERE id = ?1 AND dossier_id = ?2",
+            &parametres![vente_id, dossier],
+            |r| r.get::<String>(0),
+        )
+        .map_err(|e| e.0)
+}
+
+/// Le retour est-il permis sur cette vente ? Lu DANS la transaction.
+fn exiger_retournable_sur(tx: &mut impl Acces, vente_id: &str) -> Result<(), String> {
+    match statut_de_la_vente_sur(tx, vente_id)? {
+        Some(s) => crate::coeur::etats::retourner(&s),
+        None => Ok(()),
     }
 }
 
@@ -182,9 +195,10 @@ fn eteindre_dette_sur(
     )
     .map_err(|e| e.0)?;
     let v = versements_sur(tx, vente_id)?;
+    let actuel = statut_de_la_vente_sur(tx, vente_id)?.unwrap_or_default();
     tx.executer(
         "UPDATE vente SET statut = ?1, modifie_le = ?2 WHERE id = ?3 AND dossier_id = ?4",
-        &parametres![statut_de(v.total, v.paye), maintenant, vente_id, dossier],
+        &parametres![crate::coeur::etats::statut_apres_retour(&actuel, v.total, v.paye), maintenant, vente_id, dossier],
     )
     .map_err(|e| e.0)?;
     Ok(())
@@ -411,6 +425,7 @@ struct LigneRendue {
 fn retourner_une_ligne(
     tx: &mut impl Acces,
     avoir: &mut AvoirDuRetour,
+    retour_id: String,
     vente_id: &str,
     ligne_vente_id: &str,
     quantite: f64,
@@ -420,7 +435,6 @@ fn retourner_une_ligne(
     maintenant: &str,
 ) -> Result<LigneRendue, String> {
     let dossier = tx.dossier().to_string();
-    let retour_id = uuid::Uuid::new_v4().to_string();
 
     // La ligne doit etre DE cette vente : un retour groupe ne melange
     // pas deux factures.
@@ -813,9 +827,10 @@ pub fn enregistrer_retour_sur_base(
     let utilisateur_id = id_utilisateur_courant_sur(&mut tx);
     let maintenant = maintenant_iso();
     let mut avoir = AvoirDuRetour::default();
+    exiger_retournable_sur(&mut tx, &vente_id)?;
 
     let l = retourner_une_ligne(
-        &mut tx, &mut avoir, &vente_id, &ligne_vente_id, quantite, &mode_resolution,
+        &mut tx, &mut avoir, uuid::Uuid::new_v4().to_string(), &vente_id, &ligne_vente_id, quantite, &mode_resolution,
         mode_encaissement.as_deref(), &utilisateur_id, &maintenant,
     )?;
     let mut part_creance = l.part_creance;
@@ -867,6 +882,216 @@ pub fn enregistrer_retour_groupe_sur_base(
     mode_reliquat_positif: Option<String>,
     mode_encaissement_reliquat: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    enregistrer_retour_groupe_avec_cle_sur_base(
+        base, None, vente_id, articles, mode_resolution, mode_encaissement, pris,
+        mode_reliquat_positif, mode_encaissement_reliquat,
+    )
+}
+
+/// Le retour, avec la cle tiree par l'ecran (D71, comme la vente : D67).
+///
+/// Le reseau tombe apres l'ecriture : l'ecran disait « Retour refuse », le
+/// vendeur recommencait, et un retour partiel rendait l'argent et le stock
+/// deux fois. La cle — un uuid par ouverture de la fenetre — devient
+/// l'identifiant du premier article rendu, et les suivants s'en deduisent
+/// (`id_du_geste`) : un second envoi retrouve le geste et rend la meme
+/// reponse, sans rien ecrire. Cherchee AVANT tous les refus : la caisse
+/// fermee entre-temps ne fait pas d'un retour ecrit une erreur.
+#[allow(clippy::too_many_arguments)]
+pub fn enregistrer_retour_groupe_avec_cle_sur_base(
+    base: &mut Base,
+    cle: Option<String>,
+    vente_id: String,
+    articles: Vec<ArticleRendu>,
+    mode_resolution: String,
+    mode_encaissement: Option<String>,
+    pris: Vec<ArticlePris>,
+    mode_reliquat_positif: Option<String>,
+    mode_encaissement_reliquat: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let Some(cle) = crate::utils::cle_de_geste(cle, "de retour")? else {
+        return ecrire_retour_groupe_sur_base(
+            base, &uuid::Uuid::new_v4().to_string(), vente_id, articles, mode_resolution, mode_encaissement,
+            pris, mode_reliquat_positif, mode_encaissement_reliquat,
+        );
+    };
+    let deja = |base: &mut Base| retour_deja_enregistre_sur(base, &cle, &vente_id, &articles, &mode_resolution, &pris);
+    if let Some(r) = deja(base)? {
+        return Ok(r);
+    }
+    let refus = match ecrire_retour_groupe_sur_base(
+        base, &cle, vente_id.clone(), articles.clone(), mode_resolution.clone(), mode_encaissement, pris.clone(),
+        mode_reliquat_positif, mode_encaissement_reliquat,
+    ) {
+        Ok(r) => return Ok(r),
+        Err(e) => e,
+    };
+    // Deux envois en meme temps : l'autre a ecrit le premier, et c'est son
+    // identifiant qui a fait refuser celui-ci.
+    match deja(base)? {
+        Some(r) => Ok(r),
+        None => Err(refus),
+    }
+}
+
+/// L'identifiant du `rang`-ieme article d'un geste : la cle, puis la cle
+/// plus un, plus deux… Le geste entier se retrouve ainsi depuis sa cle,
+/// sans colonne de plus.
+fn id_du_geste(cle: &str, rang: usize) -> Result<String, String> {
+    let u = uuid::Uuid::parse_str(cle).map_err(|_| "Clé de retour illisible.".to_string())?;
+    Ok(uuid::Uuid::from_u128(u.as_u128().wrapping_add(rang as u128)).to_string())
+}
+
+/// Le geste deja ecrit sous cette cle : la reponse du premier envoi,
+/// relue des ecritures, avec `deja_enregistree`. En mode avoir et echange,
+/// `part_especes` et `part_avoir` disent ce qui s'est ecrit ; le premier
+/// envoi y dit comment la vente avait ete payee (la fenetre ne les lit
+/// qu'en remboursement). Le meme geste seulement :
+/// d'autres articles, quantites ou mode sous la meme cle sont refuses — la
+/// premiere reponse ferait croire que la seconde saisie est passee.
+fn retour_deja_enregistre_sur(
+    base: &mut Base,
+    cle: &str,
+    vente_id: &str,
+    articles: &[ArticleRendu],
+    mode_resolution: &str,
+    pris: &[ArticlePris],
+) -> Result<Option<serde_json::Value>, String> {
+    let dossier = base.dossier().to_string();
+    type Rendu = (String, f64, String, i64, String);
+    let mut ids: Vec<String> = Vec::new();
+    let mut rendus: Vec<Rendu> = Vec::new();
+    loop {
+        let id = id_du_geste(cle, ids.len())?;
+        let lu: Option<Rendu> = base
+            .lire_une(
+                "SELECT COALESCE(ligne_vente_id, ''), quantite, mode_resolution, montant_credit, date_retour
+                 FROM retour WHERE id = ?1 AND vente_id = ?2 AND dossier_id = ?3",
+                &parametres![id.clone(), vente_id, dossier.clone()],
+                |r| {
+                    Ok((r.get::<String>(0)?, r.get::<f64>(1)?, r.get::<String>(2)?, r.get::<i64>(3)?, r.get::<String>(4)?))
+                },
+            )
+            .map_err(|e| e.0)?;
+        let Some(l) = lu else { break };
+        ids.push(id);
+        rendus.push(l);
+    }
+    let Some((_, _, mode, _, date)) = rendus.first().cloned() else { return Ok(None) };
+
+    let pareil = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let mut meme_geste = mode == mode_resolution
+        && rendus.len() == articles.len()
+        && rendus.iter().zip(articles).all(|(l, a)| l.0 == a.ligne_vente_id && pareil(l.1, a.quantite));
+    if meme_geste && mode == "echange" {
+        let mut demandes: Vec<(String, f64)> = Vec::new();
+        for p in pris {
+            let facteur = base
+                .lire_une("SELECT facteur FROM unite_vente WHERE id = ?1", &parametres![p.unite_vente_id.clone()], |r| r.get::<f64>(0))
+                .map_err(|e| e.0)?
+                .unwrap_or(0.0);
+            demandes.push((p.article_id.clone(), p.quantite * facteur));
+        }
+        let mut sortis: Vec<(String, f64)> = base
+            .lire_plusieurs(
+                "SELECT article_id, -quantite_delta FROM mouvement_stock
+                 WHERE operation_id = ?1 AND type_mouvement = 'echange' AND dossier_id = ?2",
+                &parametres![cle, dossier.clone()],
+                |r| Ok((r.get::<String>(0)?, r.get::<f64>(1)?)),
+            )
+            .map_err(|e| e.0)?;
+        let ordre = |v: &mut Vec<(String, f64)>| v.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        ordre(&mut demandes);
+        ordre(&mut sortis);
+        meme_geste = demandes.len() == sortis.len()
+            && demandes.iter().zip(&sortis).all(|(a, b)| a.0 == b.0 && pareil(a.1, b.1));
+    }
+    if !meme_geste {
+        return Err("Un premier envoi de ce retour est déjà enregistré, différent de celui-ci. \
+                    Fermer la fenêtre et rouvrir la vente pour voir ce qui est revenu."
+            .to_string());
+    }
+
+    // L'argent du geste : chaque ecriture porte l'identifiant d'un de ses
+    // articles, ou l'instant du geste pour la dette eteinte.
+    let (mut rembourse, mut reliquat_rendu, mut complement) = (0, 0, 0);
+    let mut piece: Option<String> = None;
+    for id in &ids {
+        for (motif, somme) in [
+            ("remboursement", &mut rembourse),
+            ("remboursement_reliquat", &mut reliquat_rendu),
+            ("complement_echange", &mut complement),
+        ] {
+            *somme += montant(
+                base,
+                "SELECT CAST(COALESCE(SUM(montant), 0) AS BIGINT) FROM mouvement_caisse
+                 WHERE operation_id = ?1 AND motif = ?2 AND dossier_id = ?3",
+                &parametres![id.clone(), motif, dossier.clone()],
+            )?;
+        }
+        if piece.is_none() {
+            piece = base
+                .lire_une(
+                    "SELECT piece_id FROM avoir WHERE retour_id = ?1 AND dossier_id = ?2",
+                    &parametres![id.clone(), dossier.clone()],
+                    |r| r.get::<Option<String>>(0),
+                )
+                .map_err(|e| e.0)?
+                .flatten();
+        }
+    }
+    let part_creance = montant(
+        base,
+        "SELECT CAST(COALESCE(SUM(montant), 0) AS BIGINT) FROM paiement
+         WHERE vente_id = ?1 AND mode = 'retour' AND date_paiement = ?2 AND dossier_id = ?3",
+        &parametres![vente_id, date, dossier.clone()],
+    )?;
+    // Par les lignes de la piece : le montant d'EMISSION. La table `avoir`
+    // bouge quand le client s'en sert (la ligne entamee garde sa valeur et
+    // un solde s'y ajoute), la piece non.
+    let (en_avoir, numero) = match piece {
+        None => (0, None),
+        Some(p) => (
+            montant(
+                base,
+                "SELECT CAST(COALESCE(SUM(montant_ht), 0) AS BIGINT) FROM ligne_piece WHERE piece_id = ?1 AND dossier_id = ?2",
+                &parametres![p.clone(), dossier.clone()],
+            )?,
+            base.lire_une(
+                "SELECT numero FROM piece_commerciale WHERE id = ?1 AND dossier_id = ?2",
+                &parametres![p, dossier],
+                |r| r.get::<String>(0),
+            )
+            .map_err(|e| e.0)?,
+        ),
+    };
+    let echange = mode == "echange";
+    Ok(Some(serde_json::json!({
+        "retours":          ids,
+        "montant_credit":   rendus.iter().map(|l| l.3).sum::<i64>(),
+        "part_creance":     part_creance,
+        "part_client":      rembourse + if echange { 0 } else { en_avoir },
+        "part_especes":     rembourse,
+        "part_avoir":       if echange { 0 } else { en_avoir },
+        "reliquat":         if echange { reliquat_rendu + en_avoir - complement } else { 0 },
+        "numero_avoir":     numero,
+        "deja_enregistree": true,
+    })))
+}
+
+/// L'ecriture du geste, sous sa cle.
+#[allow(clippy::too_many_arguments)]
+fn ecrire_retour_groupe_sur_base(
+    base: &mut Base,
+    cle: &str,
+    vente_id: String,
+    articles: Vec<ArticleRendu>,
+    mode_resolution: String,
+    mode_encaissement: Option<String>,
+    pris: Vec<ArticlePris>,
+    mode_reliquat_positif: Option<String>,
+    mode_encaissement_reliquat: Option<String>,
+) -> Result<serde_json::Value, String> {
     let lignes: Vec<&str> = articles.iter().map(|a| a.ligne_vente_id.as_str()).collect();
     crate::coeur::pieces::verifier_retour_groupe(&lignes, &mode_resolution, pris.len())?;
     crate::coeur::saisie::verifier_retour(&mode_resolution, &[mode_encaissement.as_deref(), mode_encaissement_reliquat.as_deref()])?;
@@ -875,11 +1100,12 @@ pub fn enregistrer_retour_groupe_sur_base(
     let utilisateur_id = id_utilisateur_courant_sur(&mut tx);
     let maintenant = maintenant_iso();
     let mut avoir = AvoirDuRetour::default();
+    exiger_retournable_sur(&mut tx, &vente_id)?;
 
     let mut rendues = Vec::with_capacity(articles.len());
-    for a in &articles {
+    for (rang, a) in articles.iter().enumerate() {
         rendues.push(retourner_une_ligne(
-            &mut tx, &mut avoir, &vente_id, &a.ligne_vente_id, a.quantite, &mode_resolution,
+            &mut tx, &mut avoir, id_du_geste(cle, rang)?, &vente_id, &a.ligne_vente_id, a.quantite, &mode_resolution,
             mode_encaissement.as_deref(), &utilisateur_id, &maintenant,
         )?);
     }

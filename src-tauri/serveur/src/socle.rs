@@ -2159,10 +2159,13 @@ pub fn registre() -> Registre {
             arg(&p, "modeEncaissementReliquat", "mode_encaissement_reliquat")?,
         )
     });
-    // Plusieurs articles d'une vente en un geste (retour groupe).
+    // Plusieurs articles d'une vente en un geste (retour groupe). `cle`
+    // (D71) : l'uuid tire a l'ouverture de la fenetre. Renvoyee, le meme
+    // retour revient, avec `deja_enregistree`.
     r.sur_base("enregistrer_retour_groupe", Some("retours:creer"), true, |c, p| {
-        retours::enregistrer_retour_groupe_sur_base(
+        retours::enregistrer_retour_groupe_avec_cle_sur_base(
             c.base,
+            option_texte(&p, "cle"),
             arg(&p, "venteId", "vente_id")?,
             arg(&p, "articles", "articles")?,
             arg(&p, "modeResolution", "mode_resolution")?,

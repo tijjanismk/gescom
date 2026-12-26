@@ -2872,3 +2872,59 @@ avoir : on ne devait plus rien (D63, point 4), mais la liste proposait
    plus ancien est déduit d'abord. Le reste de la facture et ces crédits
    font ensemble la dette. Le relevé, qui additionne, garde les deux lignes
    entières (point 3).
+
+---
+
+## D71 — Neuf défauts trouvés en suivant la journée d'une boutique (26/12/2026)
+
+Trouvés après la revue, en préparant le Gescom simplifié ; aucun lot ne les
+visait (le 7 était dans sa liste, E4, et dans aucun lot). Demande du
+propriétaire : « oui corrige les neuf défauts sur une branche à part ».
+
+1. **Un retour ne rouvre pas une vente déclarée perdue.** Il est accepté,
+   la marchandise revient vraiment ; la vente reste irrécouvrable tant
+   qu'il reste du perdu, `payee` si tout est éteint
+   (`coeur::etats::statut_apres_retour`). Sur une vente annulée, il est
+   refusé (`coeur::etats::retourner`).
+2. **Un retour ne se fait qu'une fois**, comme la vente (D67, point 9) :
+   une clé par geste. Elle est l'identifiant du premier article rendu, les
+   suivants s'en déduisent (clé + rang) — sans colonne de plus. Le même
+   envoi rend la première réponse ; un envoi différent sous la même clé est
+   refusé. Le geste sans réponse est gardé hors de la fenêtre, par vente
+   (`lib/envoiRetour.ts`) : la fermer ne le fait pas oublier.
+3. **Un chèque retrouve le paiement qu'il a fait** : l'écran n'envoie que la
+   vente. À l'enregistrement, le paiement par chèque du même montant que
+   personne ne réclame ; au rejet d'un chèque d'avant, seulement celui écrit
+   avec la vente.
+4. **Employé et caissier encaissent une dette** avec le droit qu'ils ont
+   déjà (`paiements:creer`, commande `enregistrer_paiement`). Aucun droit ne
+   change.
+5. **La facture d'une vente du cahier porte le jour de la vente** ;
+   `cree_le` garde la saisie. Le numéro reste dans la série de l'année de
+   saisie, comme pour une pièce antidatée à la main. Les factures déjà
+   émises ne bougent pas.
+6. **Un achat comptant se paie en espèces, Orange Money ou Moov Money.** Le
+   « toujours espèces » était écrit dans le code, sans décision du
+   propriétaire. Espèces reste proposé d'office.
+7. **La fiche client lit ses créances par l'identifiant**, jamais par le nom.
+8. **Annuler un achat se fait dans une fenêtre à trois issues**, dont « Ne
+   rien annuler ». Dans la fenêtre Tauri, `window.confirm` rend une promesse,
+   toujours vraie sans `await` : le geste partait avant la réponse. Il est
+   interdit dans `src/` (`lib/encaissement.test.ts`), et `confirm` ou `ask`
+   sans `await` aussi.
+9. **Les journaux comptables ne prennent plus un retour pour de l'argent
+   reçu** : la dette éteinte va au débit des retours (701) ; l'argent rendu
+   sort de la trésorerie, le complément d'un échange y entre ; un avoir
+   accordé puis remboursé va en 7019. Sur une vente annulée, ils soldent le
+   client. **À montrer au comptable.**
+10. **Le caissier a le droit « Gérer les chèques »** — tranché par le
+    propriétaire (« lui donner le droit »), après avoir lu le risque : il
+    peut aussi marquer un chèque encaissé ou rejeté. Un chèque pris à la
+    vente ne se perd plus. Bases installées comprises, une seule fois : le
+    patron qui le retire ne le voit pas revenir. L'employé ne l'a pas
+    (« Non, caissier seul »).
+
+Tests : `neuf_defauts_base`, `lib/envoiRetour.test.ts`,
+`lib/encaissement.test.ts`. Aucun test existant modifié.
+
+**Reste nommé** : ALERTES, « Trouvé le 26/12/2026 en corrigeant D71 ».

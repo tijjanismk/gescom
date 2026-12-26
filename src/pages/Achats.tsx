@@ -153,18 +153,28 @@ function ModalNouveauFournisseur({
   );
 }
 
+/** Les moyens de payer un achat, au comptant comme en acompte. */
+const MOYENS_ACHAT: Record<string, string> = {
+  especes: "Espèces", orange_money: "Orange Money", moov_money: "Moov Money",
+};
+/** D'où sort l'argent : le tiroir, ou le compte du téléphone. */
+const sortie = (moyen: string) => moyen === "especes"
+  ? "le montant réglé sort du tiroir"
+  : `le montant réglé sort du compte ${MOYENS_ACHAT[moyen]}, pas du tiroir`;
+
 // =====================================================================
 //  Modal : Confirmation achat
 // =====================================================================
 
 function ModalConfirmationAchat({
-  ouvert, total, modeReglement, acompte, fournisseur,
+  ouvert, total, modeReglement, acompte, moyen, fournisseur,
   chargement, onFermer, onConfirmer,
 }: {
   ouvert: boolean;
   total: number;
   modeReglement: "comptant" | "credit";
   acompte: number; // 0 si comptant ou pas d'acompte saisi
+  moyen: string;
   fournisseur: Fournisseur | null;
   chargement: boolean;
   onFermer: () => void;
@@ -209,7 +219,7 @@ function ModalConfirmationAchat({
             {regle > 0 && (
               <div className="flex justify-between text-sm">
                 <span className="text-muted-foreground">
-                  {modeReglement === "comptant" ? "Réglé" : "Acompte réglé"}
+                  {modeReglement === "comptant" ? "Réglé" : "Acompte réglé"} en {MOYENS_ACHAT[moyen]}
                 </span>
                 <span className="font-medium text-green-600">{formaterMontant(regle)}</span>
               </div>
@@ -227,7 +237,7 @@ function ModalConfirmationAchat({
                             flex items-start gap-1.5">
               <Info className="h-3.5 w-3.5 shrink-0 mt-0.5" />
               <span>{regle > 0
-                ? "Le stock est mis à jour et le montant réglé sort de la caisse."
+                ? `Le stock est mis à jour et ${sortie(moyen)}.`
                 : "Cet achat met à jour le stock. Aucun règlement immédiat."}</span>
             </div>
           </div>
@@ -290,7 +300,7 @@ export function Achats() {
   const peutAntidater = peut("pieces:antidater");
   // N'a de sens que si modeReglement === "credit" — ignoré côté serveur sinon.
   const [acompte, setAcompte] = useState("");
-  const [modeAcompte, setModeAcompte] = useState("especes");
+  const [moyen, setMoyen] = useState("especes");
 
   // Modal
   const [modalConfirmation, setModalConfirmation] = useState(false);
@@ -452,7 +462,7 @@ export function Achats() {
     setFournisseur(null);
     setModeReglement("comptant");
     setAcompte("");
-    setModeAcompte("especes");
+    setMoyen("especes");
     setDateReception("");
   }
 
@@ -468,9 +478,10 @@ export function Achats() {
           fournisseurId: fournisseur?.id ?? null,
           depotId: null, // dépôt par défaut résolu côté Rust
           modeReglement,
-          // Comptant → toujours espèces (caisse) ; crédit avec acompte →
-          // moyen choisi pour l'acompte. Ignoré si aucun règlement immédiat.
-          modePaiement: modeReglement === "comptant" ? "especes" : modeAcompte,
+          // Le moyen choisi, au comptant comme pour un acompte (D71) :
+          // un achat payé par téléphone ne vide pas le tiroir. Ignoré si
+          // aucun règlement immédiat.
+          modePaiement: moyen,
           // Ignoré côté serveur si modeReglement !== "credit".
           acompte: modeReglement === "credit"
             ? (parseMontant(acompte) || null)
@@ -815,35 +826,34 @@ export function Achats() {
             )}
           </div>
 
-          {/* Acompte crédit */}
-          {modeReglement === "credit" && (
-            <div className="border-t border-border pt-3 mt-3 space-y-1.5">
-              <div className="flex items-center gap-2">
+          {/* Avec quoi on paie : tout au comptant, l'acompte à crédit */}
+          <div className="border-t border-border pt-3 mt-3 space-y-1.5">
+            <div className="flex items-center gap-2">
+              {modeReglement === "credit" && (
                 <div className="flex-1">
                   <Label className="text-xs text-muted-foreground">Acompte (optionnel)</Label>
                   <MoneyInput value={acompte} onChange={setAcompte}
                     placeholder="0" className="h-8 mt-0.5" />
                 </div>
-                <div className="flex-1">
-                  <Label className="text-xs text-muted-foreground">Mode</Label>
-                  <Select value={modeAcompte} onValueChange={v => { if (v) setModeAcompte(v); }}>
-                    <SelectTrigger className="h-8 text-sm mt-0.5"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="especes">Espèces</SelectItem>
-                      <SelectItem value="orange_money">Orange Money</SelectItem>
-                      <SelectItem value="moov_money">Moov Money</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
+              )}
+              <div className="flex-1">
+                <Label htmlFor="moyen-achat" className="text-xs text-muted-foreground">Payé en</Label>
+                <Select value={moyen} onValueChange={v => { if (v) setMoyen(v); }}>
+                  <SelectTrigger id="moyen-achat" className="h-8 text-sm mt-0.5 w-full">
+                    <SelectValue>{MOYENS_ACHAT[moyen]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {Object.entries(MOYENS_ACHAT).map(([v, nom]) => (
+                      <SelectItem key={v} value={v}>{nom}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             </div>
-          )}
+          </div>
 
           {/* Total + bouton */}
-          <div className={cn(
-            "border-t border-border pt-3 space-y-2",
-            modeReglement === "credit" ? "mt-0" : "mt-3"
-          )}>
+          <div className="border-t border-border pt-3 space-y-2">
             <div className="flex items-center justify-between">
               <span className="font-medium">Total achat</span>
               <span className="text-xl font-bold">{formaterMontant(total)}</span>
@@ -851,9 +861,9 @@ export function Achats() {
 
             <p className="text-xs text-muted-foreground text-center">
               {modeReglement === "comptant"
-                ? "Stock mis à jour, réglé immédiatement — sort de la caisse"
+                ? `Stock mis à jour ; ${sortie(moyen)}`
                 : parseMontant(acompte) > 0
-                  ? "Stock mis à jour, acompte réglé — sort de la caisse, reste dû conservé"
+                  ? `Stock mis à jour ; ${sortie(moyen)}, le reste est dû`
                   : "Stock mis à jour — aucun règlement immédiat, dette conservée"}
             </p>
 
@@ -960,6 +970,7 @@ export function Achats() {
         total={total}
         modeReglement={modeReglement}
         acompte={modeReglement === "credit" ? parseMontant(acompte) : 0}
+        moyen={moyen}
         fournisseur={fournisseur}
         chargement={chargementAchat}
         onFermer={() => setModalConfirmation(false)}
