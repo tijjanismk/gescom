@@ -138,6 +138,22 @@ pub fn reste_a_payer(total: i64, paye: i64, avoirs: i64) -> i64 {
     super::calcul::reste_exigible(total, paye + avoirs)
 }
 
+/// Ce que chaque avoir garde a deduire ailleurs, du plus ancien au plus
+/// recent : sa valeur, moins ce que sa facture en a pris. Le reste de la
+/// facture et ces credits font ensemble ce que l'on doit : montrer l'avoir
+/// entier a cote d'un reste deja baisse le comptait deux fois.
+pub fn credits_restants(total: i64, paye: i64, avoirs: &[i64]) -> Vec<i64> {
+    let mut a_couvrir = (total - paye).max(0);
+    avoirs
+        .iter()
+        .map(|&avoir| {
+            let pris = avoir.min(a_couvrir);
+            a_couvrir -= pris;
+            avoir - pris
+        })
+        .collect()
+}
+
 /// Un reglement qui vise une facture dont une part est repartie ne depasse
 /// pas ce qu'elle demande encore. Sans avoir, rien ne change : le trop-paye
 /// reste une avance.
@@ -172,6 +188,15 @@ mod tests {
         assert_eq!(reste_a_payer(40_000, 5_000, 10_000), 25_000);
         // Un retour sans la TVA laisse la TVA due.
         assert_eq!(reste_a_payer(5_900, 0, 5_000), 900);
+    }
+
+    #[test]
+    fn un_avoir_ne_garde_que_ce_que_sa_facture_n_a_pas_pris() {
+        assert_eq!(credits_restants(40_000, 0, &[10_000]), [0]);
+        assert_eq!(credits_restants(40_000, 35_000, &[10_000]), [5_000]);
+        assert_eq!(credits_restants(40_000, 25_000, &[10_000, 10_000]), [0, 5_000]);
+        assert_eq!(credits_restants(40_000, 40_000, &[10_000, 3_000]), [10_000, 3_000]);
+        assert_eq!(credits_restants(40_000, 45_000, &[10_000]), [10_000], "le trop-paye est une avance, pas un credit d'avoir");
     }
 
     #[test]

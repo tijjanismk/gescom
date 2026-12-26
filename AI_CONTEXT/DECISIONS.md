@@ -2865,3 +2865,10 @@ avoir : on ne devait plus rien (D63, point 4), mais la liste proposait
    reste est refusé, avec le montant à payer. Sans avoir, rien ne change :
    le trop-payé reste une avance. La facture passe « Payé » quand ce qui
    restait est payé, avoir déduit.
+7. **La ligne de l'avoir ne montre que ce que sa facture n'a pas pris**
+   (demande du propriétaire, le même jour : « corrige aussi la ligne de
+   l'avoir ») : 0 dans l'exemple, 5 000 si 35 000 F étaient déjà payés, tout
+   si la facture était payée en entier ou annulée. Plusieurs retours : le
+   plus ancien est déduit d'abord. Le reste de la facture et ces crédits
+   font ensemble la dette. Le relevé, qui additionne, garde les deux lignes
+   entières (point 3).

@@ -631,6 +631,69 @@ fn un_reglement_global_ne_met_que_la_difference_sur_un_achat_rendu_en_partie() {
     assert_eq!((tiroir(&mut base), dette(&mut base, &f)), (-40_000, 0));
 }
 
+/// Le credit que la liste montre sur chaque avoir de cette facture, du
+/// plus ancien au plus recent.
+fn credits_des_avoirs(base: &mut Base, faf: &str) -> Vec<i64> {
+    let mut avoirs: Vec<(String, i64)> = pieces::lire_toutes_pieces_fournisseur_sur_base(base, None, None, None, None, None, None)
+        .unwrap()
+        .iter()
+        .filter(|p| p["type_piece"] == "avoir_fournisseur" && p["piece_origine_id"] == faf)
+        .map(|p| (p["numero"].as_str().unwrap().to_string(), p["reste"].as_i64().unwrap()))
+        .collect();
+    avoirs.sort();
+    avoirs.into_iter().map(|a| a.1).collect()
+}
+
+/// La facture dit deja « deduit par avoir » : la ligne de l'avoir ne
+/// montre plus que ce qu'elle n'a pas pris (demande du 26/12/2026).
+#[test]
+fn la_ligne_de_l_avoir_ne_montre_que_le_credit_pas_encore_deduit() {
+    // (acompte, sacs rendus un retour apres l'autre, reste, credits) sur 40 000.
+    let cas: [(Option<i64>, &[f64], i64, &[i64]); 5] = [
+        (None, &[20.0], 30_000, &[0]),
+        (Some(35_000), &[20.0], 0, &[5_000]),
+        (Some(25_000), &[20.0, 20.0], 0, &[0, 5_000]),
+        (Some(40_000), &[20.0], 0, &[10_000]),
+        (Some(15_000), &[80.0], 0, &[15_000]),
+    ];
+    for (acompte, retours, reste, credits) in cas {
+        let mut base = base_avec_demo();
+        ouvrir_caisse(&mut base);
+        let f = fournisseur(&mut base, "Grossiste");
+        let faf = acheter(&mut base, &f, 80.0, "credit", acompte);
+        for sacs in retours {
+            rendre_au_fournisseur(&mut base, &f, &faf, *sacs);
+        }
+        let cas = format!("acompte {acompte:?}, rendus {retours:?}");
+        assert_eq!((reste_liste(&mut base, &faf), credits_des_avoirs(&mut base, &faf)), (reste, credits.to_vec()), "{cas}");
+        // Les deux lignes, ensemble, font la dette : ni oubli, ni double compte.
+        let signee = compter(
+            &mut base,
+            "SELECT CAST(COALESCE((SELECT SUM(CASE WHEN pc.type_piece = 'facture_fournisseur' THEN lp.montant_ht + lp.montant_tva
+                                                   ELSE -(lp.montant_ht + lp.montant_tva) END)
+                                   FROM piece_commerciale pc JOIN ligne_piece lp ON lp.piece_id = pc.id WHERE pc.tiers_id = ?1), 0)
+                  - COALESCE((SELECT SUM(montant) FROM paiement_fournisseur WHERE fournisseur_id = ?1), 0) AS BIGINT)",
+            &parametres![f.clone()],
+        );
+        assert_eq!(reste - credits.iter().sum::<i64>(), signee, "{cas}");
+        assert_eq!(dette(&mut base, &f), signee.max(0), "{cas}");
+    }
+}
+
+#[test]
+fn payer_la_difference_ne_fait_pas_revenir_le_credit() {
+    let mut base = base_avec_demo();
+    ouvrir_caisse(&mut base);
+    let f = fournisseur(&mut base, "Grossiste");
+    let faf = achat_rendu_du_quart(&mut base, &f, None);
+    regler(&mut base, &f, 30_000, Some(&faf)).unwrap();
+    assert_eq!((reste_liste(&mut base, &faf), credits_des_avoirs(&mut base, &faf)), (0, vec![0]));
+    // Un achat paye puis annule : la facture sort des comptes, l'avoir garde tout.
+    let annule = acheter(&mut base, &f, 10.0, "comptant", None);
+    annuler_achat(&mut base, &annule, "avoir").unwrap();
+    assert_eq!(credits_des_avoirs(&mut base, &annule), vec![5_000], "la facture annulee ne deduit rien : tout est a deduire");
+}
+
 #[test]
 fn tout_passe_le_detecteur() {
     let mut base = base_avec_demo();

@@ -3758,3 +3758,9 @@ scénarios de plus dans `annulations_base`. L'unitaire écrit le matin pour
 D70 disait l'inverse (« rendue en partie : comme avant ») : il suit le choix
 du propriétaire, sous le nom
 `une_facture_ne_demande_que_ce_qui_n_est_ni_paye_ni_rendu`.
+
+**Puis la ligne de l'avoir** (D70, point 7), dans la seule liste des pièces :
+`la_ligne_de_l_avoir_ne_montre_que_le_credit_pas_encore_deduit` et
+`payer_la_difference_ne_fait_pas_revenir_le_credit`. Aucun test touché.
+Vu dans la vraie fenêtre, à la souris : achat, retour fournisseur, liste et
+paiement, chacun par son écran.

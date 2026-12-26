@@ -92,6 +92,41 @@ fn lignes_remisees_sur(base: &mut Base, tiers_type: &str) -> Result<Remisees, St
     Ok(par_piece)
 }
 
+type Credits = std::collections::HashMap<String, i64>;
+
+/// Le credit que garde chaque avoir ne d'une facture fournisseur encore
+/// dans les comptes (`coeur::annulations::credits_restants`). Un avoir sans
+/// facture, ou dont la facture est annulee, n'y est pas : il vaut tout.
+fn credits_des_avoirs_sur(base: &mut Base) -> Result<Credits, String> {
+    let dossier = base.dossier().to_string();
+    let avoirs: Vec<(String, String, i64, i64, i64)> = base
+        .lire_plusieurs(
+            "SELECT av.id, pc.id,
+                    CAST(COALESCE((SELECT SUM(la.montant_ht + la.montant_tva)
+                       FROM ligne_piece la WHERE la.piece_id = av.id), 0) AS BIGINT),
+                    CAST(COALESCE((SELECT SUM(lp.montant_ht + lp.montant_tva)
+                       FROM ligne_piece lp WHERE lp.piece_id = pc.id), 0) AS BIGINT),
+                    CAST(COALESCE((SELECT SUM(pf.montant)
+                       FROM paiement_fournisseur pf WHERE pf.piece_id = pc.id), 0) AS BIGINT)
+             FROM piece_commerciale av
+             JOIN piece_commerciale pc ON pc.id = av.piece_origine_id AND pc.dossier_id = av.dossier_id
+             WHERE av.type_piece = 'avoir_fournisseur' AND av.statut NOT IN ('paye', 'annule', 'brouillon')
+               AND pc.type_piece = 'facture_fournisseur' AND pc.statut NOT IN ('annule', 'brouillon')
+               AND av.dossier_id = ?1
+             ORDER BY pc.id, av.cree_le, av.numero",
+            &parametres![dossier],
+            |r| Ok((r.get::<String>(0)?, r.get::<String>(1)?, r.get::<i64>(2)?, r.get::<i64>(3)?, r.get::<i64>(4)?)),
+        )
+        .map_err(|e| e.0)?;
+    let mut credits = Credits::new();
+    for d_une_facture in avoirs.chunk_by(|a, b| a.1 == b.1) {
+        let montants: Vec<i64> = d_une_facture.iter().map(|a| a.2).collect();
+        let restants = crate::coeur::annulations::credits_restants(d_une_facture[0].3, d_une_facture[0].4, &montants);
+        credits.extend(d_une_facture.iter().map(|a| a.0.clone()).zip(restants));
+    }
+    Ok(credits)
+}
+
 // =====================================================================
 //  Créer une pièce
 // =====================================================================
@@ -483,7 +518,7 @@ fn journaliser(
 ///
 /// `credit_ouvert` n'a de sens que pour un AVC ; la requete fournisseur
 /// le rend a 0.
-fn ligne_de_liste(r: &crate::base::Ligne<'_>, remisees: &Remisees) -> crate::base::Resultat<serde_json::Value> {
+fn ligne_de_liste(r: &crate::base::Ligne<'_>, remisees: &Remisees, credits: &Credits) -> crate::base::Resultat<serde_json::Value> {
     let type_piece: String = r.get::<String>(1)?;
     let total_ht: i64 = r.get::<i64>(11)?;
     let total_paye: i64 = r.get::<i64>(13)?;
@@ -492,12 +527,15 @@ fn ligne_de_liste(r: &crate::base::Ligne<'_>, remisees: &Remisees) -> crate::bas
         total_ht, r.get::<i64>(12)?, remisees.get(&r.get::<String>(0)?), remise_g, r.get::<i64>(23).unwrap_or(0));
     let statut: String = r.get::<String>(3)?;
     // Le reste d'un AVC est le credit non consomme (D44), jamais un
-    // impaye ; celui d'un AVF, son credit tant qu'il n'est pas rembourse
-    // (coeur).
+    // impaye ; celui d'un AVF, ce que sa facture n'en a pas pris, tant qu'il
+    // n'est pas rembourse (coeur).
     let reste = if type_piece == "avoir_client" {
         r.get::<i64>(16).unwrap_or(0)
     } else if type_piece == "avoir_fournisseur" {
-        crate::coeur::calcul::credit_avoir_fournisseur(&statut, total_ttc)
+        credits
+            .get(&r.get::<String>(0)?)
+            .copied()
+            .unwrap_or_else(|| crate::coeur::calcul::credit_avoir_fournisseur(&statut, total_ttc))
     } else {
         crate::coeur::annulations::reste_a_payer(total_ttc, total_paye, r.get::<i64>(26)?)
     };
@@ -696,7 +734,7 @@ pub fn lire_toutes_pieces_client_sur_base(
                 aujourd_hui,
                 dossier
             ],
-            |r| ligne_de_liste(r, &remisees),
+            |r| ligne_de_liste(r, &remisees, &Credits::new()),
         )
         .map_err(|e| e.0)?;
 
@@ -760,6 +798,7 @@ pub fn lire_toutes_pieces_fournisseur_sur_base(
     );
 
     let remisees = lignes_remisees_sur(base, "fournisseur")?;
+    let credits = credits_des_avoirs_sur(base)?;
     base.lire_plusieurs(
         &sql,
         &parametres![
@@ -771,7 +810,7 @@ pub fn lire_toutes_pieces_fournisseur_sur_base(
             vide(date_debut),
             vide(date_fin)
         ],
-        |r| ligne_de_liste(r, &remisees),
+        |r| ligne_de_liste(r, &remisees, &credits),
     )
     .map_err(|e| e.0)
 }
