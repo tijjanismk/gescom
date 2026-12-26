@@ -705,18 +705,24 @@ pub fn lire_donnees_recu_sur_base(base: &mut Base, paiement_id: String, cote: St
             .map_err(|e| e.0)?
             .ok_or_else(|| "Règlement introuvable".to_string())?;
 
+        let avoirs = crate::argent::AVOIRS_DE_LA_FACTURE;
         let reste: Option<i64> = base
             .lire_une(
-                "SELECT CAST(COALESCE(SUM(lp.montant_ht + lp.montant_tva), 0)
-                        - COALESCE((SELECT SUM(montant) FROM paiement_fournisseur
-                                    WHERE piece_id = pc.id), 0) AS BIGINT)
+                &format!("SELECT CAST(COALESCE(SUM(lp.montant_ht + lp.montant_tva), 0) AS BIGINT),
+                        CAST(COALESCE((SELECT SUM(montant) FROM paiement_fournisseur
+                                    WHERE piece_id = pc.id), 0) AS BIGINT),
+                        {avoirs}
                  FROM piece_commerciale pc
                  JOIN ligne_piece lp ON lp.piece_id = pc.id
                  WHERE pc.id = (SELECT piece_id FROM paiement_fournisseur WHERE id = ?1)
                    AND pc.dossier_id = ?2
-                 GROUP BY pc.id",
+                 GROUP BY pc.id"),
                 &parametres![paiement_id, dossier],
-                |r| r.get::<i64>(0),
+                |r| {
+                    let (total, paye) = (r.get::<i64>(0)?, r.get::<i64>(1)?);
+                    let soldee = crate::coeur::annulations::soldee_par_avoir(total, paye, r.get::<i64>(2)?);
+                    Ok(if soldee { 0 } else { total - paye })
+                },
             )
             .map_err(|e| e.0)?;
 

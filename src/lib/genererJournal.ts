@@ -1,7 +1,7 @@
 // lib/genererJournal.ts — le cahier du jour imprimé, et ce qu'il partage
 // avec l'écran (types, libellés).
 
-import { esc } from "@/lib/impression";
+import { esc, SCRIPT_IMPRESSION } from "@/lib/impression";
 
 export interface LigneVente {
   date: string; client: string; description: string; unite: string;
@@ -262,6 +262,6 @@ export function genererJournalHTML(d: Journal): string {
                 text-align:center">Le patron</div>
   </div>
 
-  <script>window.onload = () => { window.focus(); window.print(); }</script>
+  ${SCRIPT_IMPRESSION}
 </body></html>`;
 }

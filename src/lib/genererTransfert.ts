@@ -1,6 +1,6 @@
 // lib/genererTransfert.ts — le bon de transfert entre deux magasins.
 
-import { esc } from "@/lib/impression";
+import { esc, SCRIPT_IMPRESSION } from "@/lib/impression";
 
 // =====================================================================
 //  Bon de transfert imprimable
@@ -88,6 +88,6 @@ ${d.motif ? `<div style="margin-bottom:10px;font-size:11px;color:#555">
   </div>
 </div>
 
-<script>window.onload = () => { window.focus(); window.print(); }</script>
+${SCRIPT_IMPRESSION}
 </body></html>`;
 }

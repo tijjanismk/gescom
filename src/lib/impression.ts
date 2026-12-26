@@ -438,3 +438,45 @@ export function documentHTML(h: Habillage, p: PageDoc): string {
 </body>
 </html>`, echelleTexte(p.papier, p.police ?? 11));
 }
+
+// =====================================================================
+//  Script d'impression — commun a TOUS les papiers
+// =====================================================================
+//
+// `onafterprint` se declenche a la fermeture de la boite de dialogue,
+// que l'utilisateur ait imprime OU annule. Dans les deux cas la fenetre
+// n'a plus d'objet : on la ferme.
+//
+// `window.close()` est refuse par WebView2 sur une fenetre que le script
+// n'a pas ouverte : la fenetre restait ouverte, blanche. Le document
+// change donc aussi son titre en un signal que la fenetre Tauri attend
+// (`TITRE_FERMER`, src-tauri/src/impression.rs) et c'est elle qui se ferme.
+// Le bouton de repli (apres 2,5 s, si la fenetre est encore la) fait
+// pareil ; il est masque a l'impression et ne finit jamais sur le papier.
+export const SCRIPT_IMPRESSION = `
+<style>@media print { #gescom-fermer { display:none !important; } }</style>
+<script>
+(function () {
+  function fermer() {
+    try { window.close(); } catch (e) {}
+    document.title = '__gescom_impression_finie__';
+  }
+  window.onload = function () {
+    window.focus();
+    window.onafterprint = function () { setTimeout(fermer, 300); };
+    window.print();
+    setTimeout(function () {
+      if (window.closed || document.getElementById('gescom-fermer')) return;
+      var b = document.createElement('button');
+      b.id = 'gescom-fermer';
+      b.textContent = 'Fermer';
+      b.onclick = fermer;
+      b.setAttribute('style',
+        'position:fixed;top:12px;right:12px;z-index:99999;padding:9px 20px;' +
+        'font:14px Arial,sans-serif;background:#111;color:#fff;border:0;' +
+        'border-radius:6px;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.3)');
+      document.body.appendChild(b);
+    }, 2500);
+  };
+})();
+<\/script>`;

@@ -13,7 +13,7 @@ use gescom_noyau::achats::{self, LigneAchat, LigneRetourFournisseur};
 use gescom_noyau::argent::{self, ParamsLigneInput};
 use gescom_noyau::base::Base;
 use gescom_noyau::retours::{self, ArticlePris, ArticleRendu};
-use gescom_noyau::{avoirs, comptoir, creances, fournisseurs, parametres, pieces};
+use gescom_noyau::{avoirs, chantiers, comptoir, creances, fournisseurs, parametres, pieces};
 use serde_json::Value;
 
 fn id(v: &Value) -> String {
@@ -448,6 +448,83 @@ fn annuler_un_achat_ne_ressort_pas_ce_qui_est_deja_rendu() {
     }
 }
 
+/// La ligne d'une facture d'achat dans la liste des pieces.
+fn reste_liste(base: &mut Base, faf: &str) -> i64 {
+    pieces::lire_toutes_pieces_fournisseur_sur_base(base, None, None, None, None, None, None)
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == faf)
+        .expect("la facture reste dans la liste")["reste"]
+        .as_i64()
+        .unwrap()
+}
+
+fn paye_sur(base: &mut Base, faf: &str) -> i64 {
+    compter(base, "SELECT CAST(COALESCE(SUM(montant), 0) AS BIGINT) FROM paiement_fournisseur WHERE piece_id = ?1", &parametres![faf])
+}
+
+/// Essai du 26/12/2026 : 40 000 achetes, 15 000 verses, tout annule par un
+/// avoir. La liste proposait « Reste 25 000 F » et l'argent sortait.
+#[test]
+fn un_achat_rendu_en_entier_ne_se_paie_plus() {
+    // (acompte, deja rendu) : les trois chemins qui gardent la facture.
+    for (acompte, rendu) in [(Some(2_000), 0.0), (None, 3.0), (Some(2_000), 3.0)] {
+        let cas = format!("acompte {acompte:?}, {rendu} deja rendus");
+        let mut base = base_avec_demo();
+        ouvrir_caisse(&mut base);
+        let f = fournisseur(&mut base, "Grossiste");
+        let avant = sucre_en_stock(&mut base);
+        let faf = acheter(&mut base, &f, 10.0, "credit", acompte); // 5 000
+        if rendu > 0.0 {
+            rendre_au_fournisseur(&mut base, &f, &faf, rendu);
+        }
+        annuler_achat(&mut base, &faf, "avoir").unwrap();
+        let verse = acompte.unwrap_or(0);
+        assert_eq!(statut_piece(&mut base, &faf), "emis", "{cas} : la facture est gardee");
+
+        // Plus rien a payer, partout ou la facture se lit.
+        assert_eq!(reste_liste(&mut base, &faf), 0, "{cas}");
+        let papier = pieces::lire_donnees_piece_sur_base(&mut base, faf.clone()).unwrap();
+        assert_eq!(papier["totaux"]["reste_du"], 0, "{cas}");
+        assert!(chantiers::lire_factures_fournisseur_ouvertes_sur_base(&mut base, f.clone()).unwrap().is_empty(), "{cas}");
+
+        // Et le serveur refuse, sans rien ecrire.
+        let e = argent::regler_dette_fournisseur_sur_base(&mut base, f.clone(), 5_000 - verse, "especes".into(), None, Some(faf.clone())).unwrap_err();
+        assert!(e.contains("avoir"), "{e}");
+        assert_eq!((tiroir(&mut base), paye_sur(&mut base, &faf)), (-verse, verse), "{cas}");
+        assert_eq!((sucre_en_stock(&mut base), dette(&mut base, &f)), (avant, 0), "{cas}");
+    }
+}
+
+#[test]
+fn un_reglement_global_ne_va_pas_sur_un_achat_rendu() {
+    let mut base = base_avec_demo();
+    ouvrir_caisse(&mut base);
+    let f = fournisseur(&mut base, "Grossiste");
+    let rendu = acheter(&mut base, &f, 10.0, "credit", Some(2_000));
+    annuler_achat(&mut base, &rendu, "avoir").unwrap();
+    // 10 000 achetes ensuite : le fournisseur en deduit les 2 000 verses.
+    let neuve = acheter(&mut base, &f, 20.0, "credit", None);
+    assert_eq!(dette(&mut base, &f), 8_000);
+
+    argent::regler_dette_fournisseur_sur_base(&mut base, f.clone(), 8_000, "especes".into(), None, None).unwrap();
+    assert_eq!((paye_sur(&mut base, &rendu), paye_sur(&mut base, &neuve)), (2_000, 8_000), "tout va sur la facture due");
+    assert_eq!((tiroir(&mut base), dette(&mut base, &f)), (-10_000, 0));
+}
+
+#[test]
+fn un_achat_rendu_en_partie_se_paie_toujours() {
+    let mut base = base_avec_demo();
+    ouvrir_caisse(&mut base);
+    let f = fournisseur(&mut base, "Grossiste");
+    let faf = acheter(&mut base, &f, 10.0, "credit", None);
+    rendre_au_fournisseur(&mut base, &f, &faf, 3.0);
+    argent::regler_dette_fournisseur_sur_base(&mut base, f.clone(), 3_500, "especes".into(), None, Some(faf.clone())).unwrap();
+    assert_eq!((tiroir(&mut base), dette(&mut base, &f)), (-3_500, 0));
+    // Paye et rendu couvrent la facture : elle ne demande plus rien.
+    assert_eq!(reste_liste(&mut base, &faf), 0);
+}
+
 #[test]
 fn tout_passe_le_detecteur() {
     let mut base = base_avec_demo();
@@ -469,4 +546,12 @@ fn tout_passe_le_detecteur() {
     rendre_au_fournisseur(&mut base, &f, &faf, 3.0);
     annuler_achat(&mut base, &faf, "avoir").expect("annuler l'achat");
     dette(&mut base, &f);
+    reste_liste(&mut base, &faf);
+    pieces::lire_donnees_piece_sur_base(&mut base, faf.clone()).expect("le papier");
+    chantiers::lire_factures_fournisseur_ouvertes_sur_base(&mut base, f.clone()).expect("ouvertes");
+    let dossier = base.dossier().to_string();
+    let recu = base.lire_une("SELECT id FROM paiement_fournisseur WHERE piece_id = ?1 AND dossier_id = ?2", &parametres![faf.clone(), dossier], |r| r.get::<String>(0)).unwrap().unwrap();
+    assert_eq!(creances::lire_donnees_recu_sur_base(&mut base, recu, "fournisseur".into()).expect("reçu")["reste_du"], 0);
+    argent::regler_dette_fournisseur_sur_base(&mut base, f.clone(), 500, "especes".into(), None, Some(faf)).expect_err("soldée");
+    argent::regler_dette_fournisseur_sur_base(&mut base, f, 500, "especes".into(), None, None).expect("avance");
 }

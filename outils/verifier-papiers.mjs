@@ -8,6 +8,8 @@
 // 2. Chaque papier est fabriqué avec un piège dans TOUS les textes de ses
 //    données et de son habillage : le piège doit ressortir en texte.
 // 3. Aucun écran ne fabrique de papier chez lui : ils vivent dans src/lib.
+// 4. Un papier s'imprime par SCRIPT_IMPRESSION (lib/impression.ts), qui
+//    ferme sa fenêtre : un script à lui la laissait ouverte sur la caisse.
 import { build } from "esbuild";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -98,6 +100,7 @@ for (const f of fichiers(src).filter(f => /\.tsx?$/.test(f))) {
   const papier = /^lib\/(generer\w+|impression|ean13)\.ts$/.test(court);
   if (!papier && /<!doctype html|`\s*<(html|table|tr|td|div)[\s>]/i.test(texte)) fautes.push(`${court} : un papier se fabrique dans src/lib/generer*.ts`);
   if (court !== "lib/impression.ts" && /(function|const) esc\b/.test(texte)) fautes.push(`${court} : une seule fonction esc, celle de lib/impression.ts`);
+  if (/^lib\/generer\w+\.ts$/.test(court) && /<script/i.test(texte)) fautes.push(`${court} : le script d'impression est SCRIPT_IMPRESSION, dans lib/impression.ts`);
   if (/dangerouslySetInnerHTML|\.innerHTML\s*=/.test(texte)) fautes.push(`${court} : du HTML posé dans la page de l'application`);
 }
 

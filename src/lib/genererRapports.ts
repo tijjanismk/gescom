@@ -1,7 +1,7 @@
 // lib/genererRapports.ts — les rapports imprimés, et ce qu'ils partagent
 // avec l'écran (types, libellés).
 
-import { esc } from "@/lib/impression";
+import { esc, SCRIPT_IMPRESSION } from "@/lib/impression";
 
 // =====================================================================
 //  Types
@@ -105,7 +105,7 @@ function genererHTMLRapport(titre: string, tableauHTML: string, periode?: string
   <div style="margin-top:16px;font-size:10px;color:#aaa;border-top:1px solid #ddd;padding-top:8px;">
     Généré le ${new Date().toLocaleDateString("fr-ML", { day:"2-digit", month:"2-digit", year:"numeric", hour:"2-digit", minute:"2-digit" })}
   </div>
-  <script>window.onload = () => { window.focus(); window.print(); }</script>
+  ${SCRIPT_IMPRESSION}
 </body>
 </html>`;
 }

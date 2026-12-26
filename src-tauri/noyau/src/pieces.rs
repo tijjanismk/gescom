@@ -252,7 +252,7 @@ fn ligne_d_avoir_accorde(montant: i64, note: Option<&str>) -> serde_json::Value 
 // Les aides — depot, descendant, lignes — prennent un `impl Acces` : elles
 // servent aussi bien hors transaction que dedans, sans copie.
 
-use crate::argent::{id_utilisateur_courant_sur, lire_lignes_raw_sur, reserver_numero_sur};
+use crate::argent::{id_utilisateur_courant_sur, lire_lignes_raw_sur, reserver_numero_sur, AVOIRS_DE_LA_FACTURE};
 use crate::base::{Acces, Base};
 use crate::parametres;
 
@@ -499,7 +499,7 @@ fn ligne_de_liste(r: &crate::base::Ligne<'_>, remisees: &Remisees) -> crate::bas
     } else if type_piece == "avoir_fournisseur" {
         crate::coeur::calcul::credit_avoir_fournisseur(&statut, total_ttc)
     } else {
-        crate::coeur::calcul::reste_exigible(total_ttc, total_paye)
+        crate::coeur::annulations::reste_a_payer(total_ttc, total_paye, r.get::<i64>(26)?)
     };
     Ok(serde_json::json!({
         "id":               r.get::<String>(0)?,
@@ -573,6 +573,7 @@ const COLONNES_CALCULEES: &str = "
 ///   24 dette eteinte par les retours (paiements `mode = 'retour'`) ;
 ///   25 ce qui reste en avoir au client (les lignes `avoir` de ces
 ///      pieces AVC, sauf la part remboursee, deja comptee en 22).
+/// Puis 26, `AVOIRS_DE_LA_FACTURE` : les avoirs d'une facture fournisseur.
 /// Zero partout sur une piece sans vente (fournisseur, devis).
 const RETOURS_SQL: &str = "
     CAST(COALESCE((SELECT SUM(rt.montant_credit) FROM retour rt
@@ -647,7 +648,8 @@ pub fn lire_toutes_pieces_client_sur_base(
                 pc.date_piece, pc.date_echeance, pc.remise_globale, pc.note,
                 c.id, c.nom, c.code,
                 {COLONNES_CALCULEES},
-                {RETOURS_SQL}
+                {RETOURS_SQL},
+                {AVOIRS_DE_LA_FACTURE}
          FROM piece_commerciale pc
          JOIN client c ON c.id = pc.tiers_id
          LEFT JOIN utilisateur u ON u.id = pc.auteur_id
@@ -737,7 +739,8 @@ pub fn lire_toutes_pieces_fournisseur_sur_base(
                 -- Lot D.9 : le nom ecrit a l'emission, s'il a ete fige.
                 f.id, COALESCE(pc.tiers_nom, f.nom), COALESCE(f.telephone, ''),
                 {COLONNES_CALCULEES},
-                {RETOURS_SQL}
+                {RETOURS_SQL},
+                {AVOIRS_DE_LA_FACTURE}
          FROM piece_commerciale pc
          JOIN fournisseur f ON f.id = pc.tiers_id
          LEFT JOIN utilisateur u ON u.id = pc.auteur_id
@@ -1855,7 +1858,16 @@ pub fn lire_donnees_piece_sur_base(
     }
     .map_err(|e| e.0)?
     .unwrap_or(0);
-    let reste_du = crate::coeur::calcul::reste_exigible(total_ttc, total_paye);
+    // Les avoirs d'une facture fournisseur ; zero cote client.
+    let avoirs: i64 = base
+        .lire_une(
+            &format!("SELECT {AVOIRS_DE_LA_FACTURE} FROM piece_commerciale pc WHERE pc.id = ?1 AND pc.dossier_id = ?2"),
+            &parametres![piece_id.clone(), dossier.clone()],
+            |r| r.get::<i64>(0),
+        )
+        .map_err(|e| e.0)?
+        .unwrap_or(0);
+    let reste_du = crate::coeur::annulations::reste_a_payer(total_ttc, total_paye, avoirs);
     // La part eteinte par un retour — voir la version fenetre.
     let eteint_par_retour: i64 = if tiers_type == "client" {
         base.lire_une(

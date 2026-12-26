@@ -306,18 +306,20 @@ pub fn expirer_avoirs_sur_base(base: &mut Base) -> Result<i64, String> {
 /// lieu d'un montant global qui ne dit pas ce qu'il paie.
 pub fn lire_factures_fournisseur_ouvertes_sur_base(base: &mut Base, fournisseur_id: String) -> Result<Vec<serde_json::Value>, String> {
     let dossier = base.dossier().to_string();
-    base.lire_plusieurs(
-        "SELECT pc.id, pc.numero, pc.date_piece, pc.statut,
+    let avoirs = crate::argent::AVOIRS_DE_LA_FACTURE;
+    let factures = base.lire_plusieurs(
+        &format!("SELECT pc.id, pc.numero, pc.date_piece, pc.statut,
                 CAST(COALESCE((SELECT SUM(lp.montant_ht + lp.montant_tva)
                    FROM ligne_piece lp WHERE lp.piece_id = pc.id), 0) AS BIGINT),
                 CAST(COALESCE((SELECT SUM(pf.montant)
-                   FROM paiement_fournisseur pf WHERE pf.piece_id = pc.id), 0) AS BIGINT)
+                   FROM paiement_fournisseur pf WHERE pf.piece_id = pc.id), 0) AS BIGINT),
+                {avoirs}
          FROM piece_commerciale pc
          WHERE pc.tiers_type = 'fournisseur' AND pc.tiers_id = ?1
            AND pc.type_piece = 'facture_fournisseur'
            AND pc.statut NOT IN ('annule','paye')
            AND pc.dossier_id = ?2
-         ORDER BY pc.date_piece ASC",
+         ORDER BY pc.date_piece ASC"),
         &parametres![fournisseur_id, dossier],
         |r| {
             let total: i64 = r.get::<i64>(4)?;
@@ -329,11 +331,12 @@ pub fn lire_factures_fournisseur_ouvertes_sur_base(base: &mut Base, fournisseur_
                 "statut":     r.get::<String>(3)?,
                 "total":      total,
                 "paye":       paye,
-                "reste":      crate::coeur::calcul::reste_exigible(total, paye),
+                "reste":      crate::coeur::annulations::reste_a_payer(total, paye, r.get::<i64>(6)?),
             }))
         },
     )
-    .map_err(|e| e.0)
+    .map_err(|e| e.0)?;
+    Ok(factures.into_iter().filter(|f| f["reste"] != 0).collect())
 }
 
 /// Rouvre un avoir expire.

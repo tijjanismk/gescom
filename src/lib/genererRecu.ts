@@ -72,6 +72,7 @@ function fmtDateHeure(iso: string): string {
 // les documents ; ré-exporté ici pour ses anciens appelants.
 import {
   type Habillage, esc, enLettres, blocSociete, mention, blocSignatures, documentHTML,
+  SCRIPT_IMPRESSION,
 } from "@/lib/impression";
 export { enLettres };
 
@@ -217,6 +218,6 @@ export function genererRecuHTML(
     police: 12,
     css,
     contenu,
-    script: `<script>window.onload = () => { window.focus(); window.print(); }</script>`,
+    script: SCRIPT_IMPRESSION,
   });
 }

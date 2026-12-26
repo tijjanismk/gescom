@@ -3743,3 +3743,12 @@ sont `noyau/tests/multi_depot_base.rs`. Sauf `seed`, et ce qui juge la mise
   `le_recu_d_une_vente_sans_piece_garde_le_nom_du_jour_de_la_vente`.
 
 **Pas vu** : la vraie fenêtre.
+
+## Deux défauts vus dans la vraie fenêtre — 26/12/2026 (D70)
+
+L'essai de la vraie fenêtre, attendu depuis le lot 9, a été fait. Deux
+défauts, corrigés : un achat rendu en entier pouvait se payer encore, et
+onze papiers laissaient la fenêtre d'impression ouverte.
+Tests ajoutés dans `annulations_base` : `un_achat_rendu_en_entier_ne_se_paie_plus`,
+`un_reglement_global_ne_va_pas_sur_un_achat_rendu`,
+`un_achat_rendu_en_partie_se_paie_toujours`. Aucun test existant affaibli.

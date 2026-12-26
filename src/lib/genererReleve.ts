@@ -11,6 +11,7 @@
 
 import {
   type Habillage, blocSociete, blocSignatures, mention, documentHTML, esc,
+  SCRIPT_IMPRESSION,
 } from "@/lib/impression";
 import { libellePourCote } from "@/lib/genererRecu";
 
@@ -252,7 +253,7 @@ ${blocSignatures([{ libelle: "Établi par" }, { libelle: "Vérifié par" }])}
     police: 12,
     css,
     contenu,
-    script: `<script>window.onload = () => { window.focus(); window.print(); }</script>`,
+    script: SCRIPT_IMPRESSION,
   });
 }
 
@@ -422,7 +423,7 @@ ${signaturesReleve(h, [m.gauche, "Pour l'entreprise"], cote)}
     police: 12,
     css,
     contenu,
-    script: `<script>window.onload = () => { window.focus(); window.print(); }</script>`,
+    script: SCRIPT_IMPRESSION,
   });
 }
 
@@ -541,6 +542,6 @@ ${signaturesReleve(h, [m.gauche, m.droite], cote)}
     police: 12,
     css,
     contenu,
-    script: `<script>window.onload = () => { window.focus(); window.print(); }</script>`,
+    script: SCRIPT_IMPRESSION,
   });
 }

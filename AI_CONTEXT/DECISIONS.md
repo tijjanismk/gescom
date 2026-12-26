@@ -2697,7 +2697,10 @@ la moitié serveur de E1).
 **Le point 4, la ligne écrite en deux pour tomber juste, validé par le
 propriétaire le 25/12/2026** (« Oui, garder »).
 
-**Décidé en codant** ; **les points 5, 7 et 9 se voient : à valider**.
+**Décidé en codant.** Le point 7, la feuille de comptage sans les articles
+non suivis, **validé par le propriétaire le 26/12/2026** (« Oui, garder »).
+Le point 5 est sans objet pour l'instant : l'application n'est pas en
+production (dit le même jour). Le point 9 est technique.
 
 3. **Le total d'une pièce** (`coeur::pieces::totaux`) : HT − remise = net,
    net + TVA = TTC. La remise globale baisse aussi la TVA et s'arrondit
@@ -2830,3 +2833,27 @@ correction des lots 2 à 8 a donc été écrite et vérifiée deux fois.
   sert plus (`rusqlite`, `bcrypt`, `base64`, `dirs`).
 - `outils/generer_socle.py`, qui fabriquait le serveur à partir des
   façades, est parti avec elles.
+
+## D70 — Un achat rendu en entier ne se paie plus (26/12/2026)
+
+Trouvé en essayant la vraie fenêtre ; corrigé à la demande du propriétaire
+(« Oui, corrige »). Un achat de 40 000 F, 15 000 F versés, annulé par un
+avoir : on ne devait plus rien (D63, point 4), mais la liste proposait
+« Reste 25 000 F » et l'argent sortait du tiroir.
+
+1. **Une facture fournisseur est soldée quand ce qui a été payé et ses
+   avoirs non remboursés la couvrent** (`coeur::annulations::reste_a_payer`).
+   Son reste est 0 dans la liste, sur le papier et sur le reçu ; le bouton
+   disparaît avec lui.
+2. **Le serveur refuse de payer une facture soldée par son avoir**, sans
+   rien écrire. Un règlement global du fournisseur ne s'y pose plus : il va
+   sur la facture réellement due.
+3. **La dette du fournisseur ne change pas d'un franc** : elle additionnait
+   déjà la facture et son avoir. Le relevé garde les deux lignes.
+4. **Un seul script d'impression** pour tous les papiers
+   (`SCRIPT_IMPRESSION`, dans `lib/impression.ts`) : il ferme la fenêtre
+   après l'impression ou « Annuler ». `verifier:papiers` refuse un papier
+   qui aurait le sien.
+
+**Reste à trancher** : un achat rendu en partie seulement garde son plein
+reste dans la liste (ALERTES).

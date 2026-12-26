@@ -1,7 +1,7 @@
 // lib/genererEtiquettes.ts — les étiquettes de code-barres.
 
 import { svgEan13 } from "@/lib/ean13";
-import { esc } from "@/lib/impression";
+import { esc, SCRIPT_IMPRESSION } from "@/lib/impression";
 
 export interface ArticleEtiquette { nom: string; code_barre: string; prix: number }
 
@@ -42,6 +42,6 @@ export function genererEtiquettesHTML(articles: ArticleEtiquette[]): string {
         letter-spacing:1px;border-top:1px solid #ddd;padding-top:1mm}
   @media print{@page{size:A4;margin:6mm} .etq{border-color:#eee}}
 </style></head><body>${cases}
-<script>window.onload = () => { window.focus(); window.print(); }</script>
+${SCRIPT_IMPRESSION}
 </body></html>`;
 }

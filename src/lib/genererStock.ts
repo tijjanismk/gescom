@@ -1,6 +1,6 @@
 // lib/genererStock.ts — les papiers du stock : l'état à compter, les mouvements.
 
-import { esc } from "@/lib/impression";
+import { esc, SCRIPT_IMPRESSION } from "@/lib/impression";
 
 export interface MouvementStock {
   date: string; type: string; libelle: string;
@@ -109,7 +109,7 @@ export function genererEtatStockHTML(d: any): string {
   </div>
 </div>
 
-<script>window.onload = () => { window.focus(); window.print(); }</script>
+${SCRIPT_IMPRESSION}
 </body></html>`;
 }
 
@@ -230,6 +230,6 @@ export function genererMouvementsHTML(
                 text-align:center">Vérifié par</div>
   </div>
 
-  <script>window.onload = () => { window.focus(); window.print(); }</script>
+  ${SCRIPT_IMPRESSION}
 </body></html>`;
 }

@@ -12,7 +12,7 @@
 // vaut l'écrire autrement que d'élargir ce code.
 
 import manuelMd from "../../MANUEL.md?raw";
-import { esc } from "@/lib/impression";
+import { esc, SCRIPT_IMPRESSION } from "@/lib/impression";
 
 /** Gras et italique, appliqués APRÈS l'échappement. */
 function enrichir(s: string): string {
@@ -219,6 +219,6 @@ export function genererManuelHTML(
 
 ${corps}
 
-<script>window.onload = () => { window.focus(); window.print(); }</script>
+${SCRIPT_IMPRESSION}
 </body></html>`;
 }

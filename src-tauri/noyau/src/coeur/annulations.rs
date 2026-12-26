@@ -127,9 +127,39 @@ pub fn juger_achat_annule(verse: i64, deja_rendu: i64, total: i64, rembourse: bo
     })
 }
 
+/// Ce qu'une facture fournisseur demande encore de payer. `avoirs` : la
+/// valeur de ses avoirs non rembourses.
+///
+/// Quand ce qui a ete paye et ce qui a ete rendu couvrent la facture, elle
+/// ne demande plus rien : la payer sortirait du tiroir un argent qu'on ne
+/// doit pas (26/12/2026). La dette du FOURNISSEUR ne passe pas par ici :
+/// elle additionne deja la facture et son avoir, chacun a sa valeur.
+pub fn reste_a_payer(total: i64, paye: i64, avoirs: i64) -> i64 {
+    if soldee_par_avoir(total, paye, avoirs) { 0 } else { super::calcul::reste_exigible(total, paye) }
+}
+
+/// La facture est-elle couverte, ses avoirs comptes ?
+pub fn soldee_par_avoir(total: i64, paye: i64, avoirs: i64) -> bool {
+    avoirs > 0 && super::calcul::reste_exigible(total, paye + avoirs) == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn une_facture_rendue_en_entier_ne_demande_plus_rien() {
+        // 40 000, 15 000 verses, tout rendu : l'ecran proposait 25 000.
+        assert_eq!(reste_a_payer(40_000, 15_000, 40_000), 0);
+        assert_eq!(reste_a_payer(5_000, 0, 5_000), 0);
+        assert_eq!(reste_a_payer(5_000, 2_000, 3_000), 0);
+        // Sans avoir, ou rendue en partie : comme avant.
+        assert_eq!(reste_a_payer(5_000, 2_000, 0), 3_000);
+        assert_eq!(reste_a_payer(5_000, 0, 1_000), 5_000);
+        // Un retour sans la TVA laisse la TVA due : rien n'est couvert.
+        assert_eq!(reste_a_payer(5_900, 0, 5_000), 5_900);
+        assert!(!soldee_par_avoir(5_000, 5_000, 0), "payée, pas soldée par un avoir");
+    }
 
     fn v(total: i64, paye: i64, verse: i64, verse_avoir: i64, rembourse: i64, avoirs_rendus: i64) -> Versements {
         Versements { total, paye, verse, verse_avoir, rembourse, avoirs_rendus }
