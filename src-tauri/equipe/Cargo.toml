@@ -1,6 +1,6 @@
 [package]
 name = "gescom-equipe"
-version = "0.2.2"
+version = "0.2.3"
 description = "Gescom Equipe : personnel, paie, suivi des clients (PLAN-EQUIPE)"
 edition = "2021"
 
