@@ -208,6 +208,7 @@ que `promouvoir_passage` : la gestion des fiches clients.
 - [CONFIRMÉ] La **reprise** (migration) écrit ce que le code accordait avant — `patron` : `acces_total`, `employe` : sa liste — une seule fois, gardée par `config_app['roles_repris']`. Rejouée, elle écraserait les réglages du commerçant. « Base vide » se compte sur `utilisateur_auth`, pas sur les rôles : la reprise pose des rôles avant le seed.
 - [CONFIRMÉ] Le serveur renvoie les permissions **avec l'identité** à la connexion ; `droits.ts` filtre le menu. Confort, pas sécurité.
 - [CONFIRMÉ] `promouvoir_superadmin_sur` ([auth.rs](../../src-tauri/noyau/src/auth.rs)) : `gescom-serveur --promouvoir IDENTIFIANT` redonne `superadmin` à un compte existant — une commande du **serveur**, jamais servie par HTTP, qui exige d'être devant la machine. Le geste s'écrit au journal (`role_change`, auteur `serveur`). Le compte de secours **livré** reste refusé (D6).
+- [CONFIRMÉ] Mot de passe oublié (D73, [secours.rs](../../src-tauri/noyau/src/secours.rs), règle pure `coeur/secours.rs`) : `reinitialiser_mot_de_passe` et `creer_code_secours` (`utilisateurs:gerer`), `lire_code_secours` (soi), `POST /secours` sans session, `--mot-de-passe` devant la machine. Un compte sans tous les droits ne remet pas celui d'un compte qui les a.
 
 ## Par dossier (v3, C-2 — décision C2)
 

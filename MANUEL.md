@@ -71,6 +71,28 @@ vendeurs, avec un mot de passe provisoire qu'ils changent à leur
 première connexion. Le patron ajuste ensuite ce que chacun peut faire :
 **Paramètres → Utilisateurs → Permissions**, permission par permission.
 
+## Un mot de passe oublié
+
+**Un vendeur** : le patron ouvre **Paramètres → Utilisateurs**, **« Mot de
+passe »** à côté de son nom, choisit un mot de passe provisoire, tape **le sien**
+pour prouver que c'est bien lui, et le dit au vendeur. Gescom en demande un
+nouveau au vendeur dès qu'il se connecte : avant, il ne peut rien enregistrer.
+
+**Le patron** : sur l'écran de connexion, **« Mot de passe oublié ? »**. Il
+tape son **code de secours** et choisit un nouveau mot de passe. Gescom lui
+donne alors un nouveau code : jeter l'ancien papier, écrire le nouveau.
+
+**Le code de secours** ressemble à `K7QF-3MRT-9XWD-2010`. Il s'affiche une
+seule fois, à la fin de l'assistant. L'écrire sur un papier et le garder
+**chez soi, pas à la boutique** : qui le trouve peut entrer à la place du
+patron. Une boutique déjà installée le crée dans **Paramètres → Utilisateurs
+→ Code de secours** ; le tableau de bord le rappelle tant que ce n'est pas
+fait. Le refaire si le papier est perdu ou vu par quelqu'un : l'ancien ne vaut
+plus rien dès que « Je l'ai écrit sur un papier » est coché.
+
+**Ni mot de passe, ni code** : appeler l'installateur. Il doit venir devant
+l'ordinateur qui garde les données (guide d'installation, chapitre 13).
+
 ## Créer le dossier : l'assistant du premier démarrage
 
 Comme dans Ciel, Gescom ne vend pas avant que la boutique ait un

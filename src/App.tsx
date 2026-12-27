@@ -339,6 +339,9 @@ function App() {
             onExercices={peut("dossiers:gerer") ? () =>
               naviguer("parametres", { onglet: "dossiers" })
               : undefined}
+            onCodeSecours={peut("utilisateurs:gerer") ? () =>
+              naviguer("parametres", { onglet: "utilisateurs" })
+              : undefined}
           />
         );
       case "ventes":     return <Ventes />;
@@ -494,6 +497,12 @@ function App() {
       <AssistantDossier
         utilisateur={utilisateur}
         onDeconnecter={handleDeconnecter}
+        onCree={() => {
+          // Le mot de passe est choisi : fenêtre fermée ici, la session
+          // gardée ne doit pas le redire « provisoire » au retour.
+          sauvegarderSession({ ...utilisateur, doit_changer_mdp: false }, "dashboard");
+          setModalMdp(false);
+        }}
         onTermine={(nom) => {
           // Le mot de passe d'usine est remplacé : plus de fenêtre
           // « changer le mot de passe » par-dessus le tableau de bord.
@@ -537,6 +546,7 @@ function App() {
         utilisateurId={utilisateur.id}
         obligatoire={utilisateur.doit_changer_mdp}
         onFermer={() => setModalMdp(false)}
+        onDeconnecter={handleDeconnecter}
         onChange={() => {
           setModalMdp(false);
           const u = { ...utilisateur, doit_changer_mdp: false };

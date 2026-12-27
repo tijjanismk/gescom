@@ -10,6 +10,7 @@ import { GlassHalos } from "@/components/ui/GlassIcon";
 import { KpiCard, KpiPetit, CARTE, GRILLE } from "@/components/ui/KpiVerre";
 import { UTILISATEUR_ACTIF, DEPOT_ACTIF } from "@/App";
 import { AvisFinExercice } from "@/components/AvisFinExercice";
+import { RappelCodeSecours } from "@/components/CodeSecours";
 
 // =====================================================================
 //  Types
@@ -131,7 +132,7 @@ function MiniBar({ valeur, max, couleur = "bg-primary" }: {
 //  Dashboard
 // =====================================================================
 
-export function Dashboard({ onAnomalies, onExercices }: {
+export function Dashboard({ onAnomalies, onExercices, onCodeSecours }: {
   /** Ouvre l'Historique sur les anomalies à vérifier. Absent sans
    *  `journal:lire` : ni compteur, ni lecture. */
   onAnomalies?: () => void;
@@ -139,6 +140,8 @@ export function Dashboard({ onAnomalies, onExercices }: {
    *  Absent sans `dossiers:gerer` : l'avis de fin dit alors de
    *  prévenir le patron. */
   onExercices?: () => void;
+  /** Ouvre Paramètres → Utilisateurs, pour créer son code (D73). */
+  onCodeSecours?: () => void;
 } = {}) {
   const [resume, setResume] = useState<ResumeDashboard | null>(null);
   // Ventes à découvert : marchandise sortie au-delà du stock connu.
@@ -346,6 +349,7 @@ export function Dashboard({ onAnomalies, onExercices }: {
         {/* ── Fin des dates de travail : avant tout le reste, c'est la
             seule alerte qui arrête toutes les ventes. ── */}
         <AvisFinExercice actu={derniereActu} onExercices={onExercices} />
+        {onCodeSecours && <RappelCodeSecours onOuvrir={onCodeSecours} />}
 
         {/* ── Alertes ── */}
         {(r.nb_creances_en_retard > 0 || r.stock_ruptures > 0 ||

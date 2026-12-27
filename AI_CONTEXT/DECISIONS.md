@@ -2928,3 +2928,44 @@ Tests : `neuf_defauts_base`, `lib/envoiRetour.test.ts`,
 `lib/encaissement.test.ts`. Aucun test existant modifié.
 
 **Reste nommé** : ALERTES, « Trouvé le 26/12/2026 en corrigeant D71 ».
+
+---
+
+## D73 — Un mot de passe oublié (26/12/2026)
+
+Le propriétaire, enfermé dehors par son propre mot de passe : « on doit
+pouvoir reinitialiser le mdp », puis « Oui, ajoute-les » au code de secours et
+à la remise par le patron. (D72 est Gescom simplifié, sur sa branche.)
+
+1. **Un vendeur** : qui gère les comptes (`utilisateurs:gerer`) lui remet un
+   mot de passe provisoire, en redonnant le SIEN (un écran laissé ouvert ne
+   suffit pas) ; ses sessions se ferment. Tant que la personne n'a pas choisi
+   le sien, le serveur refuse ses écritures (`doit_changer_mdp = 2`) : une
+   vente porterait son nom, faite par qui le lui a donné. Le choisir ferme les
+   autres sessions.
+2. Un compte sans tous les droits ne remet pas celui d'un compte qui les a,
+   fût-ce dans UN dossier : il entrerait à sa place. Le superadmin ne se remet
+   pas de l'écran.
+3. **Le patron** : un **code de secours** sur papier, 80 bits, donné à
+   l'assistant ou créé dans Paramètres → Utilisateurs contre son mot de passe.
+   `POST /secours`, sans session, n'en ouvre pas. Il sert une fois ; le geste
+   rend le suivant. Un code neuf est **en attente** jusqu'à « Je l'ai écrit » :
+   d'ici là l'ancien papier vaut encore, et le tableau de bord rappelle qu'il
+   en manque un. « Patron » : tous les droits, sans dossier qui le limite
+   (C-2) ; il cesse de valoir si la personne ne l'est plus ou est désactivée.
+4. **Pas de simple bouton** : avec un seul ordinateur, le vendeur est devant
+   le même écran que le patron et prendrait son compte.
+5. **Plus de code** : `gescom-serveur --mot-de-passe IDENTIFIANT`, devant la
+   machine, jamais par HTTP (comme `--promouvoir`, D6). Remettre un mot de
+   passe, ici ou par un autre patron, éteint le code : le papier perdu ne
+   rouvre pas le compte. Sans `--base` : celle de Gescom Serveur s'il est
+   installé, même absente ; jamais l'ancienne base du poste ni une base neuve.
+6. Le code vit haché dans `config_app` (`secours:<utilisateur>`) : pas de
+   colonne neuve. Refus identique quel que soit le motif. Tout est au journal.
+
+**Limite connue** : sur un poste seul sans Gescom Serveur, qui sait taper une
+commande dans la session Windows du patron peut lancer `--mot-de-passe` (comme
+`--promouvoir` avant). Une session Windows à part pour le vendeur l'empêche.
+Une restauration ramène les mots de passe et les codes du jour de la copie.
+
+Tests : `secours_base`, `coeur::secours`, `routes`.

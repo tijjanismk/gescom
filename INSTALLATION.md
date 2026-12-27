@@ -458,6 +458,24 @@ commandes possibles : la base du service, et celle du compte Windows qui
 tape la commande (un poste seul). Sur un poste seul sans Gescom Serveur,
 `--base` peut s'omettre : c'est la base du compte.
 
+**Le patron a perdu son mot de passe et son code de secours.** Avec le code,
+il se débrouille seul (« Mot de passe oublié ? » sur l'écran de connexion).
+Sans code : devant l'ordinateur qui garde les données, Gescom fermé sur tous
+les postes, dans une invite de commandes en administrateur :
+
+```
+sc stop GescomServeur
+"C:\Program Files\Gescom Serveur\gescom-serveur.exe" --mot-de-passe admin
+sc start GescomServeur
+```
+
+La commande dit quelle base elle a touchée et affiche un mot de passe
+provisoire, à changer à la connexion. `admin` est l'identifiant de connexion ;
+s'il a été changé, le nom se lit dans Paramètres → Utilisateurs depuis un
+autre compte. Un seul ordinateur, sans Gescom Serveur : fermer Gescom, puis
+`"%LOCALAPPDATA%\Gescom\gescom-serveur.exe" --mot-de-passe admin`, sans les
+deux lignes `sc`. **Vérifier d'abord que la personne est bien le patron.**
+
 ---
 
 # 14. Problèmes courants

@@ -3789,3 +3789,16 @@ La première version qui porte toute la revue (D59 à D70) et les neuf défauts
 refaite aussi : la grille des jours travaillés a changé. Les installeurs
 restent sur le poste ; aucun n'a été lancé ici. Les PDF des manuels ne sont
 pas refaits : `MANUEL.md` a changé depuis.
+
+## Mot de passe oublié — 26/12/2026 (D73)
+
+Trouvé en installant la 1.14.0 chez le propriétaire : le serveur marchait, son
+mot de passe non, et rien dans Gescom ne pouvait l'aider — ni lui, ni un
+vendeur. Débloqué à la main ce jour-là (outil hors du dépôt) ; D73 fait que
+cela ne se reproduise chez aucun client.
+
+Deux relectures ont attaqué la première version. Failles fermées : le papier
+perdu rouvrait le compte après la remise par l'installateur ; un écran patron
+laissé ouvert suffisait à prendre le nom d'un collègue ; un gérant pouvait
+prendre le patron d'un second dossier ; un code affiché puis perdu (courant,
+onglet relu, réponse coupée) passait pour bon.

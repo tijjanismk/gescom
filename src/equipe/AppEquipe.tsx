@@ -183,6 +183,7 @@ export function AppEquipe() {
         utilisateurId={utilisateur.id}
         obligatoire
         onFermer={() => undefined}
+        onDeconnecter={async () => { await deconnecterServeur(); quitter(); }}
         onChange={() => {
           const u = { ...utilisateur, doit_changer_mdp: false };
           ecrireSession(u);

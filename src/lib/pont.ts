@@ -470,6 +470,34 @@ export async function connecterServeur(
   return identite;
 }
 
+/** D73 : « Mot de passe oublié ? » — le code de secours contre un nouveau
+ *  mot de passe. Sans session, et sans en ouvrir une. Une réponse perdue
+ *  se dit : le changement est peut-être fait. */
+export async function reprendreAvecCode(
+  identifiant: string, code: string, nouveauMotDePasse: string,
+): Promise<{ pseudo: string; nouveau_code: string; cree_le: string }> {
+  // Un serveur éteint se dit avant l'envoi : rien n'est parti, rien n'a changé.
+  await sante().catch(() => { throw `Serveur injoignable (${etat.serveur}) : rien n'a été changé. Le démarrer, puis recommencer.`; });
+  const perdue = `Le serveur (${etat.serveur}) n'a pas répondu jusqu'au bout. Le changement est peut-être fait : `
+    + "essayer de se connecter avec le nouveau mot de passe, puis créer un nouveau code dans Gescom, Paramètres → Utilisateurs.";
+  let reponse: Response;
+  try {
+    reponse = await fetch(`${racine()}/secours`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ identifiant, code, nouveau_mot_de_passe: nouveauMotDePasse }),
+    });
+  } catch {
+    throw perdue;
+  }
+  const corps = await reponse.json().catch(() => null);
+  if (reponse.status === 404) throw "Ce serveur Gescom est trop ancien pour le code de secours : le mettre à jour.";
+  if (!reponse.ok) throw corps?.message ?? `Refusé (${reponse.status}).`;
+  // L'en-tête est arrivé, pas la suite : le geste est fait, le code perdu.
+  if (!corps?.nouveau_code) throw perdue;
+  return corps;
+}
+
 export async function deconnecterServeur() {
   if (etat.jeton) {
     await fetch(`${racine()}/deconnexion`, {

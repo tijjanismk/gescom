@@ -1592,3 +1592,102 @@ fn une_vente_renvoyee_avec_sa_cle_revient_sans_se_dedoubler() {
     let r = ok("lire_resume_dashboard", json!({}));
     assert_eq!((&r["nb_ventes_jour"], &r["caisse_solde"], &r["caisse_hors_tiroir"]), (&json!(1), &unite["prix_reference"], &json!(0)), "{r}");
 }
+
+/// D73 : « Mot de passe oublié ? », comme l'écran l'envoie — sans jeton.
+#[test]
+fn le_patron_revient_avec_son_code_et_le_vendeur_avec_un_provisoire() {
+    let mut srv = lancer();
+    let port = srv.port;
+    let (admin, _) = connexion(port);
+    let entrer = |pseudo: &str, mdp: &str| {
+        requete(
+            port, "POST", "/connexion",
+            Some(&json!({ "identifiant": pseudo, "mot_de_passe": mdp, "poste_nom": "Second", "poste_empreinte": "secours-2", "version_protocole": 1 })),
+            None,
+        )
+        .unwrap()
+    };
+    let secours = |identifiant: &str, code: &str, mdp: &str| {
+        requete(port, "POST", "/secours", Some(&json!({ "identifiant": identifiant, "code": code, "nouveau_mot_de_passe": mdp })), None).unwrap()
+    };
+
+    // Le code, demandé avec le mot de passe ; jamais par un vendeur.
+    let (code, v) = rpc(port, &admin, "creer_code_secours", json!({ "motDePasse": "faux" }));
+    assert_eq!(code, 409, "{v}");
+    let (code, v) = rpc(port, &admin, "creer_code_secours", json!({ "motDePasse": "admin123" }));
+    assert_eq!(code, 200, "{v}");
+    let papier = v["donnee"]["code"].as_str().unwrap().to_string();
+    let (code, v) = rpc(port, &admin, "confirmer_code_secours", json!({ "creeLe": v["donnee"]["cree_le"] }));
+    assert_eq!(code, 200, "{v}");
+    let (code, v) = entrer("employe", "employe123");
+    assert_eq!(code, 200, "{v}");
+    let employe = v["jeton"].as_str().unwrap().to_string();
+    let employe_id = v["utilisateur_id"].as_str().unwrap().to_string();
+    for (commande, params) in [
+        ("creer_code_secours", json!({ "motDePasse": "employe123" })),
+        ("reinitialiser_mot_de_passe", json!({ "utilisateurId": employe_id, "monMotDePasse": "employe123", "motDePasse": "Autre-2026" })),
+    ] {
+        let (code, v) = rpc(port, &employe, commande, params);
+        assert_eq!(code, 403, "{commande} : {v}");
+    }
+
+    // Un vendeur a oublié : le patron lui remet un provisoire ; sa session
+    // d'avant est fermée.
+    let (code, v) = rpc(port, &admin, "reinitialiser_mot_de_passe", json!({ "utilisateurId": employe_id, "monMotDePasse": "admin123", "motDePasse": "provisoire-1" }));
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(rpc(port, &employe, "lire_dossiers", json!({})).0, 401);
+    let (code, v) = entrer("employe", "provisoire-1");
+    assert_eq!((code, v["doit_changer_mdp"].as_bool()), (200, Some(true)), "{v}");
+    // Le provisoire n'écrit rien : le serveur l'exige, pas seulement l'écran.
+    let provisoire = v["jeton"].as_str().unwrap().to_string();
+    let (code, v) = rpc(port, &provisoire, "creer_client_rapide", json!({ "nom": "Trop tôt" }));
+    assert!(code == 409 && v["message"].as_str().unwrap().contains("provisoire"), "{code} {v}");
+    assert_eq!(rpc(port, &provisoire, "lire_dossiers", json!({})).0, 200);
+    let (code, v) = rpc(port, &provisoire, "changer_mot_de_passe", json!({ "ancienMdp": "provisoire-1", "nouveauMdp": "a-moi-2026" }));
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(rpc(port, &provisoire, "creer_client_rapide", json!({ "nom": "Maintenant" })).0, 200, "sa session reste ouverte");
+
+    // Le patron a oublié.
+    let (code, faux) = secours("admin", "K7QF-3MRT-9XWD-2010", "Nouveau-2026");
+    assert_eq!(code, 401, "{faux}");
+    let (code, inconnu) = secours("personne", &papier, "Nouveau-2026");
+    assert_eq!((code, &inconnu["message"]), (401, &faux["message"]));
+    assert_eq!(rpc(port, &admin, "lire_dossiers", json!({})).0, 200, "un refus ne ferme rien");
+    let (code, v) = secours("admin", &papier, "Nouveau-2026");
+    assert_eq!(code, 200, "{v}");
+    assert!(v["nouveau_code"].as_str().unwrap().len() == 19 && v["jeton"].is_null(), "un code neuf, pas de session : {v}");
+    assert_eq!(rpc(port, &admin, "lire_dossiers", json!({})).0, 401, "l'ancienne session est fermée");
+    assert_eq!(entrer("admin", "admin123").0, 401);
+    assert_eq!(entrer("admin", "Nouveau-2026").0, 200);
+    assert_eq!(secours("admin", &papier, "Encore-2026").0, 401, "un code ne sert qu'une fois");
+
+    // Ni le code ni un mot de passe dans le journal technique.
+    let journal = std::fs::read_to_string(srv.base.with_extension("log")).unwrap();
+    for secret in [papier.as_str(), "Nouveau-2026", "provisoire-1", "Encore-2026"] {
+        assert!(!journal.contains(secret), "{secret} : {journal}");
+    }
+
+    // Plus de code non plus : devant la machine, serveur arrêté.
+    let _ = srv.enfant.kill();
+    let _ = srv.enfant.wait();
+    let sortie = Command::new(env!("CARGO_BIN_EXE_gescom-serveur"))
+        .args(["--mot-de-passe", "admin", "--base", &srv.base.to_string_lossy()])
+        .output()
+        .unwrap();
+    let dit = String::from_utf8_lossy(&sortie.stdout).to_string();
+    assert!(sortie.status.success() && dit.contains("identifiant : admin") && dit.contains("provisoire : "), "{dit}");
+    let sortie = Command::new(env!("CARGO_BIN_EXE_gescom-serveur"))
+        .args(["--mot-de-passe", "personne", "--base", &srv.base.to_string_lossy()])
+        .output()
+        .unwrap();
+    assert!(!sortie.status.success());
+
+    // Une base qui n'existe pas n'est pas créée : le mot de passe annoncé
+    // serait celui d'une boutique vide.
+    let absente = std::env::temp_dir().join(format!("absente_{port}.db"));
+    let sortie = Command::new(env!("CARGO_BIN_EXE_gescom-serveur"))
+        .args(["--mot-de-passe", "admin", "--base", &absente.to_string_lossy()])
+        .output()
+        .unwrap();
+    assert!(!sortie.status.success() && !absente.exists());
+}

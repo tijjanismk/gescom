@@ -48,6 +48,10 @@ pub const TYPES: &[(&str, &str)] = &[
     ("utilisateur_desactive", "Compte désactivé"),
     ("utilisateur_reactive", "Compte réactivé"),
     ("role_change", "Rôle changé"),
+    // D73 : le mot de passe oublié.
+    ("mot_de_passe_reinitialise", "Mot de passe remis par un autre"),
+    ("mot_de_passe_repris", "Mot de passe repris avec le code de secours"),
+    ("code_secours_cree", "Code de secours créé"),
     ("plafonds_modifies", "Plafonds modifiés"),
     ("droits_dossiers_modifies", "Dossiers d'un compte modifiés"),
     ("dossier_cree", "Dossier créé"),

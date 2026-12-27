@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { CodeAEcrire, confirmerCode, type CodeDonne } from "@/components/CodeSecours";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
 import { MoneyInput, parseMontant } from "@/components/MoneyInput";
@@ -95,9 +96,11 @@ interface Props {
   /** L'assistant fini : le nom du patron a pu changer. */
   onTermine: (patronNom: string) => void;
   onDeconnecter: () => void;
+  /** Le dossier vient d'être créé, avant la dernière étape. */
+  onCree?: () => void;
 }
 
-export function AssistantDossier({ utilisateur, onTermine, onDeconnecter }: Props) {
+export function AssistantDossier({ utilisateur, onTermine, onDeconnecter, onCree }: Props) {
   // Seul qui peut gérer les dossiers fait l'assistant (le patron).
   if (!peut("dossiers:gerer")) {
     return (
@@ -116,16 +119,19 @@ export function AssistantDossier({ utilisateur, onTermine, onDeconnecter }: Prop
       </Cadre>
     );
   }
-  return <Assistant utilisateur={utilisateur} onTermine={onTermine} onDeconnecter={onDeconnecter} />;
+  return <Assistant utilisateur={utilisateur} onTermine={onTermine} onDeconnecter={onDeconnecter} onCree={onCree} />;
 }
 
-function Assistant({ onTermine, onDeconnecter }: Props) {
+function Assistant({ onTermine, onDeconnecter, onCree }: Props) {
   const [prop, setProp] = useState<Proposition | null>(null);
   const [erreurChargement, setErreurChargement] = useState("");
   const [etape, setEtape] = useState(0);
   const [erreur, setErreur] = useState("");
   const [enCours, setEnCours] = useState(false);
   const [cree, setCree] = useState(false);
+  // D73 : le code de secours du patron, donné une fois, à la création.
+  const [codeSecours, setCodeSecours] = useState<CodeDonne | null>(null);
+  const [codeEcrit, setCodeEcrit] = useState(false);
 
   // 1. Vous
   const [patronNom, setPatronNom] = useState("");
@@ -246,6 +252,10 @@ function Assistant({ onTermine, onDeconnecter }: Props) {
       // La barre de gauche montre le nom du dossier recu a la connexion
       // (« Ma boutique ») : elle suit la raison sociale.
       renommerDossierCourant(soc.nom.trim());
+      onCree?.();
+      // Le dossier est créé : un code qui manque se crée dans Paramètres.
+      const s = await invoke<CodeDonne>("creer_code_secours", { motDePasse: mdp }).catch(() => null);
+      setCodeSecours(s);
       setCree(true);
       setEtape(7);
     } catch (e) {
@@ -514,6 +524,12 @@ function Assistant({ onTermine, onDeconnecter }: Props) {
                 Le dossier « {soc.nom.trim()} » est créé. Vous pouvez reprendre vos articles et vos fournisseurs depuis Excel
                 — ou commencer tout de suite et le faire plus tard.
               </div>
+              {codeSecours
+                ? <CodeAEcrire code={codeSecours.code} ecrit={codeEcrit} onEcrit={setCodeEcrit} />
+                : <p className="rounded-md border border-amber-600 px-4 py-3 text-sm">
+                    Votre code de secours n'a pas pu être créé. Le faire dans Paramètres → Utilisateurs : sans lui, un mot
+                    de passe oublié vous laisse dehors.
+                  </p>}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <Card>
                   <CardContent className="pt-4 space-y-3">
@@ -561,7 +577,8 @@ function Assistant({ onTermine, onDeconnecter }: Props) {
               </Button>
             )}
             {etape === 7 && (
-              <Button onClick={() => onTermine(patronNom.trim())} size="lg">
+              <Button onClick={() => { if (codeSecours) confirmerCode(codeSecours.cree_le); onTermine(patronNom.trim()); }} size="lg" disabled={!!codeSecours && !codeEcrit}
+                title={codeSecours && !codeEcrit ? "Écrire d'abord le code de secours, puis cocher la case" : undefined}>
                 Commencer à travailler <ArrowRight className="h-4 w-4 ml-1" />
               </Button>
             )}

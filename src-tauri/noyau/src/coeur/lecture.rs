@@ -203,7 +203,8 @@ fn lignes_fournisseur(v: &Value) -> bool {
 pub const LECTURES_OUVERTES: &[(&str, &[&str])] = &[
     (
         "la session et ses droits : ce que chacun lit de lui-meme",
-        &["lire_dossiers", "choisir_dossier", "oublier_dossier_memorise", "lire_mes_droits", "lire_permissions_utilisateur"],
+        &["lire_dossiers", "choisir_dossier", "oublier_dossier_memorise", "lire_mes_droits", "lire_permissions_utilisateur",
+          "lire_code_secours"],
     ),
     (
         "la porte de la commande demande deja sa permission",

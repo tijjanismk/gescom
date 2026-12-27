@@ -18,6 +18,15 @@ semblent vivantes.
   verts, rouges et bleus pas passés au crible (rouge 600 et vert 600
   frôlent 4,5:1 sur blanc) ; ni clavier ni zoom 200 % vérifiés.
 
+## Trouvé le 26/12/2026 en faisant D73, pas fait
+
+- **Qui gère les comptes sans avoir tous les droits peut se créer un compte
+  patron** (`creer_utilisateur` prend le rôle tel quel ; de même un rôle par
+  dossier) : il contourne la règle du gérant de D73. Aucun rôle livré n'est
+  dans ce cas ; un rôle fait à la main, si. Règle de droits : au propriétaire.
+- **Des connexions fausses en boucle ralentissent toutes les caisses** : bcrypt
+  tourne sous le verrou de la base (`/connexion`, `/secours`).
+
 ## Trouvé le 26/12/2026 en corrigeant D71, pas fait
 
 - **Un EMPLOYÉ qui vend par chèque n'enregistre pas le chèque** : la

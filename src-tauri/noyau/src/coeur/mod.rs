@@ -11,6 +11,7 @@ pub mod horloge;
 pub mod fin_exercice;
 pub mod tiers;
 pub mod saisie;
+pub mod secours;
 pub mod documents;
 pub mod import_csv;
 pub mod impression;
