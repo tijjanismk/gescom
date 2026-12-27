@@ -15,10 +15,13 @@ interface ModalChangerMdpProps {
   obligatoire?: boolean; // true = première connexion, pas de bouton Annuler
   onFermer: () => void;
   onChange: () => void;
+  /** Obligatoire : la seule sortie. Avec un seul ordinateur, le patron doit
+   *  pouvoir reprendre la place d'un vendeur appelé ailleurs (D73). */
+  onDeconnecter?: () => void;
 }
 
 export function ModalChangerMdp({
-  ouvert, utilisateurId, obligatoire = false, onFermer, onChange,
+  ouvert, utilisateurId, obligatoire = false, onFermer, onChange, onDeconnecter,
 }: ModalChangerMdpProps) {
   const [ancienMdp, setAncienMdp] = useState("");
   const [nouveauMdp, setNouveauMdp] = useState("");
@@ -62,13 +65,13 @@ export function ModalChangerMdp({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Lock className="h-4 w-4" />
-            {obligatoire ? "Changer le mot de passe par défaut" : "Changer le mot de passe"}
+            {obligatoire ? "Choisir votre mot de passe" : "Changer le mot de passe"}
           </DialogTitle>
         </DialogHeader>
 
         {obligatoire && (
           <p className="text-xs text-muted-foreground bg-muted rounded-md px-3 py-2">
-            Pour des raisons de sécurité, vous devez changer le mot de passe par défaut avant de continuer.
+            Celui que vous venez de taper est provisoire : quelqu'un d'autre le connaît. En choisir un à vous avant de continuer.
           </p>
         )}
 
@@ -125,6 +128,9 @@ export function ModalChangerMdp({
               <Button variant="outline" onClick={onFermer} className="flex-1">
                 Annuler
               </Button>
+            )}
+            {obligatoire && onDeconnecter && (
+              <Button variant="outline" onClick={onDeconnecter} className="flex-1">Se déconnecter</Button>
             )}
             <Button
               onClick={handleChanger}

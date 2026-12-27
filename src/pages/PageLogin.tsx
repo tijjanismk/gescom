@@ -7,6 +7,8 @@ import { Store, Eye, EyeOff, Loader2, Lock, User, Network, ServerOff } from "luc
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { MotDePasseOublie } from "@/components/MotDePasseOublie";
+import { confirmerCode } from "@/components/CodeSecours";
 
 export interface UtilisateurConnecte {
   id: string;
@@ -42,6 +44,10 @@ export function PageLogin({ onConnecte, titre = "Gescom", sousTitre = "Gestion c
   const [visible, setVisible] = useState(false);
   const [chargement, setChargement] = useState(false);
   const [erreur, setErreur] = useState("");
+  // D73 : « Mot de passe oublié ? » prend la place du formulaire.
+  const [oublie, setOublie] = useState(false);
+  // Le nouveau code, écrit sur papier : confirmé dès que la session existe.
+  const [aConfirmer, setAConfirmer] = useState<{ pseudo: string; cree_le: string } | null>(null);
   // v3 : plusieurs dossiers et aucun mémorisé — le serveur a ouvert la
   // session sans dossier, on demande lequel. Un seul dossier : cet
   // écran n'apparaît jamais (plan multi-société, décision 3).
@@ -72,6 +78,7 @@ export function PageLogin({ onConnecte, titre = "Gescom", sousTitre = "Gestion c
     setErreur("");
     try {
       const { role, permissions } = await choisirDossier(d.id, memoriser);
+      if (aConfirmer) await confirmerCode(aConfirmer.cree_le);
       onConnecte({ ...aChoisir.utilisateur, role, permissions });
     } catch (err) {
       setErreur(typeof err === "string" ? err : "Impossible d'ouvrir ce dossier");
@@ -95,6 +102,7 @@ export function PageLogin({ onConnecte, titre = "Gescom", sousTitre = "Gestion c
       // patron a peut-être changé depuis.
       if (enReseau()) {
         const id = await connecterServeur(identifiant.trim(), motDePasse);
+        const code = aConfirmer?.pseudo === identifiant.trim() ? aConfirmer.cree_le : null;
         const utilisateur = {
           id: id.utilisateur_id,
           nom: id.utilisateur_nom,
@@ -106,6 +114,7 @@ export function PageLogin({ onConnecte, titre = "Gescom", sousTitre = "Gestion c
           setAChoisir({ dossiers: id.dossiers ?? [], utilisateur });
           return;
         }
+        if (code) await confirmerCode(code);
         onConnecte(utilisateur);
         return;
       }
@@ -156,7 +165,7 @@ export function PageLogin({ onConnecte, titre = "Gescom", sousTitre = "Gestion c
   }
 
   return (
-    <div className="h-screen flex flex-col items-center justify-center bg-background p-8">
+    <div className="min-h-screen flex flex-col items-center justify-center bg-background p-8">
 
       {enReseau() && (
         <div className="mb-4 rounded-md border border-border bg-muted/40 px-3 py-1.5
@@ -181,6 +190,12 @@ export function PageLogin({ onConnecte, titre = "Gescom", sousTitre = "Gestion c
 
       {/* Formulaire */}
       <div className="w-full max-w-sm">
+        {oublie ? (
+          <MotDePasseOublie identifiantDepart={identifiant.trim()} onRetour={fait => {
+            if (fait) { setIdentifiant(fait.pseudo); setAConfirmer(fait); }
+            setMotDePasse(""); setErreur(""); setOublie(false);
+          }} />
+        ) : (
         <div className="space-y-4">
 
           {baseNeuve && (
@@ -277,6 +292,15 @@ export function PageLogin({ onConnecte, titre = "Gescom", sousTitre = "Gestion c
             }
           </Button>
 
+          {enReseau() && !baseNeuve && (
+            <p className="text-center">
+              <button type="button" onClick={() => setOublie(true)}
+                className="text-sm text-muted-foreground underline hover:text-foreground">
+                Mot de passe oublié ?
+              </button>
+            </p>
+          )}
+
           {onReglageServeur && (
             <p className="text-center">
               <button type="button" onClick={onReglageServeur} data-testid="lien-reglage-serveur"
@@ -286,6 +310,7 @@ export function PageLogin({ onConnecte, titre = "Gescom", sousTitre = "Gestion c
             </p>
           )}
         </div>
+        )}
       </div>
     </div>
   );

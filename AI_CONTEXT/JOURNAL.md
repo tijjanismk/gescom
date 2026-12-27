@@ -3821,3 +3821,16 @@ l'impression sur papier, l'installeur.
 
 Trouvé, non corrigé, dans le complet : `modifier_piece` ne juge pas la TVA
 coupée (D68) sur les lignes d'un devis modifié.
+
+## Mot de passe oublié — 26/12/2026 (D73)
+
+Trouvé en installant la 1.14.0 chez le propriétaire : le serveur marchait, son
+mot de passe non, et rien dans Gescom ne pouvait l'aider — ni lui, ni un
+vendeur. Débloqué à la main ce jour-là (outil hors du dépôt) ; D73 fait que
+cela ne se reproduise chez aucun client.
+
+Deux relectures ont attaqué la première version. Failles fermées : le papier
+perdu rouvrait le compte après la remise par l'installateur ; un écran patron
+laissé ouvert suffisait à prendre le nom d'un collègue ; un gérant pouvait
+prendre le patron d'un second dossier ; un code affiché puis perdu (courant,
+onglet relu, réponse coupée) passait pour bon.

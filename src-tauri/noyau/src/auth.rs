@@ -85,6 +85,19 @@ pub fn changer_mot_de_passe_sur(
     ancien_mdp: String,
     nouveau_mdp: String,
 ) -> Result<(), String> {
+    changer_et_fermer_sur(base, utilisateur_id, ancien_mdp, nouveau_mdp, "")
+}
+
+/// Le meme geste, et les AUTRES sessions de la personne se ferment (D73) :
+/// qui connaissait l'ancien mot de passe — le provisoire surtout — ne reste
+/// pas entre sous son nom. `session` : celle qui demande, gardee.
+pub fn changer_et_fermer_sur(
+    base: &mut Base,
+    utilisateur_id: String,
+    ancien_mdp: String,
+    nouveau_mdp: String,
+    session: &str,
+) -> Result<(), String> {
     let hash_stocke = base
         .lire_une(
             "SELECT mot_de_passe FROM utilisateur_auth WHERE utilisateur_id = ?1",
@@ -100,15 +113,26 @@ pub fn changer_mot_de_passe_sur(
     if nouveau_mdp.len() < 6 {
         return Err("Le mot de passe doit contenir au moins 6 caractères".to_string());
     }
+    // D73 : sinon le mot de passe provisoire, que son auteur connait, resterait.
+    if nouveau_mdp == ancien_mdp {
+        return Err("Le nouveau mot de passe est le même que l'ancien.".to_string());
+    }
 
     let nouveau_hash = hasher_mot_de_passe_pub(&nouveau_mdp)?;
-    base.executer(
+    let mut tx = base.transaction().map_err(|e| e.0)?;
+    tx.executer(
         "UPDATE utilisateur_auth SET mot_de_passe = ?1, doit_changer_mdp = 0
          WHERE utilisateur_id = ?2",
-        &parametres![nouveau_hash, utilisateur_id],
+        &parametres![nouveau_hash, utilisateur_id.clone()],
     )
     .map_err(|e| e.0)?;
-    Ok(())
+    tx.executer(
+        "UPDATE session_reseau SET revoque_le = ?1, revoque_par = ?2
+         WHERE utilisateur_id = ?2 AND id <> ?3 AND revoque_le IS NULL",
+        &parametres![maintenant_iso(), utilisateur_id, session],
+    )
+    .map_err(|e| e.0)?;
+    tx.valider().map_err(|e| e.0)
 }
 
 pub fn lire_utilisateurs_sur(base: &mut Base) -> Result<Vec<serde_json::Value>, String> {

@@ -1081,10 +1081,31 @@ pub fn registre() -> Registre {
     r.sur_base("changer_mot_de_passe", None, true, |c, p| {
         let ancien_mdp: String = arg(&p, "ancienMdp", "ancien_mdp")?;
         let nouveau_mdp: String = arg(&p, "nouveauMdp", "nouveau_mdp")?;
-        let v = auth::changer_mot_de_passe_sur(
-            c.base, c.appelant.utilisateur_id.clone(), ancien_mdp, nouveau_mdp,
+        let v = auth::changer_et_fermer_sur(
+            c.base, c.appelant.utilisateur_id.clone(), ancien_mdp, nouveau_mdp, &c.appelant.session_id,
         )?;
         serde_json::to_value(v).map_err(|e| e.to_string())
+    });
+
+    // D73 : le mot de passe oublie. Le code du patron se demande et se
+    // donne ici ; il s'emploie par `POST /secours`, sans session.
+    r.sur_base("lire_code_secours", None, false, |c, _| {
+        gescom_noyau::secours::lire_code_sur(c.base, &c.appelant.utilisateur_id)
+    });
+    r.sur_base("creer_code_secours", Some("utilisateurs:gerer"), true, |c, p| {
+        let mot_de_passe: String = arg(&p, "motDePasse", "mot_de_passe")?;
+        gescom_noyau::secours::creer_code_sur(c.base, &c.appelant.utilisateur_id, &mot_de_passe)
+    });
+    // Sans permission : on ne confirme que son propre code.
+    r.sur_base("confirmer_code_secours", None, true, |c, p| {
+        let cree_le: String = arg(&p, "creeLe", "cree_le")?;
+        gescom_noyau::secours::confirmer_code_sur(c.base, &c.appelant.utilisateur_id, &cree_le)
+    });
+    r.sur_base("reinitialiser_mot_de_passe", Some("utilisateurs:gerer"), true, |c, p| {
+        let id: String = arg(&p, "utilisateurId", "utilisateur_id")?;
+        let mien: String = arg(&p, "monMotDePasse", "mon_mot_de_passe")?;
+        let provisoire: String = arg(&p, "motDePasse", "mot_de_passe")?;
+        gescom_noyau::secours::reinitialiser_sur(c.base, &c.appelant.utilisateur_id, &mien, &id, &provisoire)
     });
 
     // -----------------------------------------------------------------

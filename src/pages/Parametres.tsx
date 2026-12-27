@@ -4,7 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import {
   HardDrive, Plus, Loader2, Eye, EyeOff,
   FolderOpen, ChevronDown, ChevronRight,
-  XCircle, Barcode, Pencil, Shield,
+  XCircle, Barcode, Pencil, Shield, KeyRound,
 } from "lucide-react";
 import { ONGLETS_PARAMETRES } from "@/lib/onglets-parametres";
 import { ONGLETS_RETIRES, useSimplifie } from "@/lib/edition";
@@ -42,6 +42,8 @@ import {
   ModalPermissionsUtilisateur,
 } from "@/components/ModalPermissionsUtilisateur";
 import { ModalDossiersUtilisateur } from "@/components/EditeurDossiersUtilisateur";
+import { ModalMotDePasseProvisoire } from "@/components/ModalMotDePasseProvisoire";
+import { CarteCodeSecours } from "@/components/CodeSecours";
 import { peut } from "@/lib/droits";
 import { UTILISATEUR_ACTIF } from "@/App";
 
@@ -241,6 +243,8 @@ function OngletUtilisateurs() {
   // v3, C-2 : dans quels dossiers une personne entre. Le bouton n'existe
   // qu'avec plusieurs dossiers ; il vaut aussi pour un patron.
   const [modalDossiers, setModalDossiers] = useState<Utilisateur | null>(null);
+  // D73 : quelqu'un a oublié son mot de passe.
+  const [modalMdp, setModalMdp] = useState<Utilisateur | null>(null);
   const [plusieursDossiers, setPlusieursDossiers] = useState(false);
   // Les rôles qui donnent tout (acces_total) ou qui sont protégés
   // (superadmin) n'offrent rien à ajuster : le sur-mesure n'y
@@ -270,8 +274,9 @@ function OngletUtilisateurs() {
     }
   }
 
+  // Le rond d'attente ne remplace la page que la première fois : il
+  // démontait l'onglet, et le code de secours affiché avec lui.
   async function charger() {
-    setChargement(true);
     try {
       const [data, roles, dossiers] = await Promise.all([
         invoke<Utilisateur[]>("lire_utilisateurs"),
@@ -292,6 +297,8 @@ function OngletUtilisateurs() {
 
   useEffect(() => { charger(); }, []);
 
+  const monRole = utilisateurs.find(u => u.id === UTILISATEUR_ACTIF?.id)?.role ?? "";
+
   if (chargement) return (
     <div className="flex justify-center py-8">
       <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
@@ -299,7 +306,7 @@ function OngletUtilisateurs() {
   );
 
   return (
-    <div className="space-y-4 max-w-2xl">
+    <div className="space-y-4 max-w-3xl">
       <div className="flex items-center justify-between">
         <p className="text-sm text-muted-foreground">
           {utilisateurs.length} utilisateur{utilisateurs.length > 1 ? "s" : ""}
@@ -312,7 +319,7 @@ function OngletUtilisateurs() {
       <div className="space-y-2">
         {utilisateurs.map(u => (
           <div key={u.id}
-            className="flex items-center justify-between px-4 py-3
+            className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3
                        border border-border rounded-lg">
             <div className="flex items-center gap-3">
               <div className="w-8 h-8 rounded-full bg-primary/10
@@ -329,7 +336,7 @@ function OngletUtilisateurs() {
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Badge variant={u.role === "patron" ? "default" : "secondary"}>
                 {u.role}
               </Badge>
@@ -341,6 +348,16 @@ function OngletUtilisateurs() {
                     ? "Le compte ne peut plus se connecter ; ses sessions ouvertes sont fermées"
                     : "Le compte peut de nouveau se connecter"}>
                   {u.actif ? "Désactiver" : "Réactiver"}
+                </Button>
+              )}
+              {/* Un compte qui a tous les droits ne se remet que par un
+                  autre qui les a aussi — le serveur juge. */}
+              {u.id !== UTILISATEUR_ACTIF?.id && u.role !== "superadmin" && u.pseudo && u.actif
+                && (!rolesComplets.has(u.role) || rolesComplets.has(monRole)) && (
+                <Button variant="outline" size="sm" onClick={() => setModalMdp(u)}
+                  aria-label={`Mot de passe de ${u.nom}`}
+                  title="Il l'a oublié : lui remettre un mot de passe provisoire">
+                  <KeyRound className="h-3.5 w-3.5 mr-1" /> Mot de passe
                 </Button>
               )}
               {plusieursDossiers && u.id !== UTILISATEUR_ACTIF?.id && u.role !== "superadmin" && (
@@ -368,6 +385,8 @@ function OngletUtilisateurs() {
         </p>
       )}
 
+      <CarteCodeSecours />
+
       <SessionsOuvertes revision={revision} />
 
       <p className="text-xs text-muted-foreground">
@@ -381,6 +400,9 @@ function OngletUtilisateurs() {
         onFermer={() => setModalNouvel(false)}
         onCreer={() => { setModalNouvel(false); charger(); }}
       />
+      <ModalMotDePasseProvisoire utilisateur={modalMdp}
+        onFermer={() => setModalMdp(null)}
+        onFait={texte => { setModalMdp(null); setAvis({ texte }); setRevision(n => n + 1); }} />
       <ModalDossiersUtilisateur utilisateur={modalDossiers} onFermer={() => setModalDossiers(null)} />
       <ModalPermissionsUtilisateur
         ouvert={modalPermissions !== null}

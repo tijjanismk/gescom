@@ -55,6 +55,7 @@ pub mod pieces;
 pub mod pieces_pos;
 pub mod livraisons;
 pub mod sessions;
+pub mod secours;
 pub mod societe;
 pub mod tableau_bord;
 pub mod amorcage;

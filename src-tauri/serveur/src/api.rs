@@ -44,6 +44,7 @@ pub fn traiter(srv: &Arc<Serveur>, req: &Requete, flux: &mut TcpStream) -> std::
         ("GET", "/sante") => sante(srv, flux),
         ("POST", "/connexion") => connexion(srv, req, flux),
         ("POST", "/deconnexion") => deconnexion(srv, req, flux),
+        ("POST", "/secours") => secours(srv, req, flux),
         ("POST", "/rpc") => rpc(srv, req, flux),
         ("GET", "/rpc/catalogue") => {
             repondre_json(flux, 200, &json!({ "commandes": srv.registre.noms() }))
@@ -337,6 +338,39 @@ fn connexion(srv: &Arc<Serveur>, req: &Requete, flux: &mut TcpStream) -> std::io
     )
 }
 
+/// « Mot de passe oublié ? » (D73) : le code de secours du patron contre un
+/// nouveau mot de passe. Sans jeton : c'est quand on ne peut plus entrer.
+/// Le code, quatre-vingts bits, ne se devine pas ; un refus est le meme
+/// quel que soit le motif. Il n'ouvre pas de session : on se connecte.
+fn secours(srv: &Arc<Serveur>, req: &Requete, flux: &mut TcpStream) -> std::io::Result<()> {
+    let corps = match req.json() {
+        Ok(v) => v,
+        Err(m) => return erreur(flux, 400, CodeErreur::Technique, &m),
+    };
+    let champ = |nom: &str| corps.get(nom).and_then(Value::as_str).unwrap_or("").to_string();
+    let mut base = match srv.base.lock() {
+        Ok(b) => b,
+        Err(_) => return erreur(flux, 500, CodeErreur::Technique, "Base indisponible."),
+    };
+    // Aucun dossier n'est ouvert : le journal l'ecrit dans celui d'origine,
+    // pas dans le dernier servi a quelqu'un d'autre.
+    if let Err(e) = base.choisir_dossier(gescom_noyau::dossiers::DOSSIER_DEFAUT) {
+        return erreur(flux, 500, CodeErreur::Technique, &e.0);
+    }
+    match gescom_noyau::secours::reprendre_avec_code_sur(
+        &mut base,
+        &champ("identifiant"),
+        &champ("code"),
+        &champ("nouveau_mot_de_passe"),
+    ) {
+        Ok(v) => {
+            drop(base);
+            repondre_json(flux, 200, &v)
+        }
+        Err(e) => erreur(flux, 401, CodeErreur::Authentification, &e),
+    }
+}
+
 fn deconnexion(srv: &Arc<Serveur>, req: &Requete, flux: &mut TcpStream) -> std::io::Result<()> {
     if let Some(jeton) = req.jeton() {
         if let Some(session_id) = srv.session_du_jeton(jeton) {
@@ -427,6 +461,12 @@ fn rpc(srv: &Arc<Serveur>, req: &Requete, flux: &mut TcpStream) -> std::io::Resu
             Err(_) => return erreur(flux, 500, CodeErreur::Technique, "Base indisponible."),
         };
         if let Some(refus) = gescom_noyau::assistant::refus_si_a_faire(&mut *base, nom) {
+            return erreur(flux, 409, CodeErreur::Metier, &refus);
+        }
+        // D73 : un mot de passe provisoire se change avant d'ecrire.
+        if let Some(refus) =
+            gescom_noyau::secours::refus_si_provisoire(&mut base, &appelant.utilisateur_id, nom, entree.ecrit)
+        {
             return erreur(flux, 409, CodeErreur::Metier, &refus);
         }
     }

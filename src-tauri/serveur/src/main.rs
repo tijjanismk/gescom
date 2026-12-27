@@ -228,10 +228,37 @@ fn main() {
                     println!("  la base précédente est gardée : {}", c.display());
                 }
                 println!("  Relancer le serveur pour servir la base restaurée.");
+                println!(
+                    "  Les mots de passe et les codes de secours sont ceux du jour de la copie : le patron \
+                     refait son code dans Paramètres → Utilisateurs."
+                );
                 return;
             }
             Err(e) => {
                 eprintln!("Restauration impossible : {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    // D73 : sans `--base`, celle du service s'il y en a un, sinon celle de
+    // ce compte Windows. Jamais une base neuve : on annoncerait un mot de
+    // passe pour une boutique vide.
+    if options.mot_de_passe.is_some() {
+        let cible = options.base.clone().map(Ok).unwrap_or_else(base_a_secourir);
+        match cible.and_then(|c| {
+            if c.contains("://") || std::path::Path::new(&c).is_file() {
+                Ok(c)
+            } else {
+                Err(format!("Aucune base ici : {c}. La nommer avec --base."))
+            }
+        }) {
+            Ok(c) => {
+                println!("Base : {}", sans_mot_de_passe(&c));
+                options.base = Some(c);
+            }
+            Err(e) => {
+                eprintln!("Mot de passe non remis : {e}");
                 std::process::exit(1);
             }
         }
@@ -246,7 +273,10 @@ fn main() {
     // arrete ou sur un autre port, le raccourci la servirait sur 40000 et
     // la caisse du poste vendrait dedans pendant que les autres vendent
     // dans la vraie.
-    if options.base.is_none() && options.promouvoir.is_none() && options.compte_limite.is_none() {
+    if options.base.is_none()
+        && options.promouvoir.is_none()
+        && options.compte_limite.is_none()
+    {
         let reprise = gescom_noyau::reprise::marque(&role_poste::dossier_donnees()).map(|m| m.raison());
         if let Some(raison) = reprise.or_else(role_poste::verifier) {
             // Le journal qu'il aurait tenu (a cote de la base par defaut),
@@ -657,6 +687,21 @@ fn preparer(options: Options) -> (Arc<Serveur>, TcpListener) {
         }
     }
 
+    // D73 : le patron a perdu son mot de passe ET son code de secours. Le
+    // meme chemin que `--promouvoir` : devant la machine, jamais par HTTP.
+    if let Some(identifiant) = options.mot_de_passe.as_deref() {
+        match gescom_noyau::secours::reinitialiser_au_serveur_sur(&mut base, identifiant) {
+            Ok(message) => {
+                println!("{message}");
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("Mot de passe non remis : {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     // D-2 : la connexion brute a prepare le fichier (migrations,
     // integrite, sessions) ; elle ne sert plus rien ensuite — tout passe
     // par `Base`. On la ferme ici plutot que de la garder en double.
@@ -849,6 +894,8 @@ struct Options {
     /// `%ProgramData%\Gescom` en service.
     journal: Option<String>,
     promouvoir: Option<String>,
+    /// D73 : remet un mot de passe provisoire a ce compte, puis s'arrete.
+    mot_de_passe: Option<String>,
     /// v3, D-6 : cree le compte PostgreSQL limite, puis s'arrete.
     compte_limite: Option<String>,
     /// Restaure ce fichier de sauvegarde sur la base, puis s'arrete.
@@ -937,6 +984,7 @@ impl Options {
             sauvegardes: None,
             journal: None,
             promouvoir: None,
+            mot_de_passe: None,
             compte_limite: None,
             restaurer: None,
             reprendre: None,
@@ -1005,6 +1053,10 @@ impl Options {
                     o.promouvoir = args.get(i + 1).cloned();
                     i += 2;
                 }
+                "--mot-de-passe" => {
+                    o.mot_de_passe = args.get(i + 1).cloned();
+                    i += 2;
+                }
                 "--restaurer" => {
                     o.restaurer = args.get(i + 1).cloned();
                     i += 2;
@@ -1033,6 +1085,7 @@ impl Options {
                     println!(
                         "gescom-serveur [--hote 0.0.0.0] [--port {PORT_DEFAUT}] \
                          [--base CHEMIN] [--sauvegardes DOSSIER] [--journal FICHIER] [--promouvoir IDENTIFIANT]\n\
+                         gescom-serveur --mot-de-passe IDENTIFIANT [--base CHEMIN]   (service arrêté)\n\
                          gescom-serveur --restaurer FICHIER [--base CHEMIN]   (serveur arrêté)\n\
                          gescom-serveur --reprendre <base du poste> [--base CHEMIN] [--examiner | --laisser]   (service arrêté)\n\
                          gescom-serveur --base <URL PostgreSQL du propriétaire> --compte-limite NOM\n\
@@ -1082,6 +1135,20 @@ fn chemin_journal_par_defaut(cible: &str, est_postgres: bool, service: bool) -> 
     } else {
         std::path::PathBuf::from(cible).with_extension("log")
     }
+}
+
+fn base_a_secourir() -> Result<String, String> {
+    // Un Gescom Serveur est la : c'est SA base, meme absente (disque
+    // debranche) — l'appelant le dit. Jamais l'ancienne base du poste.
+    if configuration::chemin().is_some_and(|c| c.exists()) {
+        if let Some(b) = configuration::base_du_service()? {
+            return Ok(b);
+        }
+    }
+    if let Some(m) = gescom_noyau::reprise::marque(&role_poste::dossier_donnees()) {
+        return Err(format!("{} La nommer avec --base.", m.raison()));
+    }
+    Ok(chemin_base_par_defaut())
 }
 
 fn chemin_base_par_defaut() -> String {
