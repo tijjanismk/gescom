@@ -263,8 +263,9 @@ fn un_retour_sur_une_vente_du_mois_dernier_se_compte_ce_mois_ci() {
     assert_eq!(ce_mois["nb_ventes"], 0);
 }
 
+/// D75 : l'article rendu sort du chiffre, l'article pris y entre.
 #[test]
-fn un_echange_ne_bouge_pas_le_chiffre() {
+fn un_echange_compte_l_article_pris_a_la_place_de_l_autre() {
     let mut base = base_avec_demo();
     ouvrir_caisse(&mut base);
     let sucre = article_unite(&mut base, "Sucre");
@@ -281,8 +282,8 @@ fn un_echange_ne_bouge_pas_le_chiffre() {
     .expect("échange");
 
     let r = resume(&mut base);
-    assert_eq!(r["ca_jour"], SUCRE, "l'echange remplace, il ne rend pas la vente");
-    assert_eq!(ligne_du_mois(&mut base, &mois_courant())["ca"], SUCRE);
+    assert_eq!(r["ca_jour"], RIZ, "le sucre est revenu, le riz est vendu");
+    assert_eq!(ligne_du_mois(&mut base, &mois_courant())["ca"], RIZ);
     assert_eq!(sorties(&mut base, "remboursement_reliquat"), SUCRE - RIZ, "la difference rendue");
     assert_eq!(r["caisse_solde"], RIZ);
     assert_eq!(stock(&mut base, &sucre.0, &depot), s0, "le sucre est revenu");

@@ -141,6 +141,13 @@ pub fn reste_exigible(total: i64, montant_paye: i64) -> i64 {
     if montant_paye > 0 && reste <= SEUIL_SOLDE { 0 } else { reste }
 }
 
+/// Le prix d'achat d'une unite de vente, ramene a l'unite de base : le
+/// stock compte en unites de base, son prix aussi (un carton de 12 a
+/// 6 000 F : 500 F la piece).
+pub fn prix_en_unite_de_base(prix: i64, facteur: f64) -> i64 {
+    if facteur > 0.0 { (prix as f64 / facteur).round() as i64 } else { prix }
+}
+
 /// Le residu a solder MAINTENANT, au moment du reglement qui le cree
 /// (D41) : 0 s'il n'y en a pas.
 ///
@@ -219,10 +226,26 @@ pub fn refuser_si_eteint_par_retour(mode: &str, refus: &str) -> Result<(), Strin
     Ok(())
 }
 
+/// La valeur d'un article rendu en echange, qui paie l'article pris (D75),
+/// n'est pas un reglement : l'argent est entre avec la premiere vente. Ni
+/// annulation, ni recu. `origine` : celle du paiement.
+pub fn refuser_si_reportee(origine: &str, refus: &str) -> Result<(), String> {
+    if origine == REPORT_ARGENT {
+        return Err(format!(
+            "Cette ligne est la valeur de l'article rendu en échange : {refus}. \
+             Si l'article pris revient, faire un retour sur sa facture."
+        ));
+    }
+    Ok(())
+}
+
 /// Le mode de resolution d'un retour qui ne se deduit PAS du chiffre
-/// d'affaires : l'echange.
+/// d'affaires : l'echange d'AVANT le 28/12/2026 (D75). Depuis, l'article
+/// rendu se deduit et l'article pris est une vente (`ECHANGE_VENDU`) ; les
+/// anciens gestes gardent leur regle, leur remplacement n'est dans aucune
+/// vente.
 ///
-/// Un echange ne rend pas la vente : la marchandise rendue part vers un
+/// Un tel echange ne rend pas la vente : la marchandise rendue part vers un
 /// autre article, que le client emporte, et le credit du retour finance
 /// ce remplacement — c'est deja pourquoi il n'eteint aucune dette (D33).
 /// Le remplacement ne s'ecrit pas comme une vente (aucune `ligne_vente`) :
@@ -230,6 +253,35 @@ pub fn refuser_si_eteint_par_retour(mode: &str, refus: &str) -> Result<(), Strin
 /// pourtant sortie. Limite assumee : la difference d'un echange (le
 /// reliquat rendu ou le complement paye) ne bouge pas le chiffre.
 pub const RETOUR_HORS_CA: &str = "echange";
+
+/// Ce que porte la ligne `retour` d'un echange depuis D75 : un retour comme
+/// un autre, dont la valeur paie une nouvelle vente.
+pub const ECHANGE_VENDU: &str = "echange_vendu";
+
+/// `avoir.origine` : la valeur de l'article rendu, passee sur la vente de
+/// l'article pris — sa part payee en argent, et sa part payee avec un avoir
+/// (D15 : elle ne redeviendra jamais des especes). Consommees en naissant.
+pub const REPORT_ARGENT: &str = "echange";
+pub const REPORT_AVOIR: &str = "echange_avoir";
+
+/// `avoir.origine` : ce qu'un article pris, en revenant, a rendu a la vente
+/// d'ou venait sa valeur — elle devait de nouveau. Se retranche du report.
+pub const REPRIS_ARGENT: &str = "echange_repris";
+pub const REPRIS_AVOIR: &str = "echange_avoir_repris";
+
+/// Ce que vaut encore la valeur reportee sur une vente, sous chaque forme.
+///
+/// `argent`, `avoir` : ce qui a ete reporte, moins ce qui en a ete repris.
+/// `especes_avant`, `total_avant` : ce que la premiere vente peut encore
+/// rendre (`Versements::plafond_especes` / `plafond_total`). Negatifs, un de
+/// ses paiements a ete defait apres l'echange (cheque rejete) : elle a
+/// donne plus qu'elle n'avait recu, et le report ne vaut que le reste. Si le
+/// total tient mais pas l'argent, c'etait un avoir.
+pub fn report_effectif(argent: i64, avoir: i64, especes_avant: i64, total_avant: i64) -> (i64, i64) {
+    let total = (argent + avoir - (-total_avant).max(0)).max(0);
+    let en_argent = (argent - (-especes_avant).max(0)).clamp(0, total);
+    (en_argent, total - en_argent)
+}
 
 /// Le chiffre d'affaires net d'une periode : les ventes de la periode
 /// moins les retours DATES dans la periode, quelle que soit la date de
@@ -510,6 +562,76 @@ pub fn repartir_retour(a_rendre: i64, plafond_especes: i64, plafond_total: i64) 
     let attribuable = a_rendre.max(0).min(plafond_total);
     let especes = attribuable.min(plafond_especes);
     (especes, attribuable - especes, a_rendre.max(0) - attribuable)
+}
+
+/// Ou va la valeur d'un echange (D75).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PartageEchange {
+    /// Ce qui passe sur la nouvelle vente : argent, puis avoir.
+    pub reporte_argent: i64,
+    pub reporte_avoir: i64,
+    /// Ce qui revient au client.
+    pub rendu_argent: i64,
+    pub rendu_avoir: i64,
+    /// Ce que le client paie en plus, l'article pris etant plus cher.
+    pub complement: i64,
+    /// Ce qu'il doit sur la nouvelle vente : la dette que l'article rendu
+    /// avait, elle le suit.
+    pub du: i64,
+}
+
+/// `rendu` : la valeur des articles rendus ; `pris` : celle des articles
+/// pris ; `argent` et `avoir` : ce que le client avait verse des premiers,
+/// dette deduite. L'avoir se reporte d'abord : ce qui revient au client lui
+/// revient en argent tant qu'il en avait verse.
+pub fn partager_echange(rendu: i64, pris: i64, argent: i64, avoir: i64) -> PartageEchange {
+    let complement = (pris - rendu).max(0);
+    let a_couvrir = pris - complement;
+    let reporte = a_couvrir.min(argent + avoir);
+    let reporte_avoir = avoir.min(reporte);
+    let reporte_argent = reporte - reporte_avoir;
+    PartageEchange {
+        reporte_argent,
+        reporte_avoir,
+        rendu_argent: argent - reporte_argent,
+        rendu_avoir: avoir - reporte_avoir,
+        complement,
+        du: a_couvrir - reporte,
+    }
+}
+
+#[cfg(test)]
+mod tests_partage_echange {
+    use super::*;
+
+    fn p(reporte_argent: i64, reporte_avoir: i64, rendu_argent: i64, rendu_avoir: i64, complement: i64, du: i64) -> PartageEchange {
+        PartageEchange { reporte_argent, reporte_avoir, rendu_argent, rendu_avoir, complement, du }
+    }
+
+    #[test]
+    fn un_report_ne_vaut_que_ce_qui_a_ete_paye() {
+        assert_eq!(report_effectif(800, 0, 0, 0), (800, 0), "rien n'a bouge");
+        assert_eq!(report_effectif(800, 0, 500, 900), (800, 0), "la premiere vente a encore de quoi");
+        assert_eq!(report_effectif(800, 0, -800, -800), (0, 0), "cheque rejete");
+        assert_eq!(report_effectif(800, 400, -300, -300), (500, 400));
+        assert_eq!(report_effectif(800, 0, -800, 0), (0, 800), "paye par un avoir, au fond");
+        assert_eq!(report_effectif(0, 400, 0, -500), (0, 0));
+    }
+
+    #[test]
+    fn chaque_franc_va_quelque_part() {
+        // Chemise payee 10 000, pantalon 12 000, puis 7 000.
+        assert_eq!(partager_echange(10_000, 12_000, 10_000, 0), p(10_000, 0, 0, 0, 2_000, 0));
+        assert_eq!(partager_echange(10_000, 7_000, 10_000, 0), p(7_000, 0, 3_000, 0, 0, 0));
+        // Jamais payee : il doit le pantalon, moins ce qu'il ajoute.
+        assert_eq!(partager_echange(10_000, 12_000, 0, 0), p(0, 0, 0, 0, 2_000, 10_000));
+        assert_eq!(partager_echange(10_000, 7_000, 0, 0), p(0, 0, 0, 0, 0, 7_000));
+        // Payee 4 000 sur 10 000.
+        assert_eq!(partager_echange(10_000, 7_000, 4_000, 0), p(4_000, 0, 0, 0, 0, 3_000));
+        // Payee moitie avoir : l'avoir passe d'abord, l'argent revient.
+        assert_eq!(partager_echange(10_000, 7_000, 5_000, 5_000), p(2_000, 5_000, 3_000, 0, 0, 0));
+        assert_eq!(partager_echange(10_000, 3_000, 5_000, 5_000), p(0, 3_000, 5_000, 2_000, 0, 0));
+    }
 }
 
 /// `total` reparti au prorata des `poids`, au franc pres : la derniere

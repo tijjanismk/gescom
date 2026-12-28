@@ -166,6 +166,7 @@ pub fn lire_resume_dashboard_sur(
     // Creances en retard : factures dont l'echeance est depassee.
     // `date_echeance` est un jour (`AAAA-MM-JJ`) ou un instant ISO :
     // les dix premiers caracteres suffisent a le comparer a aujourd'hui.
+    // Meme regle que la liste des pieces : soldee ou perdue, elle n'attend rien.
     let nb_creances_en_retard = somme(
         base,
         "SELECT COUNT(*) FROM piece_commerciale
@@ -173,6 +174,8 @@ pub fn lire_resume_dashboard_sur(
            AND statut IN ('brouillon','emis')
            AND date_echeance IS NOT NULL
            AND SUBSTR(date_echeance, 1, 10) < ?1
+           AND NOT EXISTS (SELECT 1 FROM vente v WHERE v.piece_id = piece_commerciale.id
+                             AND v.dossier_id = ?2 AND v.statut IN ('irrecouvrable', 'payee'))
            AND dossier_id = ?2",
         &parametres![aujourd_hui, dossier.clone()],
     )?;

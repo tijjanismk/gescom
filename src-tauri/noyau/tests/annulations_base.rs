@@ -255,6 +255,15 @@ fn annuler_un_reglement_ne_rend_pas_deux_fois_ce_qu_un_retour_a_rendu() {
 //  A7 — l'echange eteint d'abord la dette
 // ---------------------------------------------------------------------
 
+/// Ce que doit le client, toutes ses ventes : depuis D75, la dette passe de
+/// l'article rendu a l'article pris, qui a sa propre vente.
+fn du_en_tout(base: &mut Base, client: &str) -> i64 {
+    let ventes: Vec<String> = base
+        .lire_plusieurs("SELECT id FROM vente WHERE client_id = ?1", &parametres![client], |r| r.get::<String>(0))
+        .unwrap();
+    ventes.iter().map(|v| du(base, v)).sum()
+}
+
 #[test]
 fn un_echange_sur_une_vente_impayee_ne_rend_rien() {
     for reliquat in ["remboursement", "avoir"] {
@@ -265,7 +274,7 @@ fn un_echange_sur_une_vente_impayee_ne_rend_rien() {
         let (vente, ligne) = vendre(&mut base, &client, 3.0, None);
         let r = echanger(&mut base, &vente, &ligne, 3.0, Some(reliquat));
         assert_eq!(
-            (tiroir(&mut base), avoir_ouvert(&mut base, &client), du(&mut base, &vente)),
+            (tiroir(&mut base), avoir_ouvert(&mut base, &client), du_en_tout(&mut base, &client)),
             (0, 0, riz),
             "{reliquat} : il ne doit plus que le riz"
         );
@@ -301,7 +310,7 @@ fn l_echange_groupe_suit_la_meme_regle() {
     )
     .unwrap();
     assert_eq!((r["part_creance"].as_i64(), r["reliquat"].as_i64()), (Some(3 * p - riz.3), Some(0)), "{r}");
-    assert_eq!((tiroir(&mut base), du(&mut base, &vente)), (0, riz.3));
+    assert_eq!((tiroir(&mut base), du_en_tout(&mut base, &client)), (0, riz.3));
 }
 
 // ---------------------------------------------------------------------

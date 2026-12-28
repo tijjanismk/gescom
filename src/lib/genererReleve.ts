@@ -267,6 +267,8 @@ export interface LigneHistorique {
   auteur_nom: string;
   est_annulation: boolean;
   deja_annule: boolean;
+  /** La valeur d'un article rendu en échange (D75) : déjà comptée. */
+  par_echange?: boolean;
 }
 
 /**
@@ -310,13 +312,13 @@ export function genererHistoriqueReglementsHTML(
   const eteintPeriode = lignes
     .filter(l => l.mode === MODE_ETEINT_PAR_RETOUR)
     .reduce((s, l) => s + l.montant, 0);
-  const totalPeriode = lignes.reduce((s, l) => s + l.montant, 0) - eteintPeriode;
+  const totalPeriode = lignes.reduce((s, l) => s + (l.par_echange ? 0 : l.montant), 0) - eteintPeriode;
 
   const corps = lignes.map(l => `
     <tr${l.deja_annule ? ' class="barre"' : ""}>
       <td>${fmtDate(l.date_paiement)}</td>
       <td class="mono">${esc(l.numero_facture || "—")}</td>
-      <td>${MOYENS_RECU[l.mode] ?? esc(l.mode)}</td>
+      <td>${l.par_echange ? "Article rendu en échange" : MOYENS_RECU[l.mode] ?? esc(l.mode)}</td>
       <td class="det">${esc(l.auteur_nom)}</td>
       <td class="d ${l.est_annulation ? "rouge" : "fort"}">${fmt(l.montant)}</td>
       <td class="d det">${l.reste_apres === null ? "—" : fmt(l.reste_apres)}</td>

@@ -71,10 +71,12 @@ que `enregistrer_retour`, qui n'en est plus qu'un cas) : les gardes
 article à l'autre parce que chacun lit les écritures des précédents.
 **Une seule pièce AVC** par geste (`AvoirDuRetour` : une ligne `avoir`
 par retour, même `piece_id`, une ligne de pièce par article, la note au
-total). L'échange se règle **une fois** (`remplacer_et_regler`) : les
-articles pris sortent du magasin de la vente (D43), le reliquat va en
-argent dans la limite du versé ou en avoir réparti au prorata
-(`coeur::calcul::repartir_au_prorata`), le complément entre en caisse.
+total). L'échange se règle **une fois** (`vendre_les_articles_pris`, D75) :
+les articles pris font une vente et sa facture, sortis du magasin de la
+vente (D43) ; `coeur::calcul::partager_echange` dit ce que la valeur
+rendue paie, ce qui revient au client (argent dans la limite du versé,
+ou avoir réparti au prorata, `repartir_au_prorata`), ce qu'il ajoute et
+ce qu'il doit encore. La réponse porte `numero_facture`.
 Le plafond de remboursement (C-3) se juge sur le total du geste. Une
 ligne d'une autre vente est refusée (« introuvable »).
 `lire_ventes_recentes` rend `client_generique` et, par ligne,

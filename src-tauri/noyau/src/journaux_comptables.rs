@@ -2,12 +2,16 @@
 //!
 //! Quatre journaux, du dossier courant, sur une periode :
 //! - VT ventes : chaque vente au debit du client (TTC), au credit des
-//!   ventes (HT) et de la TVA collectee ; une creance irrecouvrable ;
+//!   ventes (HT) et de la TVA collectee ; une creance irrecouvrable ; la
+//!   TVA d'un article rendu, au debit de la TVA et au credit des retours,
+//!   le jour du retour (D53, D74) ;
 //! - AC achats : chaque achat de marchandises (les entrees `achat` du
-//!   stock, comme le cahier du jour) au credit du fournisseur ;
+//!   stock, comme le cahier du jour) au credit du fournisseur ; ce qu'on
+//!   lui rend, a son debit (D74) ;
 //! - RG reglements : ce que les clients paient (tresorerie du mode de
 //!   paiement / client ; un avoir utilise solde le client sur les
-//!   ventes), ce qu'on paie aux fournisseurs, et l'argent des retours
+//!   ventes), ce qu'on paie aux fournisseurs et ce qu'ils nous
+//!   remboursent (D74), et l'argent des retours
 //!   (D71) : la dette eteinte solde le client sur les retours, sans
 //!   tresorerie ; l'argent rendu sort de la tresorerie ; le complement
 //!   d'un echange y entre, sur les ventes ;
@@ -21,10 +25,10 @@
 //!
 //! Les comptes viennent de l'affectation du dossier (E-2). Rien ne
 //! s'ecrit. Un avoir garde par le client ne s'ecrit que le jour ou il
-//! s'utilise ou se rembourse : une seule fois. Pas encore : la TVA rendue
-//! par un retour (elle reste dans le compte des retours), l'avoir ne d'une
-//! facture annulee puis UTILISE (il va encore aux retours), les retours
-//! aux fournisseurs, les OD, la TVA sur achats (non saisie).
+//! s'utilise ou se rembourse : une seule fois ; sa TVA, elle, sort le jour
+//! du retour, comme au rapport TVA. Pas encore : l'avoir ne d'une facture
+//! annulee puis UTILISE (il va encore aux retours), les OD, la TVA sur
+//! achats (non saisie).
 
 use std::collections::HashMap;
 
@@ -128,75 +132,211 @@ fn ventes(base: &mut Base, p: &Periode, a: &HashMap<String, String>) -> Result<V
             v.push(e);
         }
     }
+
+    // La TVA des articles rendus : les reglements passent le retour TTC,
+    // cette ecriture en sort la TVA. Meme source que le rapport TVA (D53).
+    let retours = crate::rapports::retours_taxes_sur(base, &p.au, None, |d| {
+        let jour: String = d.chars().take(10).collect();
+        crate::rapports::entre(&jour, &p.du, &p.au)
+    })?;
+    let taxes: Vec<_> = retours.iter().map(|r| r.taxe.clone()).collect();
+    for (r, tva) in retours.iter().zip(crate::coeur::tva::tva_de_chaque_retour(&taxes)) {
+        if r.taxe.dans_periode && r.taxe.deduit {
+            v.extend(simple(
+                "VT",
+                &r.date,
+                piece_courte("R", &r.id),
+                format!("TVA d'un article rendu — {}", r.client),
+                &a["ventes:tva"],
+                &a["ventes:retours"],
+                tva,
+            ));
+        }
+    }
+    v.sort_by(|x, y| x.date.cmp(&y.date));
     Ok(v)
 }
 
-fn achats(base: &mut Base, p: &Periode, a: &HashMap<String, String>) -> Result<Vec<Ecriture>, String> {
+/// Une operation de marchandise avec un fournisseur, ses lignes regroupees.
+struct Marchandise {
+    op: String,
+    date: String,
+    fournisseur: String,
+    /// La piece qui la porte (un avoir fournisseur : AVF).
+    numero: Option<String>,
+    /// Negatif : la marchandise repart.
+    montant: i64,
+}
+
+/// Les entrees `achat` ou les sorties `retour_fournisseur` du stock, dans
+/// l'ordre. Une marchandise rendue sans facture n'a pas de prix : elle n'a
+/// jamais ete un achat, elle ne s'ecrit pas.
+fn marchandises(base: &mut Base, p: &Periode, type_mouvement: &str) -> Result<Vec<Marchandise>, String> {
     let dossier = base.dossier().to_string();
     let lignes = base
         .lire_plusieurs(
             "SELECT COALESCE(ms.operation_id, ms.id), ms.date_mouvement, COALESCE(f.nom, 'Sans fournisseur'),
-                    ms.quantite_delta, COALESCE(ms.prix_achat_unitaire, a.dernier_prix_achat, 0)
+                    ms.quantite_delta, COALESCE(ms.prix_achat_unitaire, a.dernier_prix_achat, 0), pc.numero
              FROM mouvement_stock ms
              JOIN article a ON a.id = ms.article_id
              LEFT JOIN fournisseur f ON f.id = ms.fournisseur_id
-             WHERE ms.type_mouvement = 'achat' AND ms.dossier_id = ?1
+             LEFT JOIN piece_commerciale pc ON pc.id = ms.operation_id AND pc.dossier_id = ?1
+             WHERE ms.type_mouvement = ?4 AND ms.dossier_id = ?1
+               AND (ms.type_mouvement = 'achat' OR ms.prix_achat_unitaire IS NOT NULL)
                AND SUBSTR(ms.date_mouvement, 1, 10) >= ?2 AND SUBSTR(ms.date_mouvement, 1, 10) <= ?3
              ORDER BY ms.date_mouvement",
-            &parametres![dossier, p.du.clone(), p.au.clone()],
-            |r| Ok((r.get::<String>(0)?, r.get::<String>(1)?, r.get::<String>(2)?, r.get::<f64>(3)?, r.get::<i64>(4)?)),
+            &parametres![dossier, p.du.clone(), p.au.clone(), type_mouvement],
+            |r| {
+                // Meme arrondi que le cahier du jour, ligne par ligne.
+                Ok(Marchandise {
+                    op: r.get::<String>(0)?,
+                    date: r.get::<String>(1)?,
+                    fournisseur: r.get::<String>(2)?,
+                    montant: (r.get::<i64>(4)? as f64 * r.get::<f64>(3)?).round() as i64,
+                    numero: r.get::<Option<String>>(5)?,
+                })
+            },
         )
         .map_err(|e| e.0)?;
-    // Une ecriture par achat (ses lignes regroupees), dans l'ordre.
-    let mut ordre: Vec<String> = Vec::new();
-    let mut par_achat: HashMap<String, (String, String, i64)> = HashMap::new();
-    for (op, date, fournisseur, qte, pu) in lignes {
-        // Meme arrondi que le cahier du jour, ligne par ligne.
-        let montant = (pu as f64 * qte).round() as i64;
-        let e = par_achat.entry(op.clone()).or_insert_with(|| {
-            ordre.push(op.clone());
-            (date, fournisseur, 0)
-        });
-        e.2 += montant;
+    Ok(par_operation(lignes))
+}
+
+/// Les factures d'une marchandise entree par un bon de reception : le bon
+/// n'a pas de prix et la facture ne refait pas entrer le stock, aucun
+/// mouvement `achat` ne les porte. Leurs lignes se valorisent comme un
+/// achat, et comme le retour qui les annule. Une facture `annule` sans
+/// avoir n'a jamais ete validee.
+fn achats_recus_par_un_bon(base: &mut Base, p: &Periode) -> Result<Vec<Marchandise>, String> {
+    let dossier = base.dossier().to_string();
+    let lignes = base
+        .lire_plusieurs(
+            "SELECT fa.id, fa.date_piece, COALESCE(f.nom, 'Sans fournisseur'),
+                    lp.quantite, lp.prix_unitaire, COALESCE(uv.facteur, 1.0)
+             FROM piece_commerciale fa
+             JOIN piece_commerciale br ON br.id = fa.piece_origine_id AND br.dossier_id = ?1
+                  AND br.type_piece = 'bon_reception'
+             JOIN ligne_piece lp ON lp.piece_id = fa.id AND lp.dossier_id = ?1
+             LEFT JOIN unite_vente uv ON uv.id = lp.unite_vente_id
+             LEFT JOIN fournisseur f ON f.id = fa.tiers_id
+             WHERE fa.type_piece = 'facture_fournisseur' AND fa.dossier_id = ?1 AND fa.origine <> 'achat'
+               AND fa.statut <> 'brouillon'
+               AND (fa.statut <> 'annule'
+                    OR EXISTS (SELECT 1 FROM piece_commerciale av
+                               WHERE av.piece_origine_id = fa.id AND av.dossier_id = ?1
+                                 AND av.type_piece = 'avoir_fournisseur'))
+               AND NOT EXISTS (SELECT 1 FROM mouvement_stock ms
+                               WHERE ms.operation_id = fa.id AND ms.dossier_id = ?1 AND ms.type_mouvement = 'achat')
+               AND SUBSTR(fa.date_piece, 1, 10) >= ?2 AND SUBSTR(fa.date_piece, 1, 10) <= ?3
+             ORDER BY fa.date_piece",
+            &parametres![dossier, p.du.clone(), p.au.clone()],
+            |r| {
+                let (quantite, facteur) = (r.get::<f64>(3)?, r.get::<f64>(5)?);
+                let prix = crate::coeur::calcul::prix_en_unite_de_base(r.get::<i64>(4)?, facteur);
+                Ok(Marchandise {
+                    op: r.get::<String>(0)?,
+                    date: r.get::<String>(1)?,
+                    fournisseur: r.get::<String>(2)?,
+                    montant: (prix as f64 * quantite * facteur).round() as i64,
+                    numero: None,
+                })
+            },
+        )
+        .map_err(|e| e.0)?;
+    Ok(par_operation(lignes))
+}
+
+/// Les lignes d'une meme operation font une seule ecriture.
+fn par_operation(lignes: Vec<Marchandise>) -> Vec<Marchandise> {
+    let mut rang: HashMap<String, usize> = HashMap::new();
+    let mut v: Vec<Marchandise> = Vec::new();
+    for l in lignes {
+        match rang.get(&l.op) {
+            Some(&i) => v[i].montant += l.montant,
+            None => {
+                rang.insert(l.op.clone(), v.len());
+                v.push(l);
+            }
+        }
     }
-    Ok(ordre
-        .into_iter()
-        .filter_map(|op| {
-            let (date, fournisseur, montant) = par_achat.remove(&op)?;
-            simple(
-                "AC",
-                &date,
-                piece_courte("A", &op),
-                format!("Achat — {fournisseur}"),
-                &a["achats:marchandises"],
-                &a["achats:fournisseurs"],
-                montant,
-            )
-        })
-        .collect())
+    v
+}
+
+fn achats(base: &mut Base, p: &Periode, a: &HashMap<String, String>) -> Result<Vec<Ecriture>, String> {
+    let fournisseurs = &a["achats:fournisseurs"];
+    let mut v = Vec::new();
+    let mut achetees = marchandises(base, p, "achat")?;
+    achetees.extend(achats_recus_par_un_bon(base, p)?);
+    for m in achetees {
+        v.extend(simple(
+            "AC",
+            &m.date,
+            piece_courte("A", &m.op),
+            format!("Achat — {}", m.fournisseur),
+            &a["achats:marchandises"],
+            fournisseurs,
+            m.montant,
+        ));
+    }
+    for m in marchandises(base, p, crate::coeur::stock::RETOUR_FOURNISSEUR)? {
+        v.extend(simple(
+            "AC",
+            &m.date,
+            m.numero.unwrap_or_else(|| piece_courte("A", &m.op)),
+            format!("Rendu au fournisseur — {}", m.fournisseur),
+            &a["achats:retours"],
+            fournisseurs,
+            m.montant,
+        ));
+    }
+    v.sort_by(|x, y| x.date.cmp(&y.date));
+    Ok(v)
 }
 
 fn reglements(base: &mut Base, p: &Periode, a: &HashMap<String, String>) -> Result<Vec<Ecriture>, String> {
     let dossier = base.dossier().to_string();
     // Une vente annulee a quitte VT : la dette qu'un retour y avait eteinte
-    // n'a plus rien en face, elle ne se lit pas.
+    // n'a plus rien en face, elle ne se lit pas. De meme la valeur qu'un
+    // echange a portee d'une vente annulee sur la nouvelle (D75) : le
+    // client l'avait payee, elle le solde deja. Et quand la facture nee de
+    // l'echange s'annule, la valeur qui retourne (ou qui etait retournee)
+    // sur la premiere vente ne rend aucune marchandise vendue.
     let clients = base
         .lire_plusieurs(
-            "SELECT pa.id, pa.date_paiement, pa.montant, pa.mode, c.nom
+            "SELECT pa.id, pa.date_paiement, pa.montant, pa.mode, c.nom, COALESCE(pa.origine, '')
              FROM paiement pa
              JOIN vente v ON v.id = pa.vente_id
              JOIN client c ON c.id = v.client_id
              WHERE pa.dossier_id = ?1
-               AND NOT (pa.mode = 'retour' AND v.statut = 'annulee')
+               AND NOT (pa.mode = 'retour' AND (v.statut = 'annulee' OR pa.origine = ?4 OR EXISTS (
+                     SELECT 1 FROM avoir a JOIN vente prise ON prise.id = a.vente_utilisation_id
+                     WHERE a.origine IN (?6, ?7) AND a.cree_le = pa.date_paiement
+                       AND a.dossier_id = ?1 AND prise.statut = 'annulee')))
+               AND NOT (pa.origine = ?4 AND EXISTS (
+                     SELECT 1 FROM avoir a
+                     JOIN retour rt ON rt.id = a.retour_id
+                     JOIN vente avant ON avant.id = rt.vente_id
+                     WHERE a.vente_utilisation_id = pa.vente_id AND a.origine IN (?4, ?5)
+                       AND a.dossier_id = ?1 AND avant.statut = 'annulee'))
                AND SUBSTR(pa.date_paiement, 1, 10) >= ?2 AND SUBSTR(pa.date_paiement, 1, 10) <= ?3
              ORDER BY pa.date_paiement",
-            &parametres![dossier.clone(), p.du.clone(), p.au.clone()],
-            |r| Ok((r.get::<String>(0)?, r.get::<String>(1)?, r.get::<i64>(2)?, r.get::<String>(3)?, r.get::<String>(4)?)),
+            &parametres![
+                dossier.clone(), p.du.clone(), p.au.clone(),
+                crate::coeur::calcul::REPORT_ARGENT, crate::coeur::calcul::REPORT_AVOIR,
+                crate::coeur::calcul::REPRIS_ARGENT, crate::coeur::calcul::REPRIS_AVOIR
+            ],
+            |r| {
+                Ok((
+                    r.get::<String>(0)?, r.get::<String>(1)?, r.get::<i64>(2)?, r.get::<String>(3)?,
+                    r.get::<String>(4)?, r.get::<String>(5)?,
+                ))
+            },
         )
         .map_err(|e| e.0)?;
     let mut v = Vec::new();
-    for (id, date, montant, mode, client) in clients {
-        let (compte, libelle) = if mode == "avoir" {
+    for (id, date, montant, mode, client, origine) in clients {
+        let (compte, libelle) = if origine == crate::coeur::calcul::REPORT_ARGENT {
+            (a["ventes:retours"].clone(), format!("Article rendu en échange — {client}"))
+        } else if mode == "avoir" {
             (a["ventes:retours"].clone(), format!("Avoir utilisé — {client}"))
         } else if mode == crate::coeur::calcul::MODE_ETEINT_PAR_RETOUR {
             // Aucun argent n'est entre : le client doit moins, parce que
@@ -234,6 +374,35 @@ fn reglements(base: &mut Base, p: &Periode, a: &HashMap<String, String>) -> Resu
         ) {
             v.push(e);
         }
+    }
+    // Ce que le fournisseur rembourse d'une marchandise rendue : l'argent
+    // entre, et il ne nous le doit plus (AC l'a mis a son debit). Le
+    // mouvement ne porte pas l'avoir ; ils ont le meme instant.
+    let rembourses = base
+        .lire_plusieurs(
+            "SELECT mc.id, mc.date_mouvement, mc.montant, mc.moyen,
+                    COALESCE((SELECT MIN(f.nom) FROM piece_commerciale pc
+                              JOIN fournisseur f ON f.id = pc.tiers_id
+                              WHERE pc.type_piece = 'avoir_fournisseur' AND pc.dossier_id = ?1
+                                AND pc.date_piece = mc.date_mouvement), 'Fournisseur')
+             FROM mouvement_caisse mc
+             WHERE mc.motif = 'retour_fournisseur' AND mc.sens = 'entree' AND mc.dossier_id = ?1
+               AND SUBSTR(mc.date_mouvement, 1, 10) >= ?2 AND SUBSTR(mc.date_mouvement, 1, 10) <= ?3
+             ORDER BY mc.date_mouvement",
+            &parametres![dossier.clone(), p.du.clone(), p.au.clone()],
+            |r| Ok((r.get::<String>(0)?, r.get::<String>(1)?, r.get::<i64>(2)?, r.get::<String>(3)?, r.get::<String>(4)?)),
+        )
+        .map_err(|e| e.0)?;
+    for (id, date, montant, moyen, fournisseur) in rembourses {
+        v.extend(simple(
+            "RG",
+            &date,
+            piece_courte("PF", &id),
+            format!("Remboursé par le fournisseur {} — {fournisseur}", regles::libelle_mode(&moyen)),
+            &a[cle_tresorerie(&moyen)],
+            &a["achats:fournisseurs"],
+            montant,
+        ));
     }
     // Avant le 25/09, un achat comptant SANS fournisseur sortait de la
     // caisse sans `paiement_fournisseur` : AC le passait au 401 et rien

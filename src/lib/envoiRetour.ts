@@ -32,6 +32,8 @@ export interface ResultatRetour {
   montant_credit: number; part_creance: number; part_client: number;
   part_especes: number; part_avoir: number; reliquat: number;
   numero_avoir: string | null;
+  /** La facture des articles pris en échange. */
+  numero_facture?: string | null;
   /** Le premier envoi était passé : rien n'a été refait. */
   deja_enregistree?: boolean;
 }

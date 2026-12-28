@@ -205,6 +205,14 @@ function pieceEnPage(
           </td>
         </tr>`);
       }
+      if ((totaux.regle_par_echange ?? 0) > 0) {
+        rows.push(`<tr>
+          <td style="padding:3px 8px;color:#555">Article rendu en échange</td>
+          <td style="padding:3px 8px;text-align:right">
+            −${fmt(totaux.regle_par_echange, devise)}
+          </td>
+        </tr>`);
+      }
       rows.push(`<tr style="border-top:1px solid #000;background:rgba(204,0,0,.05)">
         <td style="padding:7px 8px;font-weight:bold;color:#c00">RESTE DÛ</td>
         <td style="padding:7px 8px;text-align:right;font-weight:bold;color:#c00">
@@ -499,6 +507,10 @@ export function genererTicketThermique(
     ${(totaux.regle_par_avoir ?? 0) > 0 ? `
       <div style="display:flex;justify-content:space-between">
         <span>Réglé par avoir</span><span>−${fmt(totaux.regle_par_avoir, devise)}</span>
+      </div>` : ""}
+    ${(totaux.regle_par_echange ?? 0) > 0 ? `
+      <div style="display:flex;justify-content:space-between">
+        <span>Article rendu</span><span>−${fmt(totaux.regle_par_echange, devise)}</span>
       </div>` : ""}
     <div style="border-top:1px solid #000;margin:3px 0"></div>
     <div style="display:flex;justify-content:space-between;font-weight:bold">

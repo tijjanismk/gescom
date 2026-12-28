@@ -22,8 +22,11 @@ une seconde vérité).
 **Rien n'est stocké** (D23) : les écritures se fabriquent à la lecture
 depuis les ventes, achats, paiements et la caisse, avec l'affectation du
 dossier. Changer une affectation change les journaux passés — voulu :
-c'est une présentation, pas un grand livre. Pas encore : TVA
-rendue par un retour, retours aux fournisseurs, OD, TVA sur achats.
+c'est une présentation, pas un grand livre. D74 (28/12) : la TVA d'un
+article rendu sort en VT (4431 / 701) le jour du retour, égale au rapport
+TVA ; la marchandise rendue au fournisseur s'écrit en AC (401 / 601,
+`achats:retours`) et son remboursement en RG (trésorerie / 401). Pas
+encore : OD, TVA sur achats, l'avoir d'une facture annulée puis utilisé.
 
 **Table** `compte_comptable (numero, dossier_id, libelle, classe, parent,
 origine, cree_le)`, clé `(numero, dossier_id)`. `dossier_id = ''` : le

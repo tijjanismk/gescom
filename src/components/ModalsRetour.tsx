@@ -44,7 +44,13 @@ export interface ArticleAchat {
   unite_base: string;
   stock: number;
   unites: UniteVente[];
+  /** Le taux qui s'applique à une vente (0 : pas de TVA). */
+  taux_tva_defaut?: number;
 }
+
+/** Ce que le client paie : le prix de base est hors TVA, le comptoir vend
+ *  TTC. Le serveur refait ce calcul (`coeur::plafonds::reference_ttc`). */
+const prixTTC = (a: ArticleAchat, u: UniteVente) => Math.round(u.prix_reference * (1 + (a.taux_tva_defaut ?? 0)));
 
 export interface LigneVente {
   id: string;
@@ -182,7 +188,7 @@ export function ModalRetour({
   const qte = (l: LigneVente) => parseFloat(choix[l.id]?.quantite ?? "") || 0;
   const coches = v.lignes.filter(l => choix[l.id]?.coche);
   const credit = coches.reduce((s, l) => s + Math.round(l.prix_pratique * qte(l)), 0);
-  const montantPris = pris.reduce((s, p) => s + Math.round(p.unite.prix_reference * (parseFloat(p.quantite) || 0)), 0);
+  const montantPris = pris.reduce((s, p) => s + Math.round(prixTTC(p.article, p.unite) * (parseFloat(p.quantite) || 0)), 0);
   const reliquat = credit - montantPris;
   const ligneInvalide = (l: LigneVente) => qte(l) <= 0 || qte(l) > restantDe(l) + 1e-9;
   const invalide = coches.length === 0 || coches.some(ligneInvalide)
@@ -265,6 +271,7 @@ export function ModalRetour({
       } else if (r.part_creance === 0) {
         dire.push("Échange soldé exactement.");
       }
+      if (r.numero_facture) dire.push(`Facture ${r.numero_facture} pour ce que le client a pris : si l'article revient, faire le retour dessus.`);
 
       // Bon d'échange pour le magasinier : deux gestes opposés, reprendre
       // puis remettre. Non bloquant — le retour est déjà enregistré.
@@ -421,7 +428,7 @@ export function ModalRetour({
                     <SelectTrigger className="h-8 text-xs w-36"><SelectValue>{p.unite.libelle}</SelectValue></SelectTrigger>
                     <SelectContent>
                       {p.article.unites.map(u => (
-                        <SelectItem key={u.id} value={u.id}>{u.libelle} — {formaterMontant(u.prix_reference)}</SelectItem>
+                        <SelectItem key={u.id} value={u.id}>{u.libelle} — {formaterMontant(prixTTC(p.article, u))}</SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
@@ -429,7 +436,7 @@ export function ModalRetour({
                     onChange={e => setPris(ps => ps.map((q, j) => j === i ? { ...q, quantite: e.target.value } : q))}
                     className="h-8 w-20 text-sm text-right" />
                   <span className="w-24 text-right text-sm tabular-nums">
-                    {formaterMontant(Math.round(p.unite.prix_reference * (parseFloat(p.quantite) || 0)))}
+                    {formaterMontant(Math.round(prixTTC(p.article, p.unite) * (parseFloat(p.quantite) || 0)))}
                   </span>
                   <button type="button" onClick={() => setPris(ps => ps.filter((_, j) => j !== i))}
                     className="text-muted-foreground hover:text-foreground" title="Retirer">
@@ -449,7 +456,7 @@ export function ModalRetour({
                         <span className="font-medium">{a.nom}</span>
                         {a.unites[0] && (
                           <span className="text-xs text-muted-foreground">
-                            {formaterMontant(a.unites[0].prix_reference)}/{a.unites[0].libelle}
+                            {formaterMontant(prixTTC(a, a.unites[0]))}/{a.unites[0].libelle}
                           </span>
                         )}
                       </button>
@@ -495,7 +502,7 @@ export function ModalRetour({
                 </div>
                 {reliquat > 0 && !comptant && (
                   <p className="text-xs text-muted-foreground">
-                    S'il doit encore sur cette vente, sa dette s'éteint d'abord ; seul le reste lui est rendu.
+                    S'il doit encore sur cette vente, sa dette baisse d'abord ; seul le reste lui est rendu.
                   </p>
                 )}
                 {reliquat > 0 && (

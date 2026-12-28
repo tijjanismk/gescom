@@ -203,9 +203,11 @@ pub(crate) fn rapport_tva(ventes: &[(f64, i64, i64, i64)], retours: &[crate::coe
 /// est celui de la vente, comme pour le chiffre d'affaires.
 const SQL_RETOURS_TAXES: &str =
     "SELECT lv.id, lv.taux_tva, CAST(lv.montant_tva AS BIGINT), lv.quantite,
-            rt.quantite, CAST(rt.montant_credit AS BIGINT), rt.date_retour, rt.mode_resolution
+            rt.quantite, CAST(rt.montant_credit AS BIGINT), rt.date_retour, rt.mode_resolution,
+            rt.id, c.nom
      FROM retour rt
      JOIN vente v ON v.id = rt.vente_id
+     JOIN client c ON c.id = v.client_id
      JOIN ligne_vente lv ON lv.id = COALESCE(rt.ligne_vente_id,
           (SELECT MIN(l2.id) FROM ligne_vente l2
            WHERE l2.vente_id = rt.vente_id AND l2.article_id = rt.article_id))
@@ -216,24 +218,44 @@ const SQL_RETOURS_TAXES: &str =
        AND rt.dossier_id = ?3
      ORDER BY rt.date_retour, rt.cree_le, rt.id";
 
-/// (ligne, taux, tva de la ligne, qte de la ligne, qte rendue, credit, date, mode).
-type LigneRetourTaxe = (String, f64, i64, f64, f64, i64, String, String);
+/// Un retour de marchandise taxee : son identifiant, son jour, son client.
+pub(crate) struct RetourLu {
+    pub id: String,
+    pub date: String,
+    pub client: String,
+    pub taxe: crate::coeur::tva::RetourTaxe,
+}
 
-fn retours_taxes(lignes: Vec<LigneRetourTaxe>, dans_periode: impl Fn(&str) -> bool) -> Vec<crate::coeur::tva::TvaRendue> {
-    let retours: Vec<crate::coeur::tva::RetourTaxe> = lignes
-        .into_iter()
-        .map(|(ligne, taux, tva_ligne, qte_ligne, quantite, credit, date, mode)| crate::coeur::tva::RetourTaxe {
-            ligne,
-            taux,
-            tva_ligne,
-            qte_ligne,
-            quantite,
-            credit,
-            dans_periode: dans_periode(&date),
-            deduit: mode != crate::coeur::calcul::RETOUR_HORS_CA,
+/// Les retours taxes jusqu'au jour de `au`, ceux d'avant la periode compris
+/// (`dans_periode` les distingue).
+pub(crate) fn retours_taxes_sur(
+    acces: &mut impl crate::base::Acces,
+    au: &str,
+    depot: Option<String>,
+    dans_periode: impl Fn(&str) -> bool,
+) -> Result<Vec<RetourLu>, String> {
+    let dossier = acces.dossier().to_string();
+    let jour: String = au.chars().take(10).collect();
+    acces
+        .lire_plusieurs(SQL_RETOURS_TAXES, &crate::parametres![jour, depot, dossier], |r| {
+            let date = r.get::<String>(6)?;
+            Ok(RetourLu {
+                id: r.get::<String>(8)?,
+                client: r.get::<String>(9)?,
+                taxe: crate::coeur::tva::RetourTaxe {
+                    ligne: r.get::<String>(0)?,
+                    taux: r.get::<f64>(1)?,
+                    tva_ligne: r.get::<i64>(2)?,
+                    qte_ligne: r.get::<f64>(3)?,
+                    quantite: r.get::<f64>(4)?,
+                    credit: r.get::<i64>(5)?,
+                    dans_periode: dans_periode(&date),
+                    deduit: r.get::<String>(7)? != crate::coeur::calcul::RETOUR_HORS_CA,
+                },
+                date,
+            })
         })
-        .collect();
-    crate::coeur::tva::retours_par_taux(&retours)
+        .map_err(|e| e.0)
 }
 
 /// La TVA rendue par les retours dont la date passe `dans_periode`,
@@ -244,23 +266,8 @@ pub(crate) fn tva_des_retours_sur(
     depot: Option<String>,
     dans_periode: impl Fn(&str) -> bool,
 ) -> Result<Vec<crate::coeur::tva::TvaRendue>, String> {
-    let dossier = acces.dossier().to_string();
-    let jour: String = au.chars().take(10).collect();
-    let lignes = acces
-        .lire_plusieurs(SQL_RETOURS_TAXES, &crate::parametres![jour, depot, dossier], |r| {
-            Ok((
-                r.get::<String>(0)?,
-                r.get::<f64>(1)?,
-                r.get::<i64>(2)?,
-                r.get::<f64>(3)?,
-                r.get::<f64>(4)?,
-                r.get::<i64>(5)?,
-                r.get::<String>(6)?,
-                r.get::<String>(7)?,
-            ))
-        })
-        .map_err(|e| e.0)?;
-    Ok(retours_taxes(lignes, dans_periode))
+    let retours: Vec<_> = retours_taxes_sur(acces, au, depot, dans_periode)?.into_iter().map(|r| r.taxe).collect();
+    Ok(crate::coeur::tva::retours_par_taux(&retours))
 }
 
 // Un mois se lit par `SUBSTR(x, 1, 7)` ; les bornes se calculent ici ; les
@@ -291,12 +298,14 @@ pub fn lire_rapport_ca_mensuel_sur_base(
                                    FROM ligne_vente WHERE vente_id = v.id), 0) AS BIGINT),
                     CAST(COALESCE((SELECT SUM(montant) FROM paiement WHERE vente_id = v.id), 0) AS BIGINT),
                     CAST(COALESCE((SELECT SUM(montant) FROM paiement
-                                   WHERE vente_id = v.id AND mode = 'retour'), 0) AS BIGINT)
+                                   WHERE vente_id = v.id AND (mode = 'retour' OR origine = ?3)), 0) AS BIGINT)
              FROM vente v
              WHERE v.statut != 'annulee'
                AND SUBSTR(v.date_vente, 1, 10) >= ?1
                AND v.dossier_id = ?2",
-            &parametres![depuis.clone(), dossier.clone()],
+            // D75 : ni la dette eteinte par un retour, ni la valeur passee
+            // d'une vente a l'autre par un echange ne sont de l'argent recu.
+            &parametres![depuis.clone(), dossier.clone(), crate::coeur::calcul::REPORT_ARGENT],
             |r| Ok((r.get::<String>(0)?, r.get::<i64>(1)?, r.get::<i64>(2)?, r.get::<i64>(3)?)),
         )
         .map_err(|e| e.0)?;

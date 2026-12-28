@@ -68,9 +68,11 @@ Une règle qui n'est pas ici est une règle qu'aucun test ne protège.
 - `ca_net(brut, retours) -> i64` et `RETOUR_HORS_CA = "echange"` (lot
   B.2) — le chiffre d'affaires d'une période = ventes de la période −
   retours **datés** dans la période (usage d'un avoir : un mois clos ne
-  bouge plus) ; peut être négatif. L'échange ne se déduit pas (il ne
-  rend pas la vente, le remplacement n'est pas une `ligne_vente`) ;
-  limite : sa différence (reliquat/complément) ne bouge pas le chiffre.
+  bouge plus) ; peut être négatif. L'échange d'AVANT le 28/12/2026 ne se
+  déduit pas (son remplacement n'est pas une `ligne_vente`) ; depuis D75
+  l'article pris est vendu et le retour s'écrit `ECHANGE_VENDU`, déduit
+  comme les autres. `partager_echange(rendu, pris, argent, avoir)` ;
+  `REPORT_ARGENT` / `REPORT_AVOIR`, l'origine des lignes `avoir` reportées.
   Le SQL lie la constante en paramètre, ne la recopie pas.
 - `MODE_ETEINT_PAR_RETOUR = "retour"` et `refuser_si_eteint_par_retour(mode,
   refus)` (D53) — la dette éteinte par un retour n'est pas un règlement :
@@ -78,7 +80,7 @@ Une règle qui n'est pas ici est une règle qu'aucun test ne protège.
 - **`coeur/tva.rs`** (D53) — la TVA des marchandises rendues :
   `tva_rendue_par_retour(tva_ligne, qté_vendue, quantités)` (cumulée par
   ligne : 33 + 34 + 33 sur 100 F), `retours_par_taux(&[RetourTaxe])`
-  (seuls les retours `dans_periode` et non échange se déduisent, tous
+  (seuls les retours `dans_periode`, hors échanges d'avant D75, se déduisent, tous
   font le cumul), `fusionner(ventes, retours) -> Vec<LigneTva>` (net par
   taux, un taux sans vente finit négatif). Lu par
   `rapports::tva_des_retours_sur/_conn` (rapport TVA, résumé de

@@ -346,7 +346,7 @@ pub fn lire_resume_par_depot_sur_base(
                    FROM paiement p WHERE p.vente_id = v.id)), 0) AS BIGINT),
                 CAST(COALESCE(SUM(
                   (SELECT COALESCE(SUM(p.montant), 0)
-                   FROM paiement p WHERE p.vente_id = v.id AND p.mode = ?5)), 0) AS BIGINT),
+                   FROM paiement p WHERE p.vente_id = v.id AND (p.mode = ?5 OR p.origine = ?6))), 0) AS BIGINT),
                 CAST(COALESCE((SELECT SUM(rt.montant_credit)
                    FROM retour rt JOIN vente vr ON vr.id = rt.vente_id
                    WHERE vr.depot_id = d.id AND vr.statut <> 'annulee'
@@ -365,7 +365,8 @@ pub fn lire_resume_par_depot_sur_base(
             d2,
             dossier,
             crate::coeur::calcul::RETOUR_HORS_CA,
-            crate::coeur::calcul::MODE_ETEINT_PAR_RETOUR
+            crate::coeur::calcul::MODE_ETEINT_PAR_RETOUR,
+            crate::coeur::calcul::REPORT_ARGENT
         ],
         |r| {
             let id = r.get::<String>(0)?;

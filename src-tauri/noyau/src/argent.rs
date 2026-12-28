@@ -503,6 +503,118 @@ fn vente_deja_enregistree_sur(
     Ok(Some(reponse_du_rejeu(vente_id, client_demande, client_id, code, &lignes, regle)))
 }
 
+/// Une ligne de vente et sa sortie de stock, DANS la transaction de
+/// l'appelant. Rend son montant TTC.
+pub(crate) fn ecrire_ligne_de_vente_sur(
+    tx: &mut impl Acces,
+    vente_id: &str,
+    ligne: &ParamsLigneInput,
+    auteur_id: &str,
+    now: &str,
+) -> Result<i64, String> {
+    let dossier = tx.dossier().to_string();
+    let ligne_id = uuid::Uuid::new_v4().to_string();
+    let montant = (ligne.prix_pratique as f64 * ligne.quantite).round() as i64;
+    let taux_tva = ligne.taux_tva.unwrap_or(0.0);
+    // TVA incluse dans le prix TTC — extraction : montant × taux / (1 + taux)
+    let montant_tva = if taux_tva > 0.0 {
+        (montant as f64 * taux_tva / (1.0 + taux_tva)).round() as i64
+    } else {
+        0
+    };
+
+    // Decouvert : recalcule ICI, dans la transaction, jamais pris
+    // du POS : entre l'ouverture de l'ecran et la vente, le stock bouge.
+    let qte_base = ligne.quantite * ligne.facteur;
+    let dispo: f64 = tx
+        .lire_une(
+            "SELECT COALESCE(quantite, 0) FROM stock_depot
+             WHERE article_id = ?1 AND depot_id = ?2 AND dossier_id = ?3",
+            &parametres![
+                ligne.article_id.clone(),
+                ligne.depot_source_id.clone(),
+                dossier.clone()
+            ],
+            |r| r.get::<f64>(0),
+        )
+        .ok()
+        .flatten()
+        .unwrap_or(0.0);
+    // D36 : un article qui ne suit pas son stock n'est jamais a decouvert.
+    let a_decouvert = (crate::coeur::stock::est_a_decouvert(dispo, qte_base)
+        || ligne.a_decouvert.unwrap_or(false))
+        && crate::suivi_stock::est_suivi_sur(tx, &ligne.article_id);
+
+    tx.executer(
+        "INSERT INTO ligne_vente
+         (id, vente_id, article_id, unite_vente_id, depot_source_id,
+          source_approvisionnement, quantite, prix_reference, prix_pratique,
+          taux_tva, montant_tva, vente_a_decouvert, cree_le, origine, dossier_id)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'app',?14)",
+        &parametres![
+            ligne_id.clone(),
+            vente_id,
+            ligne.article_id.clone(),
+            ligne.unite_vente_id.clone(),
+            ligne.depot_source_id.clone(),
+            ligne.source_approvisionnement.clone(),
+            ligne.quantite,
+            ligne.prix_reference,
+            ligne.prix_pratique,
+            taux_tva,
+            montant_tva,
+            a_decouvert as i64,
+            now,
+            dossier.clone()
+        ],
+    )
+    .map_err(|e| e.0)?;
+
+    // Le stock suit desormais son mouvement : le declencheur cote
+    // SQLite (ou l'ecriture directe cote PostgreSQL, voir
+    // `donnees_demo`) met le compteur a jour dans la meme
+    // transaction. L'ecrire ici le compterait deux fois.
+    tx.executer(
+        "INSERT INTO mouvement_stock
+         (id, article_id, depot_id, type_mouvement, quantite_delta,
+          operation_id, auteur_id, date_mouvement, cree_le, cree_par, origine, dossier_id)
+         VALUES (?1,?2,?3,'vente',?4,?5,?6,?7,?8,?9,'app',?10)",
+        &parametres![
+            uuid::Uuid::new_v4().to_string(),
+            ligne.article_id.clone(),
+            ligne.depot_source_id.clone(),
+            -qte_base,
+            vente_id,
+            auteur_id,
+            now,
+            now,
+            auteur_id,
+            dossier.clone()
+        ],
+    )
+    .map_err(|e| e.0)?;
+
+    // §7 — Tracer la remise. Non bloquant.
+    if ligne.prix_pratique < ligne.prix_reference {
+        let _ = tx.executer(
+            "INSERT INTO journal
+             (id, type_evenement, entite_type, entite_id, auteur_id,
+              ancien_valeur, nouveau_valeur, origine, date_evenement, dossier_id)
+             VALUES (?1,'remise_accordee','ligne_vente',?2,?3,?4,?5,'app',?6,?7)",
+            &parametres![
+                uuid::Uuid::new_v4().to_string(),
+                ligne_id,
+                auteur_id,
+                ligne.prix_reference.to_string(),
+                ligne.prix_pratique.to_string(),
+                now,
+                dossier.clone()
+            ],
+        );
+    }
+    Ok(montant)
+}
+
 /// L'ecriture de la vente. `None` : cette cle porte deja une vente, rien
 /// ne s'est ecrit.
 #[allow(clippy::too_many_arguments)]
@@ -602,106 +714,7 @@ fn ecrire_vente_sur_base(
     let mut total: i64 = 0;
 
     for ligne in &lignes {
-        let ligne_id = uuid::Uuid::new_v4().to_string();
-        let montant = (ligne.prix_pratique as f64 * ligne.quantite).round() as i64;
-        let taux_tva = ligne.taux_tva.unwrap_or(0.0);
-        // TVA incluse dans le prix TTC — extraction : montant × taux / (1 + taux)
-        let montant_tva = if taux_tva > 0.0 {
-            (montant as f64 * taux_tva / (1.0 + taux_tva)).round() as i64
-        } else {
-            0
-        };
-        total += montant;
-
-        // Decouvert : recalcule ICI, dans la transaction, jamais pris
-        // du POS : entre l'ouverture de l'ecran et la vente, le stock bouge.
-        let qte_base = ligne.quantite * ligne.facteur;
-        let dispo: f64 = tx
-            .lire_une(
-                "SELECT COALESCE(quantite, 0) FROM stock_depot
-                 WHERE article_id = ?1 AND depot_id = ?2 AND dossier_id = ?3",
-                &parametres![
-                    ligne.article_id.clone(),
-                    ligne.depot_source_id.clone(),
-                    dossier.clone()
-                ],
-                |r| r.get::<f64>(0),
-            )
-            .ok()
-            .flatten()
-            .unwrap_or(0.0);
-        // D36 : un article qui ne suit pas son stock n'est jamais a decouvert.
-        let a_decouvert = (crate::coeur::stock::est_a_decouvert(dispo, qte_base)
-            || ligne.a_decouvert.unwrap_or(false))
-            && crate::suivi_stock::est_suivi_sur(&mut tx, &ligne.article_id);
-
-        tx.executer(
-            "INSERT INTO ligne_vente
-             (id, vente_id, article_id, unite_vente_id, depot_source_id,
-              source_approvisionnement, quantite, prix_reference, prix_pratique,
-              taux_tva, montant_tva, vente_a_decouvert, cree_le, origine, dossier_id)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'app',?14)",
-            &parametres![
-                ligne_id.clone(),
-                vente_id.clone(),
-                ligne.article_id.clone(),
-                ligne.unite_vente_id.clone(),
-                ligne.depot_source_id.clone(),
-                ligne.source_approvisionnement.clone(),
-                ligne.quantite,
-                ligne.prix_reference,
-                ligne.prix_pratique,
-                taux_tva,
-                montant_tva,
-                a_decouvert as i64,
-                now.clone(),
-                dossier.clone()
-            ],
-        )
-        .map_err(|e| e.0)?;
-
-        // Le stock suit desormais son mouvement : le declencheur cote
-        // SQLite (ou l'ecriture directe cote PostgreSQL, voir
-        // `donnees_demo`) met le compteur a jour dans la meme
-        // transaction. L'ecrire ici le compterait deux fois.
-        tx.executer(
-            "INSERT INTO mouvement_stock
-             (id, article_id, depot_id, type_mouvement, quantite_delta,
-              operation_id, auteur_id, date_mouvement, cree_le, cree_par, origine, dossier_id)
-             VALUES (?1,?2,?3,'vente',?4,?5,?6,?7,?8,?9,'app',?10)",
-            &parametres![
-                uuid::Uuid::new_v4().to_string(),
-                ligne.article_id.clone(),
-                ligne.depot_source_id.clone(),
-                -qte_base,
-                vente_id.clone(),
-                auteur_id.clone(),
-                now.clone(),
-                now.clone(),
-                auteur_id.clone(),
-                dossier.clone()
-            ],
-        )
-        .map_err(|e| e.0)?;
-
-        // §7 — Tracer la remise. Non bloquant.
-        if ligne.prix_pratique < ligne.prix_reference {
-            let _ = tx.executer(
-                "INSERT INTO journal
-                 (id, type_evenement, entite_type, entite_id, auteur_id,
-                  ancien_valeur, nouveau_valeur, origine, date_evenement, dossier_id)
-                 VALUES (?1,'remise_accordee','ligne_vente',?2,?3,?4,?5,'app',?6,?7)",
-                &parametres![
-                    uuid::Uuid::new_v4().to_string(),
-                    ligne_id,
-                    auteur_id.clone(),
-                    ligne.prix_reference.to_string(),
-                    ligne.prix_pratique.to_string(),
-                    now.clone(),
-                    dossier.clone()
-                ],
-            );
-        }
+        total += ecrire_ligne_de_vente_sur(&mut tx, &vente_id, ligne, &auteur_id, &now)?;
     }
 
     // =================================================================
@@ -1337,12 +1350,26 @@ pub fn creer_facture_depuis_vente_sur_base(
     mode_reglement: String,
     utilisateur_role: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let dossier = base.dossier().to_string();
-    let role = utilisateur_role.as_deref().unwrap_or("employe");
-    let auteur_id = id_utilisateur_par_role_sur(base, role);
+    let _ = mode_reglement;
+    let mut tx = base.transaction().map_err(|e| e.0)?;
+    let f = facturer_la_vente_sur(&mut tx, vente_id, client_id, utilisateur_role.as_deref(), "Vente POS")?;
+    tx.valider().map_err(|e| e.0)?;
+    Ok(f)
+}
+
+/// Le corps, DANS la transaction de l'appelant. `note` : d'ou vient cette
+/// facture, dit sur la piece.
+pub(crate) fn facturer_la_vente_sur(
+    tx: &mut impl Acces,
+    vente_id: String,
+    client_id: String,
+    role: Option<&str>,
+    note: &str,
+) -> Result<serde_json::Value, String> {
+    let dossier = tx.dossier().to_string();
+    let auteur_id = id_utilisateur_par_role_sur(tx, role.unwrap_or("employe"));
     let now = maintenant_iso();
     let piece_id = uuid::Uuid::new_v4().to_string();
-    let mut tx = base.transaction().map_err(|e| e.0)?;
     let prise = tx
         .executer(
             "UPDATE vente SET piece_id = ?1 WHERE id = ?2 AND dossier_id = ?3 AND piece_id IS NULL",
@@ -1350,7 +1377,7 @@ pub fn creer_facture_depuis_vente_sur_base(
         )
         .map_err(|e| e.0)?;
     if prise == 0 {
-        if let Some(f) = facture_de_la_vente_sur(&mut tx, &vente_id)? {
+        if let Some(f) = facture_de_la_vente_sur(tx, &vente_id)? {
             return Ok(f);
         }
         // Un lien vers une piece qui n'existe plus : il se remplace.
@@ -1375,7 +1402,7 @@ pub fn creer_facture_depuis_vente_sur_base(
         .unwrap_or_else(|| (client_id, now.clone()));
 
     // Numerotation — meme fonction que les pieces saisies manuellement.
-    let numero = reserver_numero_sur(&mut tx, "facture")?;
+    let numero = reserver_numero_sur(tx, "facture")?;
 
     // Statut selon ce qui est REELLEMENT encaisse, pas selon le mode
     // annonce.
@@ -1408,7 +1435,6 @@ pub fn creer_facture_depuis_vente_sur_base(
     } else {
         "emis"
     };
-    let _ = &mode_reglement;
 
     tx.executer(
         "INSERT INTO piece_commerciale
@@ -1423,9 +1449,9 @@ pub fn creer_facture_depuis_vente_sur_base(
             auteur_id,
             date_piece,
             if total_paye > 0 && total_paye < total_vente {
-                format!("Vente POS — acompte reçu {total_paye} F")
+                format!("{note} — acompte reçu {total_paye} F")
             } else {
-                "Vente POS".to_string()
+                note.to_string()
             },
             now.clone(),
             now.clone(),
@@ -1488,8 +1514,6 @@ pub fn creer_facture_depuis_vente_sur_base(
         )
         .map_err(|e| e.0)?;
     }
-
-    tx.valider().map_err(|e| e.0)?;
 
     Ok(serde_json::json!({
         "piece_id": piece_id,

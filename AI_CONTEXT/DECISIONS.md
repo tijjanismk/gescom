@@ -1202,7 +1202,8 @@ l'Historique ; et « 15.000 » tapé à l'écran faisait 15 F.
 6. **Le trop-versé devient une avance** (choix), créée dans la validation
    de la rectificative et retenue d'office (D32 ; `avance.trop_verse_fiche_id`).
 7. **La commission se calcule nette des retours** (choix), à leur date ;
-   l'échange ne se déduit pas (comme le CA, lot B) ; jamais négative.
+   l'échange ne se déduit pas (comme le CA, lot B ; il se déduit depuis
+   D75, l'article pris étant vendu) ; jamais négative.
 8. **Sans droit de paie**, la modification d'une fiche du personnel garde
    la rémunération ; les réponses et l'Historique masquent les montants.
 9. **« 15.000 », « 15 000 », « 15,000 » valent 15 000 F** (`lib/montant.ts`,
@@ -1977,7 +1978,8 @@ l'écran et le papier, acceptés par le propriétaire le 01/11/2026) :
    l'écran ni sur le papier — ni ligne « TVA 0 F », ni colonne : seul le
    CA net des retours se voit. Les lectures TVA ne prennent que les
    lignes à taux > 0, et la colonne ne s'affiche qu'avec un retour taxé.
-5. **L'échange ne sort pas de la TVA** (comme du CA, `RETOUR_HORS_CA`) :
+5. *(Remplacé par D75 pour les échanges faits depuis le 28/12/2026.)*
+   **L'échange ne sort pas de la TVA** (comme du CA, `RETOUR_HORS_CA`) :
    la marchandise de remplacement part sans ligne de vente, la TVA de la
    vente d'origine la couvre. Il compte pourtant dans le cumul de la
    ligne (sa quantité est revenue). Une vente annulée ne compte pas.
@@ -2525,7 +2527,8 @@ propriétaire le 26/12/2026** (« Oui, garder les quatre »).
 1. **Un avoir se consomme sur la vente qu'il paie** : celle de ce client,
    ni annulée ni irrécouvrable, et jamais plus que ce qu'elle doit. Le
    surplus reste au client.
-2. **Un échange éteint d'abord la dette** (D33 appliqué à l'échange). Le
+2. **Un échange éteint d'abord la dette** (D33 appliqué à l'échange ; D75 :
+   la dette de l'article pris est désormais sur sa propre vente). Le
    client qui n'a rien payé ne reçoit ni argent ni avoir : il ne doit plus
    que l'article pris. La fenêtre le dit avant et après.
 3. **Annuler un règlement par avoir rend l'avoir.** Refusé si un retour a
@@ -2969,3 +2972,103 @@ commande dans la session Windows du patron peut lancer `--mot-de-passe` (comme
 Une restauration ramène les mots de passe et les codes du jour de la copie.
 
 Tests : `secours_base`, `coeur::secours`, `routes`.
+
+---
+
+## D74 — Une vente soldée le dit partout ; les journaux suivent la marchandise rendue (28/12/2026)
+
+« Oui, corrige » du propriétaire, sur trois défauts nommés dans ALERTES. Les
+deux premiers sont ici ; l'échange est D75.
+
+1. **Ce qui solde une vente solde sa facture** : un retour qui éteint la dette
+   et un avoir qui paie passent la pièce à `paye`
+   (`creances::solder_piece_sur`), comme un règlement. Avant, elle restait
+   « émis » avec 0 F de reste, dans les impayés et les retards.
+2. **Les impayés et les retards ne prennent plus une facture dont la vente est
+   `payee`** : une facture restée « émis » avant la correction en sort aussi,
+   sans qu'une ligne soit réécrite. Le tableau de bord aussi.
+3. **La liste des créances perdues ne montre que ce qui est encore perdu.** La
+   ligne `creance_irrecouvrable` reste en base ; une vente soldée, rouverte
+   puis perdue de nouveau garde UNE ligne : la perte ne compte pas deux fois.
+4. **Journaux, la TVA d'un article rendu** : 4431 au débit, retours (701) au
+   crédit, dans VT, le jour du retour (D53) — même quand l'avoir ne sert que
+   plus tard. Même lecture que le rapport TVA (`rapports::retours_taxes_sur`) :
+   les deux disent le même chiffre. L'échange n'en sort pas (D53).
+5. **Journaux, la marchandise rendue au fournisseur** : 401 au débit, retours
+   aux fournisseurs (601) au crédit, dans AC, valorisée comme l'achat l'a été
+   (les mouvements de stock) : un achat annulé ne laisse rien. L'argent qu'il
+   rembourse entre en trésorerie, au crédit du 401, dans RG. Une marchandise
+   rendue sans facture (D42) n'a jamais été un achat : elle ne s'écrit pas.
+6. **Journaux, l'achat reçu par un bon de réception s'écrit enfin** : le bon
+   fait entrer le stock sans prix et la facture ne refait pas entrer la
+   marchandise, AC n'avait donc rien. Il se lit sur la facture validée.
+   Sans cela, son retour s'écrivait seul.
+7. **Une facture d'achat saisie dans Pièces en cartons ou en sacs note le prix
+   de l'unité de base** (stock et `dernier_prix_achat`), comme l'écran Achats :
+   elle notait celui du sac comme prix du kilo. Les factures déjà validées
+   ainsi gardent leur mauvais prix (ALERTES).
+
+**À montrer au comptable** (points 4 à 6). Rien n'est stocké : les journaux
+des mois passés changent aussi à la relecture ; un fichier déjà donné au
+comptable ne correspond plus s'il contenait un de ces retours.
+
+Tests : `soldes_journaux_base`. Aucun test existant modifié.
+
+---
+
+## D75 — L'article pris en échange est une vraie vente (28/12/2026)
+
+Le propriétaire, à la question « est-ce que le pantalon pris en échange doit
+devenir une vraie vente ? » : « oui, le pantalon devient une vraie vente ».
+Avant, il n'était dans aucune vente : ni repris, ni échangé. Remplace D53
+point 5 et D41 point 7 pour les échanges faits depuis.
+
+1. **L'article rendu est un retour comme un autre** : il sort du chiffre, de
+   la TVA et de la commission, le jour de l'échange.
+2. **L'article pris est une vente de ce jour**, au prix de référence TTC et au
+   taux de l'article, avec sa facture (« Pris en échange »). Il peut être
+   remboursé ou échangé à son tour.
+3. **La valeur rendue paie cette vente** ; plus cher, le client ajoute ; moins
+   cher, le reste lui revient (argent dans la limite du versé, sinon avoir).
+   Caisse et stock bougent comme avant.
+4. **La dette suit** : elle s'éteint sur l'ancienne vente (D33) et passe sur la
+   nouvelle. Le client doit le même total qu'avec l'ancienne règle. Le plafond
+   de crédit ne se juge pas : la dette existait.
+5. **Ce qui a été payé avec un avoir ne devient jamais de l'argent** (D15),
+   même en passant par un échange : la part « avoir » se reporte comme telle,
+   et d'abord.
+6. **Un paiement défait après coup** (chèque de la chemise rejeté, règlement
+   annulé) rouvre la dette de la première vente. Si l'article pris revient, sa
+   valeur éteint d'abord cette dette-là : rien ne sort pour de l'argent jamais
+   entré (`retours::eteindre_dette_d_origine_sur`, qui remonte d'échange en
+   échange). Et ce qui a été reporté ne vaut que ce que la première vente a
+   vraiment reçu (`coeur::calcul::report_effectif`) : l'ordre des retours ne
+   change pas ce que le client reçoit, et un avoir ne devient pas des espèces.
+7. **Une créance perdue le reste** en changeant de vente (D71), et l'échéance
+   de la facture suit la dette. L'ancienneté, elle, repart du jour de
+   l'échange : la relance de plus de 30 jours aussi.
+8. **L'argent reçu ne se compte qu'une fois** : le mois, les magasins, les
+   passants et le pied de Pièces écartent la valeur reportée ; la facture la
+   dit « Article rendu en échange », la fiche client « Échange », sans reçu.
+9. **Les échanges d'avant gardent leur règle** (`retour.mode_resolution =
+   'echange'`, hors du chiffre) ; les nouveaux portent `'echange_vendu'`.
+
+**Sans colonne de plus** (choix fait seul) : la valeur reportée est un avoir
+consommé en naissant — une ligne `avoir` (`retour_id` d'où elle vient,
+`vente_utilisation_id` qu'elle paie, `origine` `'echange'` pour l'argent,
+`'echange_avoir'` pour l'avoir) et un paiement `mode = 'avoir'`, `origine =
+'echange'`. Ce qui en est repris (point 6) : `'echange_repris'` et
+`'echange_avoir_repris'`, mêmes liens. Tout ce qui compte l'argent encaissé écarte déjà les paiements par
+avoir ; `retours::versements_sur` relit la part argent comme de l'argent. Ce
+paiement ne s'annule pas. L'identifiant de la nouvelle vente se déduit de la clé
+du geste (le premier retour moins un) : un renvoi retrouve tout (D71).
+
+Tests : `echange_vente_base` — dont `aucun_franc_ne_se_cree_ni_ne_se_perd`,
+des histoires tirées au hasard (`ECHANGE_GRAINES=1-300` en joue plus ; 300
+jouées le 28/12) —, `coeur::calcul::tests_partage_echange`. **Tests
+existants changés pour suivre la décision** :
+`annulations_base::un_echange_sur_une_vente_impayee_ne_rend_rien` et
+`l_echange_groupe_suit_la_meme_regle` (la dette se lit sur toutes les ventes du
+client, même montant), `retours_chiffres_base::un_echange_ne_bouge_pas_le_chiffre`
+et `retours_tva_base::l_echange_ne_sort_pas_de_la_tva` (renommés, nouveaux
+montants).

@@ -166,6 +166,9 @@ pub fn appliquer_avoir_vente_sur_base(
             &parametres![statut, maintenant.clone(), vente_id.clone(), dossier.clone()],
         )
         .map_err(|e| e.0)?;
+        if statut == "payee" {
+            crate::creances::solder_piece_sur(&mut tx, &vente_id, &maintenant)?;
+        }
         // D41 : un avoir qui laisse 5 F au plus solde la vente, ici.
         crate::creances::solder_residu_sur(&mut tx, &vente_id, &auteur_id, &maintenant)?;
         let _ = tx.executer(

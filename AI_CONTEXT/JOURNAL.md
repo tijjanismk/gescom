@@ -3802,3 +3802,33 @@ perdu rouvrait le compte après la remise par l'installateur ; un écran patron
 laissé ouvert suffisait à prendre le nom d'un collègue ; un gérant pouvait
 prendre le patron d'un second dossier ; un code affiché puis perdu (courant,
 onglet relu, réponse coupée) passait pour bon.
+
+## Trois défauts, dont l'échange — 28/12/2026 (D74, D75)
+
+Le propriétaire a demandé ce qu'il restait ; sur les défauts notés dans
+ALERTES, « Oui, corrige ». La facture soldée par un retour et les journaux
+comptables d'abord. L'échange touchait une règle écrite (il ne bougeait ni le
+chiffre, ni la TVA, ni la commission) : la question lui a été posée avec un
+exemple, « le pantalon devient une vraie vente ».
+
+Chaque lot a été relu avant d'être gardé, et les relectures ont servi :
+
+- un achat reçu par un bon de réception n'était dans aucun journal, son retour
+  s'y serait écrit seul ;
+- une facture d'achat en sacs notait le prix du sac comme prix du kilo ;
+- **un chèque rejeté après l'échange** : l'article pris se remboursait en
+  espèces, pour de l'argent jamais entré. La première correction laissait
+  passer d'autres suites de gestes ; le calcul a été refait, et un test joue
+  désormais des histoires au hasard. Il a été mis à l'épreuve en cassant le
+  code exprès de trois façons ;
+- la valeur de l'article rendu comptait deux fois dans l'encaissé du mois.
+
+**Vu dans la vraie fenêtre**, à la souris : une chemise à 10 000 F échangée
+contre un pantalon à 12 000 F, la facture du pantalon, l'écran Pièces, puis le
+pantalon rendu (chiffre, tiroir et stock revenus au départ). **Pas vu** : la
+fiche client, les papiers, un chèque rejeté après l'échange (tests seulement).
+
+**Sur la base du propriétaire, ce jour-là, hors de l'écran** : à sa demande,
+ses dates de travail ont été prolongées du 31/12/2026 au 31/12/2027 par un
+script (même écriture que « Prolonger » ; au journal `exercice_prolonge`,
+origine `serveur`, sans auteur). Copie d'avant dans ses Documents.

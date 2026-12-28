@@ -37,14 +37,21 @@ semblent vivantes.
   échoue pour un rôle fait main qui voit les soldes sans gérer les créances.
 - **`cheque_recu` n'a pas de dossier** : la liste et ses totaux mêlent les
   chèques de toutes les sociétés.
-- **Une vente soldée par un retour laisse sa facture « émis »**, avec 0 F de
-  reste : elle revient dans le filtre « impayé ». Une créance perdue puis
-  soldée reste dans Paramètres → Irrécouvrable, à 0 F.
-- **L'article pris en échange n'est dans aucune vente** : il ne peut plus être
-  ni rendu ni échangé.
-- **Journaux comptables** : la TVA rendue par un retour reste dans les
-  retours ; l'avoir né d'une facture annulée puis utilisé compte la vente à
-  zéro ; les retours aux fournisseurs ne s'y écrivent pas.
+- ~~Une vente soldée par un retour laisse sa facture « émis »~~ **corrigé le
+  28/12 (D74)**, la créance perdue puis soldée aussi.
+- ~~L'article pris en échange n'est dans aucune vente~~ **corrigé le 28/12
+  (D75)** ; celui d'un échange d'avant reste sans vente.
+- **Journaux comptables** : l'avoir né d'une facture annulée puis utilisé
+  compte la vente à zéro ; un avoir accordé puis UTILISÉ va aux retours (701)
+  alors que remboursé il va en 7019. (TVA rendue et retours aux fournisseurs :
+  **corrigés le 28/12, D74**.)
+- **Les factures d'achat en cartons ou en sacs validées dans Pièces avant le
+  28/12** gardent le prix du carton comme prix de la pièce : stock trop cher,
+  marge fausse, jusqu'au prochain achat de l'article. À corriger article par
+  article (prix d'achat), rien ne le fait tout seul.
+- **Le cahier du jour ne montre pas l'achat reçu par un bon de réception** :
+  il lit les mouvements `achat` du stock, le bon n'en écrit pas. Les journaux
+  comptables, eux, le lisent sur la facture (D74).
 - **Aucun plafond de remboursement par défaut** : un vendeur rembourse sans
   limite tant que le patron n'en règle pas un.
 

@@ -570,7 +570,9 @@ fn ligne_de_liste(r: &crate::base::Ligne<'_>, remisees: &Remisees, credits: &Cre
                               r.get::<i64>(22).unwrap_or(0),
                               r.get::<i64>(23).unwrap_or(0),
                               r.get::<i64>(24).unwrap_or(0),
-                              r.get::<i64>(25).unwrap_or(0)),
+                              r.get::<i64>(25).unwrap_or(0),
+                              r.get::<i64>(28)? != 0),
+        "paye_par_echange": r.get::<i64>(27)?,
         "encaisse":         encaisse_de_liste(total_paye, r.get::<i64>(24).unwrap_or(0)),
     }))
 }
@@ -641,6 +643,18 @@ const RETOURS_SQL: &str = "
                                         JOIN vente ve ON ve.id = rt.vente_id
                                         WHERE ve.piece_id = pc.id)), 0) AS BIGINT)";
 
+/// Suit `AVOIRS_DE_LA_FACTURE` (26), D75 :
+///   27 ce que la valeur d'un article rendu a paye sur cette piece — de
+///      l'argent deja compte sur la premiere vente ;
+///   28 un retour de cette piece etait un echange : l'article pris a sa
+///      propre facture, ou la dette a pu passer.
+const ECHANGES_SQL: &str = "
+    CAST(COALESCE((SELECT SUM(pa.montant) FROM paiement pa
+                   JOIN vente ve ON ve.id = pa.vente_id
+                   WHERE ve.piece_id = pc.id AND pa.mode = 'avoir' AND pa.origine = 'echange'), 0) AS BIGINT),
+    CASE WHEN EXISTS (SELECT 1 FROM retour rt JOIN vente ve ON ve.id = rt.vente_id
+                      WHERE ve.piece_id = pc.id AND rt.mode_resolution = 'echange_vendu') THEN 1 ELSE 0 END";
+
 /// L'argent vraiment encaisse sur la piece : `total_paye` moins la part
 /// de la dette eteinte par un retour (paiement `mode = 'retour'`, 24).
 /// `total_paye` la garde — c'est elle qui fait le reste du ; « Paye »
@@ -651,7 +665,7 @@ fn encaisse_de_liste(total_paye: i64, eteint_par_retour: i64) -> i64 {
 
 /// Le champ `retour` d'une ligne de liste, lu en 21..25 : l'etat, et ou
 /// est partie la valeur revenue (dette, argent, avoir, echange).
-fn retours_de_liste(retourne: i64, argent: i64, vendu: i64, dette: i64, avoir: i64) -> serde_json::Value {
+fn retours_de_liste(retourne: i64, argent: i64, vendu: i64, dette: i64, avoir: i64, article_vendu: bool) -> serde_json::Value {
     let v = crate::coeur::pieces::ventiler_retour(retourne, dette, argent, avoir);
     serde_json::json!({
         "etat":      crate::coeur::pieces::etat_retour(vendu, retourne, argent),
@@ -660,6 +674,7 @@ fn retours_de_liste(retourne: i64, argent: i64, vendu: i64, dette: i64, avoir: i
         "dette":     v.dette,
         "avoir":     v.avoir,
         "echange":   v.echange,
+        "article_vendu": article_vendu,
     })
 }
 
@@ -687,7 +702,8 @@ pub fn lire_toutes_pieces_client_sur_base(
                 c.id, c.nom, c.code,
                 {COLONNES_CALCULEES},
                 {RETOURS_SQL},
-                {AVOIRS_DE_LA_FACTURE}
+                {AVOIRS_DE_LA_FACTURE},
+                {ECHANGES_SQL}
          FROM piece_commerciale pc
          JOIN client c ON c.id = pc.tiers_id
          LEFT JOIN utilisateur u ON u.id = pc.auteur_id
@@ -709,12 +725,12 @@ pub fn lire_toutes_pieces_client_sur_base(
            AND (CAST(?6 AS TEXT) IS NULL OR pc.tiers_id = ?6)
            AND (CAST(?7 AS BIGINT) = 0
                 OR (pc.statut NOT IN ('paye','annule','transfere')
-                    AND NOT EXISTS (SELECT 1 FROM vente v WHERE v.piece_id = pc.id AND v.statut = 'irrecouvrable')))
+                    AND NOT EXISTS (SELECT 1 FROM vente v WHERE v.piece_id = pc.id AND v.statut IN ('irrecouvrable', 'payee'))))
            AND (CAST(?8 AS BIGINT) = 0
                 OR (pc.date_echeance IS NOT NULL
                     AND SUBSTR(pc.date_echeance, 1, 10) < ?9
                     AND pc.statut NOT IN ('paye','annule','transfere')
-                    AND NOT EXISTS (SELECT 1 FROM vente v WHERE v.piece_id = pc.id AND v.statut = 'irrecouvrable')))
+                    AND NOT EXISTS (SELECT 1 FROM vente v WHERE v.piece_id = pc.id AND v.statut IN ('irrecouvrable', 'payee'))))
          ORDER BY pc.date_piece DESC, pc.cree_le DESC"
     );
 
@@ -778,7 +794,8 @@ pub fn lire_toutes_pieces_fournisseur_sur_base(
                 f.id, COALESCE(pc.tiers_nom, f.nom), COALESCE(f.telephone, ''),
                 {COLONNES_CALCULEES},
                 {RETOURS_SQL},
-                {AVOIRS_DE_LA_FACTURE}
+                {AVOIRS_DE_LA_FACTURE},
+                {ECHANGES_SQL}
          FROM piece_commerciale pc
          JOIN fournisseur f ON f.id = pc.tiers_id
          LEFT JOIN utilisateur u ON u.id = pc.auteur_id
@@ -1927,8 +1944,24 @@ pub fn lire_donnees_piece_sur_base(
             "SELECT CAST(COALESCE(SUM(p.montant), 0) AS BIGINT)
              FROM paiement p
              JOIN vente v ON v.id = p.vente_id
-             WHERE v.piece_id = ?1 AND p.mode = 'avoir' AND v.dossier_id = ?2",
-            &parametres![piece_id.clone(), dossier.clone()],
+             WHERE v.piece_id = ?1 AND p.mode = 'avoir' AND COALESCE(p.origine, '') <> ?3 AND v.dossier_id = ?2",
+            &parametres![piece_id.clone(), dossier.clone(), crate::coeur::calcul::REPORT_ARGENT],
+            |r| r.get::<i64>(0),
+        )
+        .map_err(|e| e.0)?
+        .unwrap_or(0)
+    } else {
+        0
+    };
+    // D75 : paye par l'article rendu en echange. Le papier le dit ainsi : un
+    // client de passage n'a jamais d'avoir.
+    let regle_par_echange: i64 = if tiers_type == "client" {
+        base.lire_une(
+            "SELECT CAST(COALESCE(SUM(p.montant), 0) AS BIGINT)
+             FROM paiement p
+             JOIN vente v ON v.id = p.vente_id
+             WHERE v.piece_id = ?1 AND p.mode = 'avoir' AND p.origine = ?3 AND v.dossier_id = ?2",
+            &parametres![piece_id.clone(), dossier.clone(), crate::coeur::calcul::REPORT_ARGENT],
             |r| r.get::<i64>(0),
         )
         .map_err(|e| e.0)?
@@ -1977,9 +2010,10 @@ pub fn lire_donnees_piece_sur_base(
             "total_ttc":      total_ttc,
             "par_taux":       recap_par_taux(&t),
             "total_paye":     total_paye,
-            "encaisse":       crate::coeur::calcul::acompte_verse(total_paye, eteint_par_retour, regle_par_avoir),
+            "encaisse":       crate::coeur::calcul::acompte_verse(total_paye, eteint_par_retour, regle_par_avoir + regle_par_echange),
             "eteint_par_retour": eteint_par_retour,
             "regle_par_avoir": regle_par_avoir,
+            "regle_par_echange": regle_par_echange,
             "reste_du":       reste_du,
         }
     }))
@@ -2312,6 +2346,15 @@ pub fn annuler_facture_par_avoir_sur_base(
 
         // ---- 3. Ce que le client a verse lui revient : l'argent en
         // argent (ou en avoir s'il prefere), l'avoir en avoir (D15).
+        // D75 : si l'article venait d'un echange et que sa premiere vente
+        // doit de nouveau (cheque rejete), la valeur y retourne d'abord.
+        let valeur = credit - credit.min(argent.reste_du());
+        let credit = credit
+            - crate::retours::eteindre_dette_d_origine_sur(
+                &mut tx, &vente_id, valeur, crate::coeur::calcul::REPORT_ARGENT, &auteur, &now,
+            )?
+            .eteint;
+        let argent = crate::retours::versements_sur(&mut tx, &vente_id)?;
         let (especes, avoir) = argent.rendre(credit);
         (en_argent, en_avoir) = if rembourse { (especes, avoir) } else { (0, especes + avoir) };
         {

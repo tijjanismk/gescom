@@ -87,39 +87,45 @@ pub struct TvaRendue {
     pub nb: i64,
 }
 
+/// La TVA que rend chacun de ces retours, dans l'ordre recu. `retours`
+/// porte le cumul de chaque ligne, comme pour `retours_par_taux`.
+pub fn tva_de_chaque_retour(retours: &[RetourTaxe]) -> Vec<i64> {
+    let mut rendue = vec![0; retours.len()];
+    let mut par_ligne: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
+    for (i, r) in retours.iter().enumerate() {
+        par_ligne.entry(r.ligne.as_str()).or_default().push(i);
+    }
+    for rangs in par_ligne.into_values() {
+        let premier = &retours[rangs[0]];
+        let quantites: Vec<f64> = rangs.iter().map(|&i| retours[i].quantite).collect();
+        for (i, t) in rangs.iter().zip(tva_rendue_par_retour(premier.tva_ligne, premier.qte_ligne, &quantites)) {
+            rendue[*i] = t;
+        }
+    }
+    rendue
+}
+
 /// Les retours deduits d'une periode, par taux, dans l'ordre des taux.
 ///
 /// `retours` porte TOUS les retours des lignes touchees jusqu'a la fin
 /// de la periode, dans l'ordre ou ils ont eu lieu : ceux d'avant la
 /// periode ne se deduisent pas, mais ils font le cumul.
 pub fn retours_par_taux(retours: &[RetourTaxe]) -> Vec<TvaRendue> {
-    let mut lignes: Vec<&str> = Vec::new();
-    for r in retours {
-        if !lignes.contains(&r.ligne.as_str()) {
-            lignes.push(&r.ligne);
-        }
-    }
     let mut par_taux: Vec<TvaRendue> = Vec::new();
-    for ligne in lignes {
-        let de_la_ligne: Vec<&RetourTaxe> = retours.iter().filter(|r| r.ligne == ligne).collect();
-        let quantites: Vec<f64> = de_la_ligne.iter().map(|r| r.quantite).collect();
-        let premier = de_la_ligne[0];
-        let tva = tva_rendue_par_retour(premier.tva_ligne, premier.qte_ligne, &quantites);
-        for (r, t) in de_la_ligne.iter().zip(tva) {
-            if !(r.dans_periode && r.deduit) {
-                continue;
-            }
-            let i = match par_taux.iter().position(|x| meme_taux(x.taux, r.taux)) {
-                Some(i) => i,
-                None => {
-                    par_taux.push(TvaRendue { taux: r.taux, tva: 0, ht: 0, nb: 0 });
-                    par_taux.len() - 1
-                }
-            };
-            par_taux[i].tva += t;
-            par_taux[i].ht += r.credit - t;
-            par_taux[i].nb += 1;
+    for (r, t) in retours.iter().zip(tva_de_chaque_retour(retours)) {
+        if !(r.dans_periode && r.deduit) {
+            continue;
         }
+        let i = match par_taux.iter().position(|x| meme_taux(x.taux, r.taux)) {
+            Some(i) => i,
+            None => {
+                par_taux.push(TvaRendue { taux: r.taux, tva: 0, ht: 0, nb: 0 });
+                par_taux.len() - 1
+            }
+        };
+        par_taux[i].tva += t;
+        par_taux[i].ht += r.credit - t;
+        par_taux[i].nb += 1;
     }
     par_taux.sort_by(|a, b| a.taux.partial_cmp(&b.taux).unwrap_or(std::cmp::Ordering::Equal));
     par_taux

@@ -76,6 +76,8 @@ interface Reglement {
   numero_facture: string; date_vente: string;
   /** Cette ligne EST une annulation. */
   est_annulation: boolean;
+  /** La valeur d'un article rendu en échange (D75) : pas de l'argent reçu. */
+  par_echange?: boolean;
   /** Cette ligne A ÉTÉ annulée par une autre. */
   deja_annule: boolean;
   /**
@@ -530,7 +532,7 @@ export function FicheClient({ clientId, onRetour, onHistorique }: FicheClientPro
   const eteintFiltre = reglementsFiltres
     .filter(r => r.mode === MODE_ETEINT_PAR_RETOUR)
     .reduce((s, r) => s + r.montant, 0);
-  const totalFiltre = reglementsFiltres.reduce((s, r) => s + r.montant, 0) - eteintFiltre;
+  const totalFiltre = reglementsFiltres.reduce((s, r) => s + (r.par_echange ? 0 : r.montant), 0) - eteintFiltre;
 
   async function imprimerHistorique() {
     if (!fiche) return;
@@ -1055,6 +1057,11 @@ export function FicheClient({ clientId, onRetour, onHistorique }: FicheClientPro
                             <span className="text-[10px] text-muted-foreground"
                               title="Marchandise rendue : aucun argent reçu. Le retour se justifie par sa pièce d'avoir.">
                               Retour
+                            </span>
+                          ) : r.par_echange ? (
+                            <span className="text-[10px] text-muted-foreground"
+                              title="La valeur de l'article rendu a payé l'article pris. Si celui-ci revient, faire un retour sur sa facture.">
+                              Échange
                             </span>
                           ) : (<>
                           {/* Le reçu s'imprime pour n'importe quelle

@@ -704,7 +704,16 @@ affiche **Remboursée** ou **Retournée** à la place de son statut ;
 sinon un badge **Retour partiel**. Sous le total : ce qui a été rendu
 en argent, en avoir, en dette annulée ou échangé. La pastille
 **Retours** filtre ces factures. Le chiffre d'affaires déduit les
-retours au jour du retour (pas l'échange).
+retours au jour du retour.
+
+**Après un échange.** Ce que le client a pris est une vente du jour, avec
+sa propre facture : l'écran en donne le numéro. Exemple : une chemise
+payée 10 000 F, rendue contre un pantalon à 12 000 F. Le client paie
+2 000 F, le chiffre du jour monte de 2 000 F. S'il rapporte ensuite le
+pantalon, faire le retour sur la facture du pantalon. Si la chemise
+n'était pas payée, c'est le pantalon qu'il doit désormais. Les échanges
+faits avant cette version gardent l'ancienne règle : l'article pris n'a
+pas de facture.
 
 > **Important** : si le client n'avait pas tout payé, le retour éteint
 > d'abord sa dette. On ne lui rend que ce qu'il avait réellement versé.

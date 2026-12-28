@@ -174,7 +174,8 @@ pub fn lire_passages_sur(base: &mut Base, recherche: Option<String>) -> Result<V
                 (SELECT COUNT(*) FROM vente v WHERE v.client_id = c.id AND v.dossier_id = ?1),
                 CAST(COALESCE((SELECT SUM(pa.montant) FROM paiement pa
                                JOIN vente v ON v.id = pa.vente_id AND v.dossier_id = ?1
-                               WHERE v.client_id = c.id AND pa.dossier_id = ?1), 0) AS BIGINT),
+                               WHERE v.client_id = c.id AND pa.dossier_id = ?1
+                                 AND COALESCE(pa.origine, '') <> ?4), 0) AS BIGINT),
                 (SELECT MAX(p.numero) FROM piece_commerciale p
                   WHERE p.tiers_type = 'client' AND p.tiers_id = c.id AND p.dossier_id = ?1)
          FROM client c
@@ -189,7 +190,7 @@ pub fn lire_passages_sur(base: &mut Base, recherche: Option<String>) -> Result<V
                              AND p.dossier_id = ?1 AND LOWER(p.numero) LIKE LOWER(?2)))
          ORDER BY c.cree_le DESC, c.id
          LIMIT 100",
-        &parametres![dossier, motif, STATUT.to_string()],
+        &parametres![dossier, motif, STATUT.to_string(), crate::coeur::calcul::REPORT_ARGENT],
         |r| {
             Ok(serde_json::json!({
                 "id":        r.get::<String>(0)?,

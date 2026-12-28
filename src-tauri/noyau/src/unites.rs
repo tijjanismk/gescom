@@ -23,12 +23,15 @@ const LIRE: &str = "SELECT u.facteur, u.prix_reference, COALESCE(a.taux_tva_defa
 pub struct Unite {
     pub facteur: f64,
     pub reference_ttc: i64,
+    /// Le taux de TVA compris dans ce prix.
+    pub taux: f64,
 }
 
 /// Le prix de reference au taux qui s'applique : sans TVA quand la
 /// boutique l'a coupee (D68), sinon sa coupure passerait pour une remise.
 fn unite((facteur, prix, taux): (f64, i64, f64), boutique: Option<i64>) -> Unite {
-    Unite { facteur, reference_ttc: reference_ttc(prix, taux_applique(boutique, taux)) }
+    let taux = taux_applique(boutique, taux);
+    Unite { facteur, reference_ttc: reference_ttc(prix, taux), taux }
 }
 
 pub fn lire_sur(acces: &mut impl Acces, article_id: &str, unite_vente_id: &str) -> Result<Unite, String> {

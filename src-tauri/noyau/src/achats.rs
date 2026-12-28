@@ -428,11 +428,7 @@ pub fn enregistrer_achat_date_sur_base(
     for l in &lignes {
         let quantite_base = l.quantite * l.facteur;
         total += (l.prix_achat as f64 * l.quantite).round() as i64;
-        let prix_base = if l.facteur > 0.0 {
-            (l.prix_achat as f64 / l.facteur).round() as i64
-        } else {
-            l.prix_achat
-        };
+        let prix_base = crate::coeur::calcul::prix_en_unite_de_base(l.prix_achat, l.facteur);
 
         tx.executer(
             "INSERT INTO mouvement_stock
@@ -785,11 +781,7 @@ fn retour_fournisseur_dans_sur(
             None => ((l.prix_achat as f64 * l.quantite).round() as i64, 0, 0.0),
         };
         total += montant + tva;
-        let prix_base = if l.facteur > 0.0 {
-            (l.prix_achat as f64 / l.facteur).round() as i64
-        } else {
-            l.prix_achat
-        };
+        let prix_base = crate::coeur::calcul::prix_en_unite_de_base(l.prix_achat, l.facteur);
 
         tx.executer(
             "INSERT INTO mouvement_stock
@@ -1121,6 +1113,8 @@ pub fn valider_facture_fournisseur_sur_base(
                 .ok()
                 .flatten()
                 .unwrap_or(1.0);
+            // Comme a l'achat : le prix du carton n'est pas celui de la piece.
+            let prix_base = crate::coeur::calcul::prix_en_unite_de_base(*prix, facteur);
 
             tx.executer(
                 "INSERT INTO mouvement_stock
@@ -1137,7 +1131,7 @@ pub fn valider_facture_fournisseur_sur_base(
                     auteur.clone(),
                     now.clone(),
                     fournisseur_id.clone(),
-                    *prix,
+                    prix_base,
                     dossier.clone()
                 ],
             )
@@ -1147,7 +1141,7 @@ pub fn valider_facture_fournisseur_sur_base(
             // prix reellement consenti.
             let _ = tx.executer(
                 "UPDATE article SET dernier_prix_achat = ?1, modifie_le = ?2 WHERE id = ?3",
-                &parametres![*prix, now.clone(), article_id.clone()],
+                &parametres![prix_base, now.clone(), article_id.clone()],
             );
         }
     }

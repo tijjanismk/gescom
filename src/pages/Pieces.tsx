@@ -70,7 +70,13 @@ interface Piece {
     etat: "aucun" | "partiel" | "retourne" | "rembourse"; montant: number; rembourse: number;
     /** Où est partie la valeur revenue (coeur::pieces::ventiler_retour). */
     dette: number; avoir: number; echange: number;
+    /** L'article pris en échange a sa propre facture (D75) : la dette a pu
+     *  y passer, elle n'est pas forcément annulée. */
+    article_vendu?: boolean;
   };
+  /** Payé par un article rendu en échange : cet argent est déjà compté sur
+   *  la première facture. */
+  paye_par_echange?: number;
   /** L'argent vraiment encaissé : `total_paye` sans la dette éteinte par
    *  un retour. `total_paye` la garde — elle fait le reste dû. */
   encaisse?: number;
@@ -109,7 +115,7 @@ function formesDuRetour(r: NonNullable<Piece["retour"]>): string[] {
   return [
     r.rembourse > 0 ? `${fmt(r.rembourse)} rendus en argent` : "",
     r.avoir > 0 ? `${fmt(r.avoir)} en avoir` : "",
-    r.dette > 0 ? `${fmt(r.dette)} de dette annulée` : "",
+    r.dette > 0 ? `${fmt(r.dette)} de dette ${r.article_vendu ? "retirée d'ici (l'article pris a sa facture)" : "annulée"}` : "",
     r.echange > 0 ? `${fmt(r.echange)} échangés` : "",
   ].filter(Boolean);
 }
@@ -1012,7 +1018,7 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
     if (surRetours && !aEuUnRetour(p)) return false;
     if (filtresAvances.echeance !== "toutes") {
       if (!p.date_echeance) return false;
-      const close = ["paye", "annule", "transfere", "validee"].includes(p.statut);
+      const close = p.reste === 0 || ["paye", "annule", "transfere", "validee"].includes(p.statut);
       const e = new Date(p.date_echeance);
       if (filtresAvances.echeance === "depassee" && (close || e >= aujourdHui)) return false;
       if (filtresAvances.echeance === "cette_semaine" && !dansJours(p.date_echeance, 7)) return false;
@@ -1325,7 +1331,7 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
   // est pas un, il ne s'y ajoute pas.
   const estImpayable = (p: Piece) => p.type_piece.startsWith("facture");
   const totalPaye = comptable
-    .filter(estImpayable).reduce((s, p) => s + encaisse(p), 0);
+    .filter(estImpayable).reduce((s, p) => s + encaisse(p) - (p.paye_par_echange ?? 0), 0);
   const totalReste = comptable
     .filter(estImpayable).reduce((s, p) => s + (p.reste ?? 0), 0);
   const nbAnnulees = piecesTri.filter(p => p.statut === "annule").length;
@@ -1548,6 +1554,7 @@ export function Pieces({ onOuvrirFicheClient, onOuvrirFicheFournisseur, onHistor
                 const enRetard = p.date_echeance &&
                   new Date(p.date_echeance) < new Date() &&
                   !["paye","annule","validee"].includes(p.statut) &&
+                  p.reste !== 0 &&
                   !p.irrecouvrable;
 
                 return (

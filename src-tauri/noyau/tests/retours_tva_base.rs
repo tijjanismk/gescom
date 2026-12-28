@@ -4,7 +4,7 @@
 //!
 //! - la TVA rendue se déduit du rapport TVA et du résumé de l'onglet
 //!   Chantiers à la date du retour, au taux de la ligne vendue, cumulée
-//!   ligne par ligne (`coeur::tva`) ; l'échange n'en sort pas ;
+//!   ligne par ligne (`coeur::tva`) ; l'échange aussi, depuis D75 ;
 //! - le cahier du jour et le CA par magasin sont nets des retours ;
 //!   l'encaissé n'y compte plus la dette éteinte par un retour ;
 //! - le relevé client imprimé met cette dette dans « Rendu », pas dans
@@ -244,8 +244,9 @@ fn trois_retours_d_un_tiers_rendent_toute_la_tva_de_la_ligne() {
     assert_eq!(reste_du(&mut base, &vente), 0);
 }
 
+/// D75 : la TVA du sucre rendu sort, celle du riz (sans TVA) n'entre pas.
 #[test]
-fn l_echange_ne_sort_pas_de_la_tva() {
+fn l_echange_suit_la_tva_de_chaque_article() {
     let mut base = base_avec_demo();
     ouvrir_caisse(&mut base);
     let sucre = article_unite(&mut base, "Sucre");
@@ -263,10 +264,10 @@ fn l_echange_ne_sort_pas_de_la_tva() {
     .expect("échange");
 
     let r = rapport_tva(&mut base, &jour, &jour);
-    assert_eq!(r["total_tva"], tva_de(SUCRE), "le remplacement est couvert par la vente d'origine");
-    assert_eq!(r["tva_retours"], 0);
+    assert_eq!(r["total_tva"], 0, "il ne reste que du riz, vendu sans TVA");
+    assert_eq!(r["tva_retours"], tva_de(SUCRE));
     let j = journal::lire_journal_du_jour_sur_base(&mut base, None, None).unwrap();
-    assert_eq!((j["totaux"]["ca_jour"].as_i64(), j["totaux"]["retours_jour"].as_i64()), (Some(SUCRE), Some(0)));
+    assert_eq!((j["totaux"]["ca_jour"].as_i64(), j["totaux"]["retours_jour"].as_i64()), (Some(RIZ), Some(SUCRE)));
     assert_eq!(stock(&mut base, &sucre.0, &depot), s0);
     assert_eq!(stock(&mut base, &riz.0, &depot), r0 - 1.0);
     assert_eq!(sorties(&mut base, "remboursement_reliquat"), SUCRE - RIZ);

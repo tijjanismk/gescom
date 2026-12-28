@@ -286,14 +286,7 @@ pub fn solder_residu_sur(
             &parametres![maintenant, vente_id, dossier.clone()],
         )
         .map_err(|e| e.0)?;
-    acces
-        .executer(
-            "UPDATE piece_commerciale SET statut = 'paye', modifie_le = ?1
-             WHERE id = (SELECT piece_id FROM vente WHERE id = ?2 AND dossier_id = ?3)
-               AND statut IN ('emis','accepte','brouillon') AND dossier_id = ?3",
-            &parametres![maintenant, vente_id, dossier.clone()],
-        )
-        .map_err(|e| e.0)?;
+    solder_piece_sur(acces, vente_id, maintenant)?;
     acces
         .executer(
             "INSERT INTO journal
@@ -311,6 +304,22 @@ pub fn solder_residu_sur(
         )
         .map_err(|e| e.0)?;
     Ok(residu)
+}
+
+/// La vente ne doit plus rien : sa facture passe `paye`. Tout ce qui solde
+/// une vente le dit aussi a sa facture, sinon elle reste dans les impayes
+/// avec 0 F de reste (D74).
+pub(crate) fn solder_piece_sur(acces: &mut impl Acces, vente_id: &str, maintenant: &str) -> Result<(), String> {
+    let dossier = acces.dossier().to_string();
+    acces
+        .executer(
+            "UPDATE piece_commerciale SET statut = 'paye', modifie_le = ?1
+             WHERE id = (SELECT piece_id FROM vente WHERE id = ?2 AND dossier_id = ?3)
+               AND statut IN ('emis','accepte','brouillon') AND dossier_id = ?3",
+            &parametres![maintenant, vente_id, dossier],
+        )
+        .map(|_| ())
+        .map_err(|e| e.0)
 }
 
 fn total_et_paye(acces: &mut impl Acces, vente_id: &str) -> Result<Option<(i64, i64)>, String> {
@@ -482,7 +491,8 @@ pub fn lire_reglements_client_sur_base(base: &mut Base, client_id: String) -> Re
                                  AND (p2.date_paiement < p.date_paiement
                                       OR (p2.date_paiement = p.date_paiement
                                           AND (p2.cree_le < p.cree_le
-                                               OR (p2.cree_le = p.cree_le AND p2.id <= p.id))))), 0) AS BIGINT)
+                                               OR (p2.cree_le = p.cree_le AND p2.id <= p.id))))), 0) AS BIGINT),
+                COALESCE(p.origine, '')
          FROM paiement p
          JOIN vente v ON v.id = p.vente_id
          LEFT JOIN piece_commerciale pc ON pc.id = v.piece_id
@@ -504,6 +514,9 @@ pub fn lire_reglements_client_sur_base(base: &mut Base, client_id: String) -> Re
                 "date_vente":     r.get::<String>(7)?,
                 "est_annulation": r.get::<Option<String>>(8)?.is_some(),
                 "deja_annule":    r.get::<bool>(9)?,
+                // D75 : la valeur d'un article rendu en echange, pas de l'argent.
+                "par_echange":    r.get::<String>(2)? == "avoir"
+                                      && r.get::<String>(12)? == crate::coeur::calcul::REPORT_ARGENT,
                 "reste_apres":    crate::coeur::calcul::reste_exigible(total_facture, paye_cumule),
             }))
         },
@@ -536,12 +549,17 @@ pub fn annuler_reglement_sur_base(
     let auteur_id = crate::argent::id_utilisateur_par_role_sur(base, role);
     let maintenant = maintenant_iso();
 
-    let (montant, mode, vente_id, saisi_le, est_annulation): (i64, String, String, String, bool) = base
+    let (montant, mode, vente_id, saisi_le, est_annulation, origine): (i64, String, String, String, bool, String) = base
         .lire_une(
-            "SELECT montant, mode, vente_id, cree_le, annule_paiement_id IS NOT NULL
+            "SELECT montant, mode, vente_id, cree_le, annule_paiement_id IS NOT NULL, COALESCE(origine, '')
              FROM paiement WHERE id = ?1 AND dossier_id = ?2",
             &parametres![paiement_id.clone(), dossier.clone()],
-            |r| Ok((r.get::<i64>(0)?, r.get::<String>(1)?, r.get::<String>(2)?, r.get::<String>(3)?, r.get::<bool>(4)?)),
+            |r| {
+                Ok((
+                    r.get::<i64>(0)?, r.get::<String>(1)?, r.get::<String>(2)?, r.get::<String>(3)?,
+                    r.get::<bool>(4)?, r.get::<String>(5)?,
+                ))
+            },
         )
         .map_err(|e| e.0)?
         .ok_or_else(|| "Règlement introuvable".to_string())?;
@@ -550,6 +568,8 @@ pub fn annuler_reglement_sur_base(
                     pas une annulation."
             .to_string());
     }
+    // D75 : la valeur d'un article rendu en echange non plus.
+    crate::coeur::calcul::refuser_si_reportee(&origine, "elle ne s'annule pas")?;
     // D53 : la dette eteinte par un retour n'est pas un reglement.
     crate::coeur::calcul::refuser_si_eteint_par_retour(&mode, "elle ne s'annule pas")?;
     let deja: i64 = base
@@ -739,7 +759,7 @@ pub fn lire_donnees_recu_sur_base(base: &mut Base, paiement_id: String, cote: St
         }));
     }
 
-    let (montant, mode, date_p, auteur, vente_id, numero, c_nom, c_code, c_tel, c_adr, est_annulation): (i64, String, String, Option<String>, String, Option<String>, String, String, Option<String>, Option<String>, bool) = base
+    let (montant, mode, date_p, auteur, vente_id, numero, c_nom, c_code, c_tel, c_adr, est_annulation, origine): (i64, String, String, Option<String>, String, Option<String>, String, String, Option<String>, Option<String>, bool, String) = base
         .lire_une(
             // D35, lot D.10 : le nom et le code ecrits sur la facture, s'ils
             // ont ete figes (renommage, promotion, rattachement) ; sans
@@ -747,7 +767,7 @@ pub fn lire_donnees_recu_sur_base(base: &mut Base, paiement_id: String, cote: St
             "SELECT p.montant, p.mode, p.date_paiement, u.nom,
                     v.id, pc.numero, COALESCE(pc.tiers_nom, v.client_nom, c.nom), COALESCE(pc.tiers_code, v.client_code, c.code),
                     c.telephone, c.adresse,
-                    p.annule_paiement_id IS NOT NULL
+                    p.annule_paiement_id IS NOT NULL, COALESCE(p.origine, '')
              FROM paiement p
              JOIN vente v ON v.id = p.vente_id
              JOIN client c ON c.id = v.client_id
@@ -755,12 +775,13 @@ pub fn lire_donnees_recu_sur_base(base: &mut Base, paiement_id: String, cote: St
              LEFT JOIN utilisateur u ON u.id = p.auteur_id
              WHERE p.id = ?1 AND p.dossier_id = ?2",
             &parametres![paiement_id, dossier],
-            |r| Ok((r.get::<i64>(0)?, r.get::<String>(1)?, r.get::<String>(2)?, r.get::<Option<String>>(3)?, r.get::<String>(4)?, r.get::<Option<String>>(5)?, r.get::<String>(6)?, r.get::<String>(7)?, r.get::<Option<String>>(8)?, r.get::<Option<String>>(9)?, r.get::<bool>(10)?)),
+            |r| Ok((r.get::<i64>(0)?, r.get::<String>(1)?, r.get::<String>(2)?, r.get::<Option<String>>(3)?, r.get::<String>(4)?, r.get::<Option<String>>(5)?, r.get::<String>(6)?, r.get::<String>(7)?, r.get::<Option<String>>(8)?, r.get::<Option<String>>(9)?, r.get::<bool>(10)?, r.get::<String>(11)?)),
         )
         .map_err(|e| e.0)?
         .ok_or_else(|| "Règlement introuvable".to_string())?;
     // D53 : pas de recu pour la dette eteinte par un retour.
     crate::coeur::calcul::refuser_si_eteint_par_retour(&mode, "elle n'a pas de reçu de règlement")?;
+    crate::coeur::calcul::refuser_si_reportee(&origine, "elle n'a pas de reçu de règlement")?;
 
     let (total, paye) = total_et_paye(base, &vente_id)?.unwrap_or((0, 0));
     // D35 : ni « Client de passage » sur le papier, mais le code ; ni ses

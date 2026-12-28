@@ -183,13 +183,24 @@ pub fn marquer_irrecouvrable_sur_base(base: &mut Base, vente_id: String, motif: 
         &parametres![now.clone(), vente_id.clone(), dossier.clone()],
     )
     .map_err(|e| e.0)?;
-    tx.executer(
-        "INSERT INTO creance_irrecouvrable
-         (id, vente_id, motif, auteur_id, date_marque, cree_le, origine, dossier_id)
-         VALUES (?1,?2,?3,?4,?5,?5,'app',?6)",
-        &parametres![uuid::Uuid::new_v4().to_string(), vente_id.clone(), motif.clone(), auteur.clone(), now.clone(), dossier.clone()],
-    )
-    .map_err(|e| e.0)?;
+    // Une ligne par vente : soldee puis rouverte (reglement annule, cheque
+    // rejete), une creance perdue de nouveau ne compte pas deux fois.
+    let deja = tx
+        .executer(
+            "UPDATE creance_irrecouvrable SET motif = ?1, auteur_id = ?2, date_marque = ?3
+             WHERE vente_id = ?4 AND dossier_id = ?5",
+            &parametres![motif.clone(), auteur.clone(), now.clone(), vente_id.clone(), dossier.clone()],
+        )
+        .map_err(|e| e.0)?;
+    if deja == 0 {
+        tx.executer(
+            "INSERT INTO creance_irrecouvrable
+             (id, vente_id, motif, auteur_id, date_marque, cree_le, origine, dossier_id)
+             VALUES (?1,?2,?3,?4,?5,?5,'app',?6)",
+            &parametres![uuid::Uuid::new_v4().to_string(), vente_id.clone(), motif.clone(), auteur.clone(), now.clone(), dossier.clone()],
+        )
+        .map_err(|e| e.0)?;
+    }
     let _ = tx.executer(
         "INSERT INTO journal
          (id, type_evenement, entite_type, entite_id, auteur_id,
@@ -200,6 +211,8 @@ pub fn marquer_irrecouvrable_sur_base(base: &mut Base, vente_id: String, motif: 
     tx.valider().map_err(|e| e.0)
 }
 
+/// Les creances encore perdues. Soldee depuis (recouvree, ou la
+/// marchandise revenue), une vente quitte la liste ; sa ligne reste en base.
 pub fn lire_irrecouvrable_sur_base(base: &mut Base) -> Result<Vec<serde_json::Value>, String> {
     let dossier = base.dossier().to_string();
     base.lire_plusieurs(
@@ -211,7 +224,7 @@ pub fn lire_irrecouvrable_sur_base(base: &mut Base) -> Result<Vec<serde_json::Va
          JOIN vente v ON v.id = ci.vente_id
          JOIN client c ON c.id = v.client_id
          LEFT JOIN piece_commerciale p ON p.id = v.piece_id
-         WHERE ci.dossier_id = ?1
+         WHERE ci.dossier_id = ?1 AND v.statut = 'irrecouvrable'
          ORDER BY ci.date_marque DESC",
         &parametres![dossier],
         |r| {
